@@ -6,7 +6,6 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
-from urllib.parse import unquote
 
 from backend import catalog, node_library
 
@@ -23,9 +22,9 @@ class CatalogTests(unittest.TestCase):
             catalog.download('workflows.json', 1024)
             urls = [call.args[0] for call in request.call_args_list]
             self.assertTrue(all(url.isascii() for url in urls))
-            self.assertEqual([unquote(url).split('/')[-2:] for url in urls],
-                             [['资源库', name + '.json'] for name in ('nodes', 'catalog', 'workflows')])
-        self.assertTrue(unquote(catalog.ARCHIVE).endswith('/refs/heads/资源库'))
+            self.assertEqual([url.split('/')[-2:] for url in urls],
+                             [['resources', name + '.json'] for name in ('nodes', 'catalog', 'workflows')])
+        self.assertTrue(catalog.ARCHIVE.endswith('/refs/heads/resources'))
 
     def setUp(self):
         root = tempfile.TemporaryDirectory()
@@ -86,7 +85,7 @@ class CatalogTests(unittest.TestCase):
                     data = self.image + bytes([number])
                     digest = hashlib.sha256(data).hexdigest()
                     items.append(dict(self.item, image=digest, name=str(number)))
-                    z.writestr('Codex-PixFlow--/styles/' + digest + '.webp',
+                    z.writestr('Codex-PixFlow-resources/styles/' + digest + '.webp',
                                b'bad' if corrupt and number == 1 else data)
             return out.getvalue()
         bad = archive(True)

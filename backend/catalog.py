@@ -8,12 +8,12 @@ import sys
 import threading
 import zipfile
 from pathlib import Path
-from urllib.parse import quote, urlparse
+from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
 from .generation import write_atomic
 
-BRANCH = quote('资源库')
+BRANCH = 'resources'
 REMOTE = f'https://raw.githubusercontent.com/LANMIN-X/Codex-PixFlow/{BRANCH}/'
 ARCHIVE = f'https://codeload.github.com/LANMIN-X/Codex-PixFlow/zip/refs/heads/{BRANCH}'
 MAX_IMAGE = 2 * 1024 * 1024
