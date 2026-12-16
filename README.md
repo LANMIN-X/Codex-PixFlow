@@ -3,7 +3,7 @@
 <p align="center">把提示词、参考图和风格连成工作流，用 Codex 生成、编辑和批量导出图片。</p>
 
 <p align="center">
-  <a href="#快速开始">快速开始</a>　/　<a href="#示例工作流">示例工作流</a>　/　<a href="GUIDE.md">使用手册</a>　/　<a href="#macos-桌面版">macOS 桌面版</a>
+  <a href="https://github.com/LANMIN-X/Codex-PixFlow/releases/latest">下载 Mac 版</a>　/　<a href="#快速开始">快速开始</a>　/　<a href="#示例工作流">示例工作流</a>　/　<a href="GUIDE.md">使用手册</a>　/　<a href="#macos-桌面版">macOS 桌面版</a>
 </p>
 
 ![雪山日出旅行海报工作流，画面要求和复古旅行海报风格连接到生成器，右侧为内置示例图](docs/images/flow.webp)
@@ -49,7 +49,15 @@ python3 server.py
 
 ## macOS 桌面版
 
-面向 Apple Silicon。完成上面的环境准备后，退出浏览器版服务。构建需要 Go、Swift 编译器、macOS 14 或更新的 SDK 和签名工具。构建脚本使用 Go 1.27.5，并将画质重建所需的 Core ML 模型编入应用。
+在 [GitHub Releases](https://github.com/LANMIN-X/Codex-PixFlow/releases/latest) 下载 Apple Silicon 版 `.tar.gz`，解压后将应用放入「应用程序」。需要本机安装 Python、Pillow 和已登录的 Codex CLI。桌面版使用系统路径里的 Python，请确保该环境能导入 Pillow。当前构建采用本机签名，未经 Apple 公证。
+
+**应用更新**　启动时检查稳定版，也可以在「关于」里手动检查。确认下载后，应用会验证 Ed25519 签名，退出时安装。浏览器版从源码运行，使用 `git pull --ff-only` 更新并重启服务。
+
+**风格预设**　预设词与缩略图由 [presets 分支](https://github.com/LANMIN-X/Codex-PixFlow/tree/presets) 独立发布。首次使用需要联网，之后优先读取本地缓存。风格库右上角可以手动刷新。已保存的节点保留原有提示词。
+
+### 从源码构建
+
+完成上面的环境准备后，退出浏览器版服务。构建需要 Go、Swift 编译器、macOS 14 或更新的 SDK 和签名工具。构建脚本使用 Go 1.27.5，并将画质重建所需的 Core ML 模型编入应用。
 
 ```bash
 bash native/build.sh
@@ -62,6 +70,7 @@ open "Codex PixFlow.app"
 
 ```bash
 node test_graph.cjs
+python3 test_catalog.py
 python3 test_server.py
 ```
 

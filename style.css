@@ -212,6 +212,10 @@ footer{font-size:11px;padding:0 18px}footer button{padding:3px}
 #image-model strong{font-weight:500;color:var(--foreground)}
 .model-settings p,#image-model p{color:var(--destructive);font-size:12px}
 .model-settings>.select+span{margin-top:10px}
+nav .has-update{position:relative}
+nav .has-update:after{content:"";position:absolute;top:6px;left:26px;width:7px;height:7px;border-radius:50%;background:#74e4c6}
+#check-update{width:100%;justify-content:center;margin-top:8px}
+#update-message{overflow-wrap:anywhere;font-size:12px;color:var(--muted-foreground)}
 .about-brand{display:flex;gap:12px;align-items:center;padding:16px 0}
 .about-brand img{width:42px}
 .about-brand strong{font-size:19px;font-weight:600}

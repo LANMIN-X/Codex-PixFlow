@@ -1,5 +1,5 @@
 """Local WebView and browser service for ImageFlow."""
-import studio, pricing
+import studio, pricing, catalog
 import json,os,plistlib,re,subprocess,sys,threading,time,webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -42,12 +42,12 @@ def start_description(request):
         return descriptions[key][1]
 
 class Handler(BaseHTTPRequestHandler):
-    def reply(self,data,typ='application/json',code=200):
+    def reply(self,data,typ='application/json',code=200,cache='no-store'):
         if typ=='application/json':data=json.dumps(data).encode()
         self.send_response(code)
         self.send_header('Content-Type',typ)
         self.send_header('Content-Length',str(len(data)))
-        self.send_header('Cache-Control','no-store')
+        self.send_header('Cache-Control',cache)
         self.send_header('X-Frame-Options','DENY')
         self.send_header('X-Content-Type-Options','nosniff')
         self.end_headers();self.wfile.write(data)
@@ -56,6 +56,14 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.allowed(): return self.send_error(403)
         path=urlparse(self.path).path[1:] or 'index.html'
+        if path=='catalog' or path.startswith('styles/'):
+            try:
+                if path=='catalog':return self.reply(catalog.cached())
+                match=re.fullmatch(r'styles/([0-9a-f]{64})\.webp',path)
+                if not match:return self.send_error(404)
+                return self.reply(catalog.image(match[1]),'image/webp',cache='private, max-age=31536000, immutable')
+            except (OSError,ValueError) as exc:
+                return self.reply(dict(error=str(exc)),code=503)
         if path=='analysis-rules.js':
             return self.reply(('const analysisRules='+json.dumps(ANALYSIS_RULES)).encode(),'text/javascript')
         if path.startswith('describe/'):
@@ -86,7 +94,7 @@ class Handler(BaseHTTPRequestHandler):
         if path=='jobs':
             with lock:data=list(jobs.values())[::-1]
             return self.reply(data)
-        if path in ['index.html','psd.js','psd-writer.js','studio.js','studio.css','presets.js','gallery.js','app.js','style.css','basecoat.min.css','basecoat.min.js','basecoat-select.min.js','sample.png','native/brand/mark.svg','native/brand/wordmark.svg'] or re.fullmatch(r'styles/(?:[0-9]{3}|case[0-9]{1,3})\.webp',path):f=ROOT/path
+        if path in ['index.html','psd.js','psd-writer.js','studio.js','studio.css','templates.js','catalog.js','app.js','style.css','basecoat.min.css','basecoat.min.js','basecoat-select.min.js','sample.png','native/brand/mark.svg','native/brand/wordmark.svg']:f=ROOT/path
         elif DATED_IMAGE.fullmatch(path) or re.fullmatch('[0-9a-f]{32}\\.(png|jpg|webp|gif)',path):
             with lock:
                 job=next((j for j in jobs.values() if j.get('image')==path),None)
@@ -121,6 +129,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.path=='/describe':return self.reply(start_description(r))
             if self.path=='/assist':return self.reply(studio.assist(r))
             if self.path=='/archive':return self.reply(studio.archive(r),'application/zip')
+            if self.path=='/catalog':return self.reply(catalog.refresh())
             if self.path=='/storage':return self.reply(set_folder(r['folder']))
             if self.path=='/storage/open':
                 if r!={}:raise ValueError('只能打开当前保存目录')
@@ -148,6 +157,8 @@ def watch_parent(server):
 if __name__=='__main__':
     desktop='--desktop' in sys.argv
     port=int(os.getenv('PORT','7856'))
+    # A gallery viewport can request many thumbnails at once.
+    ThreadingHTTPServer.request_queue_size=64
     with ThreadingHTTPServer(('127.0.0.1',port),Handler) as s:
         s.host='127.0.0.1:'+str(s.server_port)
         url='http://'+s.host

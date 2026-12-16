@@ -209,7 +209,7 @@ func setupTray(w *mygo.Window) {
 
 func main() {
 	mygo.App.SetLanguages("zh-Hans")
-	mygo.Bind(Storage{})
+	mygo.Bind(Storage{}, &Updates{})
 	os.Setenv("PATH", "/opt/homebrew/bin:/usr/local/bin:/Library/Frameworks/Python.framework/Versions/3.12/bin:"+os.Getenv("PATH"))
 	mygo.App.WhenReady(func() {
 		mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{

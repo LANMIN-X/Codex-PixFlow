@@ -1,5 +1,14 @@
 const fs=require('fs'),assert=require('node:assert/strict')
-const js=fs.readFileSync(__dirname+'/app.js','utf8'),library=fs.readFileSync(__dirname+'/gallery.js','utf8')+'\n'+fs.readFileSync(__dirname+'/presets.js','utf8')
+const js=fs.readFileSync(__dirname+'/app.js','utf8')
+const library=fs.readFileSync(__dirname+'/catalog.js','utf8')+'\n'+fs.readFileSync(__dirname+'/templates.js','utf8')+`
+const fixture={
+ version:'1.0.0',
+ examples:{示例:'测试风格\\n色卡：红 #123456、橙 #234567、黄 #345678、绿 #456789、青 #567890、蓝 #678901、紫 #789012'},
+ presets:[...new Set(templates.flatMap(t=>[t.style,t.compare]).filter(Boolean))].map(name=>({name,text:'测试描述 '+name,image:'a'.repeat(64)}))
+}
+fixture.presets.push({name:'案例测试',text:'远程案例描述',url:'https://example.org',image:'b'.repeat(64)})
+useCatalog(fixture)
+`
 const studio=fs.readFileSync(__dirname+'/studio.js','utf8')
 const analysisRules=JSON.parse(require('node:child_process').execFileSync('python3',
  ['-B','-c','import json,os,tempfile;d=tempfile.TemporaryDirectory();os.environ["FLOW_DATA"]=d.name;import server;print(json.dumps(server.ANALYSIS_RULES))'],
@@ -689,23 +698,24 @@ g.ns.at(-1).last='5'
 assert.equal(compile(g)[0].sources.length,5)
 g.ns.push(node('recent',2,2,8));g.links.push([8,3,2])
 assert.throws(()=>compile(g),{nodeId:3,message:/5 张/})
-const original=presets.filter(p=>!p.url)
-assert.equal(original.length,176)
-assert.equal(presets.length,769)
-assert.equal(galleryPresets.filter(p=>p.kind=='提示词模板').length,47)
-assert.equal(galleryPresets.filter(p=>p.kind=='案例').length,546)
-assert.equal(new Set(galleryPresets.map(p=>p.group)).size,13)
-assert.equal(styleByName.size,presets.length)
-assert.equal(new Set(presets.map(p=>p.image)).size,722)
-assert.equal(new Set(original.map(p=>p.group)).size,15)
-assert.equal(new Set(original.map(p=>p.text)).size,original.length)
 g=template()
 for(const p of presets){
- const file=fs.readFileSync(__dirname+'/'+p.image)
- assert.equal(file.toString('ascii',8,12),'WEBP')
- assert.ok(p.url?p.text.trim()&&p.url.startsWith("https://"):p.text.length>=16)
+ assert.match(p.image,/^styles[/][a-f0-9]{64}[.]webp$/)
  setStyle(g.ns[1],p.name)
  assert.ok(compile(g)[0].prompt.includes('风格：'+(p.url?'':p.name+'，')+p.text))
+}
+{
+ const existing=g.ns[1]
+ styleByName.clear()
+ assert.ok(compile(g)[0].prompt.includes('风格：远程案例描述'))
+ const pending=template()
+ assert.throws(()=>compile(pending),{nodeId:2,message:/尚未加载/})
+ const manual={...pending.ns[1],text:'新输入的手写风格',presetPending:false}
+ useCatalog(fixture)
+ assert.equal(resolvePreset(manual),false)
+ assert.equal(resolvePreset(existing),false)
+ assert.equal(resolvePreset(pending.ns[1]),true)
+ assert.equal(pending.ns[1].text,styleByName.get(pending.ns[1].style).text)
 }
 assert.equal(new Set(templates.map(t=>t.name)).size,38)
 assert.equal(new Set(templates.filter(t=>t.recipe).map(t=>t.recipe)).size,7)
@@ -1507,7 +1517,7 @@ for(const url of ['20261213+1800000000001.png','202612131800000000001.png']){
 }
 `)
 
-eval(studio+`
+eval(studio+'\n'+library+`
 for(const edge of ['n','s','e','w','ne','nw','se','sw']){
  const mx=edge.includes('w')?-12:12,my=edge.includes('n')?-8:8
  const x=/[ew]/.test(edge)?12:0,y=/[ns]/.test(edge)?8:0

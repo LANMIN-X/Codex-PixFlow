@@ -8,3 +8,5 @@ __pycache__/
 .env.*
 /演示/*
 !/演示/*.json
+/dist/
+*.key

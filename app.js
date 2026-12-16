@@ -97,7 +97,15 @@ function generatorSpec(graph,n,hasRef=hasImageInput(graph,n)){
 }
 function setStyle(n,name){
  n.style=name
- if(styleByName.has(name))n.text=styleByName.get(name).text
+ const preset=styleByName.get(name)
+ n.presetPending=!preset&&name!=='自定义'
+ n.presetSource=!!preset?.url
+ if(name!=='自定义')n.text=preset?.text||''
+}
+function resolvePreset(n){
+ if(!n.presetPending||n.text||!styleByName.has(n.style))return false
+ setStyle(n,n.style)
+ return true
 }
 const outputDefaults={outputType:'静态图',gifMethod:'本地合成',frames:'9',duration:'200'}
 const hasPromptFields=k=>['text','describe','series'].includes(k)
@@ -143,13 +151,14 @@ function hasImageInput(graph,n,iteration){
 }
 const defaultExecution=k=>k==='restoreImage'?'始终生成':'自动缓存'
 function node(k,x,y,id){
- const input=k==='series'?{prompts:['']}:{text:k=='style'?styleByName.get('复古旅行海报').text:''}
+ const input=k==='series'?{prompts:['']}:{text:''}
+ if(k==='style')setStyle(input,'复古旅行海报')
  if(k==='restoreImage')input.depthLevels=defaultDepth()
  if(k==='ref')input.describeFields=[]
  if(k==='describe')Object.assign(input,{describeField:'全部',describeRole:null,fromImage:false})
  if(k==='extract')Object.assign(input,{scope:defaultScope.slice(),focus:''})
  if(hasPromptFields(k))Object.assign(input,{positive:[],positiveText:'',negative:[],negativeText:''})
- return {id,k,x,y,condition:'优先 A，空时 B',execution:defaultExecution(k),role:defaultRole,...input,style:'复古旅行海报',ratio:'1:1',quality:'自动',alpha:'不透明',batch:'1',last:'1',mode:'自动',...outputDefaults,avoid:'',keep:'',custom:'',format:'原图',width:'',height:'',compression:'92',prefix:'',sep:'换行'}
+ return {id,k,x,y,condition:'优先 A，空时 B',execution:defaultExecution(k),role:defaultRole,...input,ratio:'1:1',quality:'自动',alpha:'不透明',batch:'1',last:'1',mode:'自动',...outputDefaults,avoid:'',keep:'',custom:'',format:'原图',width:'',height:'',compression:'92',prefix:'',sep:'换行'}
 }
 function albumSelection(album,view){
  const images=album.images||[]
@@ -547,12 +556,7 @@ function content(n){
  case 'text':return area+'<div class="nodeTools toolRow">'+toolButton('polish','gen','优化','优化提示词')+
   toolButton('translate','translate','翻译','翻译提示词')+toolButton('collect','bookmark','收藏','收藏提示词')+'</div>'+'<div class="row"><span class="hint copyable" role="status"></span><span class="len">'+n.text.length+' 字</span></div>'
  case 'note':return area
- case 'style':{
-  const card=styleByName.get(n.style)
-  return '<button class="browse-styles" data-act="styles" aria-haspopup="dialog">'+
-   (card?'<img alt="" src="'+card.image+'">':icon('style'))+
-   '<span><strong>'+esc(n.style)+'</strong>浏览 '+presets.length+' 条预设</span>'+icon('right')+'</button>'+area+btn('collect','收藏风格','bookmark')
- }
+ case 'style':return styleButton(n)+area+btn('collect','收藏风格','bookmark')
  case 'recent':return f('last','最近张数',['1','2','3','4','5'])+'<p>按生成时间从旧到新排列</p>'
  case 'join':return f('sep','分隔符',['换行','逗号','空格','无'])
  case 'ref':return n.src?
@@ -694,6 +698,7 @@ function syncGifControls(){
  }
 }
 function draw(persist=true){
+ for(const n of g.ns)if(n.k==='style'&&resolvePreset(n))persist=true
  hideNodeTip()
  hideDepth()
  for(const id of selected)if(!N(id))selected.delete(id)
@@ -1953,6 +1958,7 @@ main.oninput=e=>{
  if(!k)return
  const n=get(t)
  n[k]=t.value
+ if(n.k==='style'&&k==='text')n.presetPending=false
  if(k==='ratio')n.manualRatio=true
  if(k==='text'&&!t.value.trim()){
   if(n.k==='extract'){
@@ -2181,16 +2187,27 @@ async function output(n,url){
 }
 function browseStyles(n){
  const d=$('dialog')
- d.innerHTML='<section class="gallery"><h3>风格预设<em></em><button class="btn" data-size="sm" data-variant="secondary" value="自定义">'+icon('pencil')+'自定义</button><button aria-label="关闭风格库">'+icon('close')+'</button></h3>'+
+ d.innerHTML='<section class="gallery"><h3>风格预设<em></em><button aria-label="更新预设" title="更新预设">'+icon('refresh')+'</button><button class="btn" data-size="sm" data-variant="secondary" value="自定义">'+icon('pencil')+'自定义</button><button aria-label="关闭风格库">'+icon('close')+'</button></h3>'+
   '<div class="filters"><input class="input" type="search" aria-label="搜索风格" placeholder="搜索名称、提示词、作者或编号"><div class="category"></div></div>'+
   '<div class="collections"></div><div class="style-grid"></div>'+
   '<div class="credits">风格 · <a href="https://github.com/acesjohnny/gpt-image-style-atlas" target="_blank" rel="noopener noreferrer">acesjohnny</a> · <a href="https://github.com/bthnbdk/ai-art-style-prompts" target="_blank" rel="noopener noreferrer">bthnbdk</a> · <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>（压缩图片、改写描述）　模板与案例 · <a href="https://gpt-image2.canghe.ai/#templates" target="_blank" rel="noopener noreferrer">苍何 GPT-Image2</a> · 第三方素材商用前请核对授权</div></section>'
  const search=d.querySelector('input'),category=d.querySelector('.category'),grid=d.querySelector('.style-grid'),tabs=d.querySelector('.collections')
+ const reload=d.querySelector('[aria-label="更新预设"]')
+ reload.onclick=async()=>{
+  reload.disabled=true
+  await loadCatalog(true)
+  if(!d.open||!reload.isConnected)return
+  reload.disabled=false
+  if(catalogError)return toast('更新失败：'+catalogError)
+  d.close()
+  browseStyles(n)
+  toast('已更新预设库 '+catalogVersion)
+ }
  const kinds=['全部',...new Set(presets.map(p=>p.kind))]
  let items,group
  function collection(kind){
   items=kind=='全部'?presets:presets.filter(p=>p.kind==kind)
-  tabs.innerHTML=kinds.map(k=>'<button aria-pressed="'+(kind==k)+'">'+k+'</button>').join('')+'<em></em><span></span>'
+  tabs.innerHTML=kinds.map(k=>'<button aria-pressed="'+(kind==k)+'">'+esc(k)+'</button>').join('')+'<em></em><span></span>'
   const groups=['全部分类',...new Set(items.map(p=>p.group))]
   category.innerHTML=dropdown('风格分类',groups[0],options(groups[0],groups))
   group=category.querySelector('.select')
@@ -2201,9 +2218,9 @@ function browseStyles(n){
   const query=search.value.trim().toLowerCase()
   const cards=items.filter(p=>(!group.value||group.value=='全部分类'||p.group==group.value)&&
    (!query||[p.name,p.group,p.text,p.author].join(' ').toLowerCase().includes(query)))
-  tabs.querySelector('span').textContent=cards.length+' 条'
+  tabs.querySelector('span').textContent=(catalogError&&presets.length?'离线缓存 ':'')+cards.length+' 条'
   grid.classList.remove('detail')
-  grid.innerHTML=cards.map(p=>'<button value="'+esc(p.name)+'" aria-pressed="'+(p.name==n.style)+'" title="'+esc(p.url?p.name:p.text)+'"><img loading="lazy" alt="" src="'+p.image+'">'+esc(p.name)+'</button>').join('')||'<p>没有匹配的预设，试试其他关键词或分类。</p>'
+  grid.innerHTML=cards.map(p=>'<button value="'+esc(p.name)+'" aria-pressed="'+(p.name==n.style)+'" title="'+esc(p.url?p.name:p.text)+'"><img loading="lazy" alt="" src="'+p.image+'">'+esc(p.name)+'</button>').join('')||'<p>'+(presets.length?'没有匹配的预设，试试其他关键词或分类。':'预设暂不可用，请联网后点击更新，或选择自定义。')+'</p>'
   grid.scrollTop=0
  }
  function preview(p){
@@ -2326,7 +2343,7 @@ function changePromptList(n,removeIndex){
  if(adding)fields.querySelector('[data-prompt="'+count+'"]').focus({preventScroll:true})
 }
 let openTimer
-main.onclick=e=>{
+main.onclick=async e=>{
  if(e.target.hasAttribute('data-color-index'))return openColorEditor(e.target)
  let t=e.target.closest('[data-act]');if(!t)return;let n=get(t),a=t.dataset.act,url=n.src||'sample.png'
  if(a==='copyMetric'){
@@ -2354,7 +2371,12 @@ main.onclick=e=>{
   $('#n'+n.id+' [data-act=collapse]').focus({preventScroll:true})
   return
  }
- if(a=='styles')return browseStyles(n)
+ if(a==='retryStyles'||a==='styles'){
+  if(!presets.length)await loadCatalog(true)
+  if(a==='styles'&&g.ns.includes(n))browseStyles(n)
+  else if(catalogError)toast('预设加载失败：'+catalogError)
+  return
+ }
  if(a=='generate')return run({target:n.id})
  if(a=='decrease'||a=='increase'){
   const select=t.parentNode.querySelector('.select')
@@ -2640,6 +2662,10 @@ async function openFlowFile(file){
    for(const key of [...Object.keys(fresh),'src','images','albumIndex','manualRatio','title','sample','model','effort','useGlobalModel','edit','requiredEdit','pinned','collapsed','size','uiType','uiPlatform','uiDensity','uiCopy','uiText','uiSmart','uiPixels','uiRatio','styleSourceKey']){
     if(Object.hasOwn(n,key))fresh[key]=n[key]
    }
+   if(n.k==='style'&&!n.presetPending&&Object.hasOwn(n,'text')){
+    fresh.presetPending=false
+    fresh.presetSource=n.presetSource??!!styleByName.get(n.style)?.url
+   }
    return fresh
   })
   openTab(graph)
@@ -2724,9 +2750,14 @@ $('#railToggle').onclick=()=>{
 }
 $('#newFlow').onclick=newFlow
 $('#appMenu').onclick=e=>workflowMenu(e,active,$('#project'))
+let assisting=0
 async function api(path,body){
- let r=await fetch('/'+path,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{}),data=await r.json()
- if(!r.ok)throw Error(data.error||'服务异常');return data
+ if(path==='assist')assisting++
+ try{
+  const r=await fetch('/'+path,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{}),data=await r.json()
+  if(!r.ok)throw Error(data.error||'服务异常')
+  return data
+ }finally{if(path==='assist')assisting--}
 }
 async function deleteHistory(id){
  await api('delete',{id})
@@ -2903,7 +2934,8 @@ function compile(graph,target){
   }
   return subject
  }
- return [n.k=='style'&&n.style!='自定义'&&!styleByName.get(n.style)?.url?n.style:'',n.text].filter(Boolean).join('，').trim()
+ if(n.k==='style'&&n.presetPending)throw Object.assign(Error('风格预设尚未加载，请联网加载预设或手动填写风格'),{nodeId:n.id})
+ return [n.k=='style'&&n.style!='自定义'&&!(n.presetSource??styleByName.get(n.style)?.url)?n.style:'',n.text].filter(Boolean).join('，').trim()
  }
  function walk(n){
  if(done.has(n.id)||n.execution==='停用'||n.execution==='复用预览')return
@@ -3760,10 +3792,63 @@ function setupStorage(){
  openFolder.onclick=()=>request('storage/open',{})
  reset.onclick=()=>request('storage',{folder:current.default})
 }
+let release={},updateBusy='',updateMessage=''
 function renderAbout(){
  const versions=$('.about-versions')
+ if(!versions)return
  versions.innerHTML=(appVersion?'<div><dt>应用版本</dt><dd>'+esc(appVersion)+'</dd></div>':'')+
+  '<div><dt>风格预设</dt><dd>'+esc(catalogVersion||'未缓存')+(catalogError?'（离线）':'')+'</dd></div>'+
   '<div><dt>Codex CLI</dt><dd>'+esc(cliVersion||'暂不可用')+'</dd></div>'
+ const button=$('#check-update')
+ button.hidden=!appVersion||!window.mygo?.call
+ button.disabled=!!updateBusy
+ button.textContent=updateBusy||(release.ready?'重启并更新至 '+release.version:release.version?'下载更新 '+release.version:'检查更新')
+ button.onclick=changeVersion
+ $('#update-message').textContent=updateMessage
+}
+async function changeVersion(){
+ if(updateBusy)return
+ updateMessage=''
+ let unsubscribe
+ try{
+  if(release.ready){
+   if(!await ask('立即重启并安装 '+release.version+'？','重启更新'))return
+   if(!db||tabs.some(t=>t.failed)){
+    updateMessage='工作流尚未保存，请先导出备份。'
+    return
+   }
+   const pending=await api('jobs')
+   if(runningTab||descriptionRuns.size||assisting||pending.some(j=>['waiting','running'].includes(j.state))){
+    updateMessage='还有任务运行中，请在完成后重启。'
+    return
+   }
+   updateBusy='正在重启…'
+   renderAbout()
+   await window.mygo.call('Updates.Restart')
+  }else if(release.version){
+   updateBusy='正在下载…'
+   renderAbout()
+   unsubscribe=window.mygo.on('update-progress',p=>{
+    updateBusy=p>=100?'正在校验…':'正在下载 '+p+'%'
+    renderAbout()
+   })
+   await window.mygo.call('Updates.Install',release.version)
+   release.ready=true
+   updateMessage='校验通过，退出应用后安装。'
+  }else{
+   updateBusy='正在检查…'
+   renderAbout()
+   release=await window.mygo.call('Updates.Check')
+   $('nav [data-panel=about]').classList.toggle('has-update',!!release.version)
+   if(!release.version)updateMessage='已是最新版本'
+  }
+ }catch(err){
+  updateMessage='更新失败，点击重试。'+(err.message||err)
+ }finally{
+  unsubscribe?.()
+  updateBusy=''
+  renderAbout()
+ }
 }
 function renderImageModel(){
  const box=$('#image-model')
@@ -3963,7 +4048,8 @@ function show(key,refit=true){
  if(key==='about'){
  html('<div class="about-brand"><img src="native/brand/mark.svg" alt=""><strong>Codex PixFlow</strong></div>'+
   '<p>在画布上连接提示词、参考图和生成节点，使用 Codex 批量生成、编辑和导出图片。</p>'+
-  '<dl class="about-versions copyable"></dl>')
+  '<dl class="about-versions copyable"></dl>'+
+  '<button class="btn" id="check-update" data-variant="secondary"></button><p id="update-message" role="status"></p>')
  renderAbout()
  }
 }
@@ -4060,5 +4146,13 @@ function loadWorkspace(){
  }
 }
 $('#libraryOpen').onclick=()=>assetLibrary().catch(err=>toast(err.message))
-loadWorkspace();check();refresh().catch(()=>{})
+document.addEventListener('error',e=>{
+ const img=e.target
+ if(img.tagName!=='IMG'||!img.matches('.browse-styles img,.style-grid img'))return
+ img.alt='暂无预览'
+ img.title='预览图未能加载，请联网后重新打开风格库'
+},true)
+loadWorkspace();loadCatalog()
+check().then(()=>{if(appVersion&&window.mygo?.call&&!updateMessage&&!release.version)changeVersion()})
+refresh().catch(()=>{})
 setInterval(()=>{if(!runningTab&&jobs.some(j=>['waiting','running'].includes(j.state)))refresh().catch(()=>{})},2500)

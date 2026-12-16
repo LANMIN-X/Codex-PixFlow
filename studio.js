@@ -1,11 +1,3 @@
-const styleExamples={
- '梦幻柔光摄影':`唯美梦幻真人摄影，高调柔光，自然漫射日光，轻柔逆光，低反差粉蓝色调，清透天蓝与淡樱粉配色，柔和光晕，细腻肌肤质感，珍珠般的丝缎高光，半透明轻盈材质，微妙高光泛白，浅景深，前景动态虚化，细腻微颗粒，空气感薄雾，柔焦边缘，通透明亮，浪漫空灵氛围
-色卡：背景主色 #83A5D2、辅助粉色 #EFB6C5、柔和亮粉 #F8D9DF、珠光高光 #F8F1ED、冷调暗部 #52647F、暖调肤色 #E9B9A9、花影灰粉 #B98E9D`,
- '电影级写实 3D':`电影级写实3D渲染，超精细材质表现，冷银白主色调，低饱和蓝灰环境，深色背景，高反差明暗层次，柔和侧逆光，明亮轮廓光，细腻体积光，轻微镜头辉光，真实金属反射，微妙表面磨损，精致微观纹理，柔和肤质，浅景深，电影感色彩分级，冷暖微妙交融
-色卡：主色·冷银白 #C5D0D2、辅助色·雾蓝灰 #718B99、金属暗部 #344653、背景深色 #151F28、高光·冰霜白 #E9EFED、暖调肤色 #D5BDBB、点缀·旧铜棕 #92705D`,
- '通透手绘动画':`2D 手绘动画风格，高透明天空光影动画，清晰而干净的赛璐璐上色，空气层次清晰，高亮边缘透亮，高反射表面的反射清澈，蓝青大面积基调配暖色高光，饱和度中高但控制整洁，逆光与边缘透光明显，人物皮肤干净明亮，细节锐利却不脏，整体通透、青春、抒情
-色卡：主色 #7CB6E8、辅助色 #8AA0E3、暗部色 #1B2752、高光色 #F6D98D、肤色区 #E0A28B、环境反射色 #B3D8F2、点缀色 #F07F5A`
-}
 // Transcribed text can itself contain “色卡：”. Only the final palette is editable.
 function paletteStart(text){
  return Math.max(text.lastIndexOf('色卡：'),text.lastIndexOf('色卡:'))
@@ -66,6 +58,7 @@ function openColorEditor(button){
  lines()
 }
 function presetSelector(n){
+ if(!Object.keys(styleExamples).length)return '<button data-act="retryStyles">重新加载预设</button>'
  const selected=Object.keys(styleExamples).find(k=>styleExamples[k]===n.text)||(n.text?'自定义':'选择预设')
  return '预设风格'+dropdown('预设风格',selected,options(selected,Object.keys(styleExamples)),'data-style-key="example"')
 }

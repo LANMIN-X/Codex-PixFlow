@@ -1,4 +1,4 @@
-# Codex PixFlow 0.3 (MyGo WebView)
+# Codex PixFlow 使用手册
 
 macOS 上双击 Codex PixFlow.app 或 Start.command。MyGo 用系统 WKWebView 展示随应用打包的工作台，无需打开浏览器。应用启动时运行本地 Python 服务，仅监听 127.0.0.1:17856。关闭窗口后应用和任务继续运行。点击菜单栏图标可重新打开窗口或退出应用，按 ⌘Q 也可退出。当前构建面向 Apple Silicon，使用本机临时签名。
 
@@ -135,13 +135,20 @@ ImageGen 的静态图可选择「电脑 UI」（Web、macOS、Windows）或「�
 
 这里通过 Codex 的自然语言指令调用内置工具，模型可能调整请求。未提供独立 API 的精确遮罩、seed、采样器或 CFG。不能保证每个 CLI 版本都回传相同事件。收图支持 saved_path、savedPath、内联结果及本次线程生成目录。检测到当前线程的完整图片后，最多再等 2 秒收集用量。重启时会尝试恢复已记录线程中的完整图片。若提示未找到图片，请检查 CLI 版本和 ~/.codex/generated_images。
 
+## 在线更新
+
+- Mac 版在启动时检查 GitHub Releases 最新稳定版。「关于」显示应用和预设库的独立版本。点击「下载更新」后会验签，成功后可选择重启安装，也可以等下次退出时安装。重启前请保存工作并等候任务完成。0.3 及更早版本需要手动安装一次新版。
+- 风格预设、案例、提示词模板和风格迁移快捷预设来自 [presets 分支](https://github.com/LANMIN-X/Codex-PixFlow/tree/presets)。启动时优先读取已缓存的目录，缓存超过 24 小时才在后台刷新。风格库右上角的刷新按钮可立即更新。载入失败时仍可用已有缓存和手写风格。
+- 预览图按需下载，校验 SHA-256 后存入缓存。macOS 默认目录为 `~/Library/Caches/Codex PixFlow/presets`。离线时未缓存的图片无法预览。更新不会覆盖工作流里的已有风格词。若想使用新版描述，请重新选择该预设。
+- 发布应用时，维护者递增根目录 `VERSION`，运行 `bash native/build.sh` 和 `(cd native && swift release.swift)`。用对应的 `vX.Y.Z` 标签发布 `dist` 下该版本的归档和 `update-darwin-arm64.json`。签名私钥只保存在发布机，需单独安全备份。派生项目应换用自己的发布地址、公钥和标识符。首次为独立项目配置时，在移除原公钥后运行 `(cd native && swift release.swift init)`，不要覆盖已有签名密钥。
+
 ## 风格素材来源
 
 「风格预设」可切换原有风格、提示词模板、案例。模板和案例可查看全文及出处，应用后在风格节点中修改占位符，提示词节点填写主体。示例仅供预览，不会上传。需要参考图时请另行连接图片。
 
 新增 [苍何 GPT-Image2 图库](https://gpt-image2.canghe.ai/#templates) 的 546 个案例及[模板文档](https://github.com/freestylefly/awesome-gpt-image-2/blob/a6a9f3f1b2c72b19dc34f7bacf0f275035aadf54/docs/templates.md)的 47 个文本与 JSON 模板，按 13 类整理。缩略图经过压缩，模板使用相关案例配图。项目 © 2026 freestylefly，见 [MIT 许可](Gallery-LICENSE.md)。案例署名与来源见各条详情，签名系列另参考 [@liyue_ai](https://x.com/liyue_ai) 和 [签名提示词](https://github.com/zaizhi-1112/ai-image-extension-playbook/blob/main/signature-image-prompts-gpt-image-2.md)，企业画册参考 [@MrLarus](https://x.com/MrLarus/status/2056974720893939950)。第三方作品权利归原作者，商用前需确认授权。
 
-001–116 的示例图与风格参考来自 acesjohnny 的 [GPT Image Style Atlas](https://github.com/acesjohnny/gpt-image-style-atlas/tree/6a7e4ecae36eb4a9bbe667f7c725072450736ad2/styles)，按 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 使用。示例图已缩小压缩。风格说明已用中文改写，部分名称已调整，去除了固定题材、主体和构图限制。图中展示的是原作者的示例，实际输出会因提示词和模型而变化。分发项目时请保留出处与许可，以及 presets.js 和 styles 目录。
+001–116 的示例图与风格参考来自 acesjohnny 的 [GPT Image Style Atlas](https://github.com/acesjohnny/gpt-image-style-atlas/tree/6a7e4ecae36eb4a9bbe667f7c725072450736ad2/styles)，按 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 使用。示例图已缩小压缩。风格说明已用中文改写，部分名称已调整，去除了固定题材、主体和构图限制。图中展示的是原作者的示例，实际输出会因提示词和模型而变化。分发项目时请保留出处与许可，以及预设分支中的来源说明和许可。
 
 117–176 的示例图和风格参考来自 © 2026 bthnbdk 的 [AI Art Style Prompt Library](https://github.com/bthnbdk/ai-art-style-prompts)，按 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 使用。选用非 Wiki 条目，示例图转为 384 × 384 WebP，中文名称与提示词由本项目重新编写。
 

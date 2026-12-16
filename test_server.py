@@ -364,9 +364,14 @@ runpy.run_path('server.py',run_name='__main__')"""
         assert status['ok'] and status['gif']
         assert status['version']=='fixture' and status['appVersion'] is None
         assert (Path(d)/'probes').read_text()=='x'
-        for path,mime in [('basecoat.min.css','text/css'),('basecoat.min.js','text/javascript'),('basecoat-select.min.js','text/javascript'),('psd.js','text/javascript'),('psd-writer.js','text/javascript'),('presets.js','text/javascript'),('gallery.js','text/javascript'),('styles/case550.webp','image/webp'),('styles/001.webp','image/webp'),('styles/116.webp','image/webp')]:
+        for path,mime in [('basecoat.min.css','text/css'),('basecoat.min.js','text/javascript'),('basecoat-select.min.js','text/javascript'),('psd.js','text/javascript'),('psd-writer.js','text/javascript'),('templates.js','text/javascript'),('catalog.js','text/javascript')]:
             with urllib.request.urlopen(url+'/'+path) as asset:
                 assert asset.headers.get_content_type()==mime and asset.read()
+        assert api('catalog')==dict(catalog=None,stale=True)
+        for retired in ['presets.js','gallery.js','styles/001.webp']:
+            try: api(retired)
+            except urllib.error.HTTPError as exc: assert exc.code==404
+            else: raise AssertionError(retired)
         assert api('account')==dict(email='test@example.org',plan='plus',
                                     windows=[dict(minutes=300,remaining=77,resetsAt=123)])
         import io
