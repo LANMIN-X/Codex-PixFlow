@@ -1,0 +1,103 @@
+<!doctype html>
+<html class="dark" lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Codex PixFlow</title>
+<link rel="stylesheet" href="basecoat.min.css">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="studio.css">
+<div id="workbench">
+<header>
+ <div class="titlebar">
+  <div id="flowTabs" role="group" aria-label="打开的工作流"></div>
+  <button id="newFlow" data-i="plus" title="新建空白工作流" aria-label="新建空白工作流"></button>
+  <em></em>
+  <button id="status" aria-label="检查连接，打开模型面板"><span id="account">检查连接…</span></button>
+  <button id="appMenu" data-i="menu" title="更多工作流操作" aria-label="更多工作流操作"></button>
+ </div>
+</header>
+<div class="workflow-bar" role="group" aria-label="工作流操作区">
+ <button class="btn" data-variant="ghost" data-size="icon-sm" id="undo" title="撤销 ⌘Z" data-i="undo"></button>
+ <button class="btn" data-variant="ghost" data-size="icon-sm" id="redo" title="重做 ⌘⇧Z" data-i="redo"></button>
+ <i></i>
+ <button class="btn" data-variant="ghost" data-size="sm" id="queueBtn" data-i="queue">队列 <small id="count" class="badge" data-variant="secondary">0</small></button>
+ <button class="btn" id="run" data-i="play" title="执行全部 ImageGen 节点">运行工作流 <kbd>⌘ ↵</kbd></button>
+</div>
+<nav aria-label="工作台">
+ <button id="railToggle" aria-expanded="true"><img src="native/brand/mark.svg" alt="" draggable="false"><img src="native/brand/wordmark.svg" alt="Codex PixFlow" draggable="false"><span data-i="rail"></span></button>
+ <button data-panel="nodes" title="节点库">
+  <svg class="rail-icon" aria-hidden="true" viewBox="0 0 24 24">
+   <rect x="3" y="3" width="7" height="7" rx="1.4"/>
+   <rect x="14" y="3" width="7" height="7" rx="1.4"/>
+   <rect x="3" y="14" width="7" height="7" rx="1.4"/>
+   <rect x="14" y="14" width="7" height="7" rx="1.4"/>
+  </svg><span>节点库</span>
+ </button>
+ <button data-panel="flows" title="工作流">
+  <svg class="rail-icon" aria-hidden="true" viewBox="0 0 24 24">
+   <path d="M2.25 6.25A2.25 2.25 0 0 1 4.5 4h4.2q.9 0 1.5.7L12 7h7.5a2.25 2.25 0 0 1 2.25 2.25v8.5A2.25 2.25 0 0 1 19.5 20h-15a2.25 2.25 0 0 1-2.25-2.25Z"/>
+  </svg><span>工作流</span>
+ </button>
+ <button id="libraryOpen" title="素材库">
+  <svg class="rail-icon" aria-hidden="true" viewBox="0 0 24 24">
+   <rect x="3" y="3" width="18" height="18" rx="3"/>
+   <circle cx="8.5" cy="8.5" r="1.6" fill="currentColor" stroke="none"/>
+   <path d="m5 20.5 9.5-9.5q1-1 2 0l4.5 4.5"/>
+  </svg><span>素材库</span>
+ </button>
+ <button data-panel="history" title="生成历史">
+  <svg class="rail-icon" aria-hidden="true" viewBox="0 0 24 24">
+   <path d="M3 8.5A9.25 9.25 0 1 1 3.6 16M3 4v4.5h4.5M12 7v5l3.5 2"/>
+  </svg><span>生成历史</span>
+ </button>
+ <em></em>
+ <button data-panel="models" title="模型">
+  <svg class="rail-icon" aria-hidden="true" viewBox="0 0 24 24">
+   <path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5M12 12v10M7.5 4.5l9 5"/>
+  </svg><span>模型</span>
+ </button>
+ <button data-panel="settings" title="设置">
+  <svg class="rail-icon" aria-hidden="true" viewBox="0 0 24 24">
+   <path d="M3 7.5h10m5 0h3M3 16.5h3m5 0h10"/>
+   <circle cx="15.5" cy="7.5" r="2.5"/>
+   <circle cx="8.5" cy="16.5" r="2.5"/>
+  </svg><span>设置</span>
+ </button>
+ <button data-panel="about" title="关于">
+  <svg class="rail-icon" aria-hidden="true" viewBox="0 0 24 24">
+   <circle cx="12" cy="12" r="9.5"/>
+   <path d="M12 11v5"/>
+   <circle cx="12" cy="7.5" r="1" fill="currentColor" stroke="none"/>
+  </svg><span>关于</span>
+ </button>
+</nav>
+<aside hidden></aside>
+<main>
+ <div id="world"><div id="groups"></div><svg id="lines"></svg><div id="cards"></div><svg id="guides" aria-hidden="true"></svg></div>
+ <div id="zoom">
+  <button id="previousNode" data-i="left" title="上一个节点"></button>
+  <button data-i="minus" id="minus" title="缩小"></button>
+  <button id="percent" title="恢复 100%"></button>
+  <button data-i="plus" id="plus" title="放大"></button><i></i>
+  <button id="fit" data-i="fit" title="查看全图 F"></button>
+  <button id="mapToggle" data-i="map" title="缩略图" aria-pressed="false"></button>
+  <button id="nextNode" data-i="right" title="下一个节点"></button>
+ </div>
+ <div id="marquee" hidden></div>
+ <svg id="map" hidden></svg>
+</main>
+<footer><span id="summary"></span><em></em><span class="tips">左键拖动平移　·　右键拖动框选　·　滚轮缩放</span></footer>
+<div id="menu" hidden></div>
+</div>
+<div id="toast" role="status" hidden></div>
+<div id="nodeTip" role="tooltip" hidden><strong></strong><span></span></div>
+<dialog></dialog>
+<input id="file" type="file" hidden>
+<script src="gallery.js"></script>
+<script src="presets.js"></script>
+<script src="basecoat.min.js"></script>
+<script src="basecoat-select.min.js"></script>
+<script src="analysis-rules.js"></script>
+<script src="studio.js"></script>
+<script src="app.js"></script>
+</html>

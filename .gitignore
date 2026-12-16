@@ -1,0 +1,10 @@
+.DS_Store
+*.app/
+__pycache__/
+*.py[cod]
+.ruff_cache/
+.venv/
+.env
+.env.*
+/演示/*
+!/演示/*.json
