@@ -133,11 +133,11 @@ ImageGen 的静态图可选择「电脑 UI」（Web、macOS、Windows）或「�
 
 ## 在线更新
 
-- [节点库](https://github.com/LANMIN-X/Codex-PixFlow/tree/nodes)随应用内置，所有节点一起更新。画布空闲时在「关于」选择更新节点库，校验通过后立即生效。若更新需要新版应用，请先升级应用。
+- [节点库](https://github.com/LANMIN-X/Codex-PixFlow/blob/资源库/nodes.json)随应用内置，所有节点一起更新。画布空闲时在「关于」选择更新节点库，校验通过后立即生效。若更新需要新版应用，请先升级应用。
 
 - Mac 版启动时检查 GitHub Releases 最新稳定版。「关于」旁出现「有新版本」时，打开面板可对照当前版本与新版本，点击「项目地址」旁的仓库名可在浏览器打开 GitHub。点击「立即更新」后，按钮显示下载进度。校验通过后，点击「重启并更新」会直接重启，无需再次确认。若有任务在运行或工作流保存失败，应用会提示并暂缓重启。也可以等下次退出时安装。0.3 及更早版本需要手动安装一次新版。
-- 内置工作流随应用安装。启动时先读本地模板，再联网检查[工作流库](https://github.com/LANMIN-X/Codex-PixFlow/blob/presets/workflows.json)，使用期间每小时检查一次。在「工作流」或「关于」看到热更新提醒后，点击即可更新。也可点「内置工作流」右侧的刷新按钮手动检查。仅新打开的模板使用更新内容，当前画布和已保存的工作流不会被改写。离线或校验失败时继续使用本地模板。
-- 风格预设、案例、提示词模板和风格迁移快捷预设来自 [presets 分支](https://github.com/LANMIN-X/Codex-PixFlow/tree/presets)。应用启动和前台使用期间每小时检查内置库。在「关于」点击「热更新内置库」，可一次更新风格预设和工作流模板。点击内置库标题旁的刷新按钮可手动检查。载入失败时仍可用已有缓存和手写风格。
+- 内置工作流随应用安装。启动时先读本地模板，再联网检查[工作流库](https://github.com/LANMIN-X/Codex-PixFlow/blob/资源库/workflows.json)，使用期间每小时检查一次。在「工作流」或「关于」看到热更新提醒后，点击即可更新。也可点「内置工作流」右侧的刷新按钮手动检查。仅新打开的模板使用更新内容，当前画布和已保存的工作流不会被改写。离线或校验失败时继续使用本地模板。
+- 风格预设、案例、提示词模板和风格迁移快捷预设来自 [资源库](https://github.com/LANMIN-X/Codex-PixFlow/tree/资源库)。应用启动和前台使用期间每小时检查内置库。在「关于」点击「热更新内置库」，可一次更新风格预设和工作流模板。点击内置库标题旁的刷新按钮可手动检查。载入失败时仍可用已有缓存和手写风格。
 - 更新风格预设会同时缓存全部预览图，图片按 SHA-256 去重并校验。旧版只下载过部分图片时，打开「关于」选择「继续更新内置库」即可补齐。macOS 默认目录为 `~/Library/Caches/Codex PixFlow/presets`。下载完成后可离线浏览全部预览图。更新不会覆盖工作流里的已有风格词。若想使用新版描述，请重新选择该预设。
 
 ## 风格素材来源
@@ -146,7 +146,7 @@ ImageGen 的静态图可选择「电脑 UI」（Web、macOS、Windows）或「�
 
 新增 [苍何 GPT-Image2 图库](https://gpt-image2.canghe.ai/#templates) 的 546 个案例及[模板文档](https://github.com/freestylefly/awesome-gpt-image-2/blob/a6a9f3f1b2c72b19dc34f7bacf0f275035aadf54/docs/templates.md)的 47 个文本与 JSON 模板，按 13 类整理。缩略图经过压缩，模板使用相关案例配图。项目 © 2026 freestylefly，见 [MIT 许可](../licenses/Gallery-LICENSE.md)。案例署名与来源见各条详情，签名系列另参考 [@liyue_ai](https://x.com/liyue_ai) 和 [签名提示词](https://github.com/zaizhi-1112/ai-image-extension-playbook/blob/main/signature-image-prompts-gpt-image-2.md)，企业画册参考 [@MrLarus](https://x.com/MrLarus/status/2056974720893939950)。第三方作品权利归原作者，商用前需确认授权。
 
-001–116 的示例图与风格参考来自 acesjohnny 的 [GPT Image Style Atlas](https://github.com/acesjohnny/gpt-image-style-atlas/tree/6a7e4ecae36eb4a9bbe667f7c725072450736ad2/styles)，按 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 使用。示例图已缩小压缩。风格说明已用中文改写，部分名称已调整，去除了固定题材、主体和构图限制。图中展示的是原作者的示例，实际输出会因提示词和模型而变化。分发项目时请保留出处与许可，以及预设分支中的来源说明和许可。
+001–116 的示例图与风格参考来自 acesjohnny 的 [GPT Image Style Atlas](https://github.com/acesjohnny/gpt-image-style-atlas/tree/6a7e4ecae36eb4a9bbe667f7c725072450736ad2/styles)，按 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 使用。示例图已缩小压缩。风格说明已用中文改写，部分名称已调整，去除了固定题材、主体和构图限制。图中展示的是原作者的示例，实际输出会因提示词和模型而变化。分发项目时请保留出处与许可，以及资源库中的来源说明和许可。
 
 117–176 的示例图和风格参考来自 © 2026 bthnbdk 的 [AI Art Style Prompt Library](https://github.com/bthnbdk/ai-art-style-prompts)，按 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 使用。选用非 Wiki 条目，示例图转为 384 × 384 WebP，中文名称与提示词由本项目重新编写。
 

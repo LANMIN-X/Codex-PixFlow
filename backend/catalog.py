@@ -8,13 +8,14 @@ import sys
 import threading
 import zipfile
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 from urllib.request import Request, urlopen
 
 from .generation import write_atomic
 
-REMOTE = 'https://raw.githubusercontent.com/LANMIN-X/Codex-PixFlow/presets/'
-ARCHIVE = 'https://codeload.github.com/LANMIN-X/Codex-PixFlow/zip/refs/heads/presets'
+BRANCH = quote('资源库')
+REMOTE = f'https://raw.githubusercontent.com/LANMIN-X/Codex-PixFlow/{BRANCH}/'
+ARCHIVE = f'https://codeload.github.com/LANMIN-X/Codex-PixFlow/zip/refs/heads/{BRANCH}'
 MAX_IMAGE = 2 * 1024 * 1024
 CACHE = (Path(os.environ['FLOW_DATA']) if 'FLOW_DATA' in os.environ else
          Path.home() / ('Library/Caches' if sys.platform == 'darwin' else '.cache') / 'Codex PixFlow') / 'presets'
@@ -32,10 +33,7 @@ def remote_size(name):
 
 
 def download(path, limit, progress=None):
-    return download_url(ARCHIVE if path == ARCHIVE else REMOTE + path, limit, progress)
-
-
-def download_url(url, limit, progress=None):
+    url = ARCHIVE if path == ARCHIVE else REMOTE + path
     with urlopen(url, timeout=18) as response:
         if urlparse(response.geturl()).scheme != 'https':
             raise ValueError('预设下载地址不安全')
@@ -235,11 +233,16 @@ def cache_images(keys, received, progress):
         received += len(archive)
         # Read only named WebP entries. Never extract repository paths to disk.
         with zipfile.ZipFile(io.BytesIO(archive)) as bundle:
+            # GitHub replaces non-ASCII branch names in the archive's root directory.
+            roots = {name.partition('/')[0] for name in bundle.namelist()}
+            if len(roots) != 1 or roots.intersection({'', '.', '..'}):
+                raise ValueError('图片包目录结构无效')
+            prefix = roots.pop() + '/styles/'
             for index, digest in enumerate(keys):
                 if index % 8 == 0:
                     report(received, received, images=index, count=count)
                 try:
-                    entry = bundle.getinfo('Codex-PixFlow-presets/styles/' + digest + '.webp')
+                    entry = bundle.getinfo(prefix + digest + '.webp')
                 except KeyError as exc:
                     raise ValueError('图片包缺少预览图，请稍后重试：' + digest[:12]) from exc
                 if entry.file_size > MAX_IMAGE:

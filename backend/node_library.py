@@ -4,11 +4,10 @@ import re
 import subprocess
 from pathlib import Path
 
-from .catalog import download_url
+from .catalog import download
 
 ROOT = Path(__file__).resolve().parents[1]
 DIRECTORY = ROOT / 'frontend' / 'nodes'
-REMOTE = 'https://raw.githubusercontent.com/LANMIN-X/Codex-PixFlow/nodes/nodes.json'
 API = 1
 
 
@@ -35,7 +34,7 @@ def builtin_script():
 
 
 def remote():
-    return json.loads(download_url(REMOTE, 1024 * 1024))
+    return json.loads(download('nodes.json', 1024 * 1024))
 
 
 def release():

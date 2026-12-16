@@ -6,11 +6,27 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import unquote
 
-from backend import catalog
+from backend import catalog, node_library
 
 
 class CatalogTests(unittest.TestCase):
+    def test_shared_resource_branch(self):
+        with patch.object(catalog, 'urlopen') as request:
+            response = request.return_value.__enter__.return_value
+            response.geturl.return_value = catalog.REMOTE
+            response.headers = {}
+            response.read.side_effect = [b'{}', b'', b'', b'']
+            node_library.remote()
+            catalog.download('catalog.json', 1024)
+            catalog.download('workflows.json', 1024)
+            urls = [call.args[0] for call in request.call_args_list]
+            self.assertTrue(all(url.isascii() for url in urls))
+            self.assertEqual([unquote(url).split('/')[-2:] for url in urls],
+                             [['资源库', name + '.json'] for name in ('nodes', 'catalog', 'workflows')])
+        self.assertTrue(unquote(catalog.ARCHIVE).endswith('/refs/heads/资源库'))
+
     def setUp(self):
         root = tempfile.TemporaryDirectory()
         self.addCleanup(root.cleanup)
@@ -70,7 +86,7 @@ class CatalogTests(unittest.TestCase):
                     data = self.image + bytes([number])
                     digest = hashlib.sha256(data).hexdigest()
                     items.append(dict(self.item, image=digest, name=str(number)))
-                    z.writestr('Codex-PixFlow-presets/styles/' + digest + '.webp',
+                    z.writestr('Codex-PixFlow--/styles/' + digest + '.webp',
                                b'bad' if corrupt and number == 1 else data)
             return out.getvalue()
         bad = archive(True)
