@@ -1,0 +1,13 @@
+{
+  "fill": {"solid": "srgb:0.09020,0.09020,0.09020,1.00000"},
+  "groups": [{
+    "layers": [{
+      "image-name": "mark.svg",
+      "name": "PixFlow",
+      "glass": false,
+      "position": {"scale": 2.34, "translation-in-points": [0, 0]}
+    }],
+    "specular": false
+  }],
+  "supported-platforms": {"squares": ["macOS"]}
+}

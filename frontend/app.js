@@ -1,5 +1,6 @@
 const $=s=>document.querySelector(s), all=s=>[...document.querySelectorAll(s)], main=$('main'), world=$('#world'), menu=$('#menu'), side=$('aside')
 const paths={
+layers:'M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5',
 resize:'M5 19 19 5M12 19l7-7',
 translate:'M3 5h12M9 2v3M13 5Q11 14 3 17M5 9q2 4 7 7M12 22l5-12 5 12M14 18h6',
 person:'M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M4 21v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v2',
@@ -34,45 +35,7 @@ more:'M5 12h.2 M12 12h.2 M19 12h.2',down:'M6 9l6 6 6-6',close:'M5 5l14 14M5 19L1
 function icon(k){return '<svg width="17" height="17" viewBox="0 0 24 24" fill="'+(k=='play'?'currentColor':'none')+'" stroke="currentColor" stroke-width="'+(k=='more'?3.5:1.8)+'" stroke-linecap="round" stroke-linejoin="round"><path d="'+paths[k]+'"/></svg>'}
 all('[data-i]').forEach(b=>b.insertAdjacentHTML('afterbegin',icon(b.dataset.i)))
 const esc=v=>String(v??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;').replaceAll('>','&gt;')
-const kinds={
-restoreImage:['画质重建','refresh','#68d9b8',324,'i',['i']],
-psd:['PSD 拆层','download','#68d9b8',350,'',['i']],
-process:['图片处理','image','#68d9b8',322,'i',['i']],
-describe:['反推提示词','text','#80c8ff',314,'t',['i']],
-extract:['风格迁移与提取','style','#f8b76f',388,'t',['i']],
-series:['提示词列表','text','#80c8ff',340,'t',['i']],
-album:['批量图片','image','#68d9b8',290,'i',[]],
-branch:['条件分支','plus','#80c8ff',270,'t',['t','t']],
-text:['提示词','text','#80c8ff',314,'t',[]],style:['风格预设','style','#f8b76f',314,'t',[]],
-ref:['加载图片','image','#68d9b8',290,'i',[]],recent:['最近生成','clock','#68d9b8',255,'i',[]],
-join:['合并文本','plus','#80c8ff',255,'t',['t','t']],gen:['ImageGen','gen','var(--primary)',298,'i',['t','t','i','r','t','t']],view:['预览与保存','image','#69dfbc',372,'i',['i']],note:['便签','text','#f6d67d',260,'',[]]}
-const nodeGroups=[
- ['图片输入','image',['ref','album','recent']],
- ['提示词与文本','text',['text','series','describe','join']],
- ['风格','style',['style','extract']],
- ['生成与处理','gen',['gen','process','restoreImage']],
- ['预览与导出','download',['view','psd']],
- ['工作流工具','nodes',['branch','note']]
-]
-const nodeTips={
- ref:'新载入的静态图等比缩小至长边不超过 2000 像素，转为 WebP。用「图片」输出图像内容，用「比例」只传宽高比。',
- album:'直连 ImageGen 时每轮按顺序使用一张。接到预览时可切换图片，下游只读取选中的一张。',
- recent:'参考图和反推、风格提取按从旧到新的顺序取图。比例、预览及其他单图输入取最新一张。',
- text:'写下主体、动作和场景，接到 ImageGen 的「提示词」。展开正向和反向提示词可以补充要求。',
- series:'每条可通过左侧绿色接点连接多张参考图。直连 ImageGen 的「提示词」时每轮只用对应条目的图片，生成器的参考图由各轮共用。',
- describe:'从连接的图片反推文字。点击「反推提示词」后可编辑结果，下游只会收到文字。',
- join:'先读文本 A，再读文本 B，用选定的分隔符合并。每个输入都可以连接多条文字。',
- style:'浏览预设并编辑风格描述，接到 ImageGen 的「风格」。预设的示例图不会作为参考图传入。',
- extract:'从图片提取风格词和可选的七色色卡。勾选「媒介」可区分平面插画与立体渲染。输出为文字。',
- gen:'按提示词生成或编辑图片。需要图片内容时连接「参考图」，只想沿用画幅时连接「比例」。',
- process:'打开上游图片进行编辑。点击「应用」保存编辑结果，再从右侧连接下游。',
- restoreImage:'自动跟随待修复图的比例，保留模型返回的像素尺寸。比例不符时图片仅存入历史，暂停工作流，不自动重试。',
- view:'预览上游图片，点击图片可放大。展开导出设置可选择下载格式和尺寸，不改变原图。',
- psd:'分析静态图片中的文字、形状和图像图层。补齐所需素材后，可导出分层 PSD。',
- branch:'选择输出文本 A 或 B。使用「优先 A，空时 B」时，只有 A 为空才会读取 B。',
- note:'记录思路或操作说明。便签只在画布上显示，不参与生成。'
-}
-const labels={restoreImage:['图片','待修复图'],psd:['','原图'],process:['编辑结果','图片'],describe:['提示词','图片'],extract:['风格','风格图'],series:['提示词','参考图 1'],album:['图片'],branch:['文本','文本 A','文本 B'],text:['提示词'],style:['风格'],ref:['图片'],recent:['图片'],join:['文本','文本 A','文本 B'],gen:['图片','提示词','风格','参考图','比例','保留内容','避免内容'],view:['输出','图片'],note:['']}
+let {kinds,nodeGroups,nodeTips,labels,nodeDefs}=nodeRegistry(bundledNodes)
 const depthLabels={blur:'原图模糊',outline:'描边强度'}
 const defaultDepth=()=>({blur:5,outline:5})
 
@@ -151,12 +114,8 @@ function hasImageInput(graph,n,iteration){
 }
 const defaultExecution=k=>k==='restoreImage'?'始终生成':'自动缓存'
 function node(k,x,y,id){
- const input=k==='series'?{prompts:['']}:{text:''}
- if(k==='style')setStyle(input,'复古旅行海报')
- if(k==='restoreImage')input.depthLevels=defaultDepth()
- if(k==='ref')input.describeFields=[]
- if(k==='describe')Object.assign(input,{describeField:'全部',describeRole:null,fromImage:false})
- if(k==='extract')Object.assign(input,{scope:defaultScope.slice(),focus:''})
+ const input={text:''}
+ nodeDefs[k]?.init?.(input)
  if(hasPromptFields(k))Object.assign(input,{positive:[],positiveText:'',negative:[],negativeText:''})
  return {id,k,x,y,condition:'优先 A，空时 B',execution:defaultExecution(k),role:defaultRole,...input,ratio:'1:1',quality:'自动',alpha:'不透明',batch:'1',last:'1',mode:'自动',...outputDefaults,avoid:'',keep:'',custom:'',format:'原图',width:'',height:'',compression:'92',prefix:'',sep:'换行'}
 }
@@ -359,7 +318,7 @@ function template(t=templates[0]){
  }
  return graph
 }
-let g=template(),z=1,x=0,y=0,selected=new Set([3]),drag,panel='',jobs=[],tasks=[],stop=false,current='',config=JSON.parse(localStorage.flowConfig||'{}'),timer,db
+let g=blankFlow(),z=1,x=0,y=0,selected=new Set([3]),drag,panel='',jobs=[],tasks=[],stop=false,current='',config=JSON.parse(localStorage.flowConfig||'{}'),timer,db
 const N=id=>g.ns.find(n=>n.id==id), clone=structuredClone, snap=()=>clone(g)
 function workflowTab(graph,id=crypto.randomUUID(),source=null){
  return {id,graph,source,undo:[],redo:[],feedback:new Map(),attempts:[],retry:null}
@@ -541,70 +500,9 @@ function promptFields(n,key){
   (key==='negative'?'<p '+(selected.includes('成人色情内容')?'':'hidden')+'>每张图生成前调用一次 Codex 检查内容，必要时改写，保留原稿。</p>':'')+'</details>'
 }
 function content(n){
- if(n.k==='series')return n.collapsed?'':promptList(n)
  const placeholder={text:'描述画面内容…',style:'描述风格…',describe:'反推后可修改提示词，也可直接输入。'}
  let f=(...a)=>field(n,...a),area='<textarea class="textarea" aria-label="'+kinds[n.k][0]+'" data-key="text" rows="'+(n.k=='style'?2:4)+'" placeholder="'+(placeholder[n.k]||'写下便签…')+'" '+(descriptionState(n)?'readonly':'')+'>'+esc(n.text)+'</textarea>'
- switch(n.k){
- case 'psd':return nodeModelControls(n)+psdCard(n)
- case 'process':return (n.src?previewButton(n.src,'预览编辑结果')+editSummary(n)+btn('process','继续编辑','edit'):'')+
-  (!n.src||hasImageInput(g,n)?btn('processInput',n.src?'从当前输入图重新编辑':'编辑输入图','edit'):'')+
-  '<p>点击「应用」更新输出。更换上游后可从当前输入图重新编辑。</p>'
- case 'branch':return f('condition','选择分支',['优先 A，空时 B','A','B'])
- case 'describe':return '<div class="recipeNode">'+analysisControls(n)+area+'</div>'
- case 'album':return btn('album',n.images?.length?'重新选择 · '+n.images.length+' 张':'选择多张图片','upload')+'<p>每轮使用一张，直连参考图端口。</p>'
- case 'extract':return styleCard(n,g.links.filter(([,id])=>id===n.id).length,g.links.some(([a,b,p])=>a===n.id&&p===1&&N(b).k==='gen'))
- case 'text':return area+'<div class="nodeTools toolRow">'+toolButton('polish','gen','优化','优化提示词')+
-  toolButton('translate','translate','翻译','翻译提示词')+toolButton('collect','bookmark','收藏','收藏提示词')+'</div>'+'<div class="row"><span class="hint copyable" role="status"></span><span class="len">'+n.text.length+' 字</span></div>'
- case 'note':return area
- case 'style':return styleButton(n)+area+btn('collect','收藏风格','bookmark')
- case 'recent':return f('last','最近张数',['1','2','3','4','5'])+'<p>按生成时间从旧到新排列</p>'
- case 'join':return f('sep','分隔符',['换行','逗号','空格','无'])
- case 'ref':return n.src?
-  '<div class="reference">'+previewButton(n.src,'放大参考图')+editSummary(n)+studioButtons(n.src,true)+
-  f('role','参考用途',referenceRoles)+(isGif(n.src)?'':analysisControls(n))+'</div>':
-  '<button class="full empty-upload" data-act="upload">'+icon('upload')+'选择图片或拖入画布</button>'
- case 'restoreImage':{
-  return Object.entries(depthLabels).map(([key,label])=>
-   '<label class="row depth-level">'+label+'<input type="range" min="1" max="10" data-depth="'+key+'" aria-label="'+label+'" value="'+n.depthLevels[key]+'"><output>'+n.depthLevels[key]+'</output></label>').join('')+
-  f('keep','保留内容',null,'如人物五官、文字排版')+
-  '<details '+(n.advanced?'open':'')+'><summary>'+icon('settings')+'高级选项</summary>'+
-  f('execution','执行方式',['始终生成','复用预览','停用'])+'</details>'+
-  '<button class="btn generate" data-act="generate">'+icon('gen')+'重建图片</button>'
- }
- case 'gen':{
-  const gif=n.outputType=='GIF 动图'
-  const {hasRef,ui,ratio,ratioFrom}=generatorSpec(g,n)
-  const control=ratioFrom!=null?
-   '<span data-ratio-source="'+ratioFrom+'" title="只传宽高比，断开后恢复手动设置">来自图片 #'+ratioFrom+'</span>':
-   dropdown('构图比例',ratio,options(ratio,ratioOptions,undefined,hasRef?undefined:'参考图'),'data-key="'+(ui?'uiRatio':'ratio')+'"')
-  const modes=[['自动','gen'],['生成','image'],['编辑','edit']].map(([mode,symbol])=>
-   '<label><input type="radio" name="mode'+n.id+'" data-key="mode" value="'+mode+'" '+(n.mode==mode?'checked':'')+'><span>'+icon(symbol)+mode+'</span></label>')
-  return '<div class="modes" role="group" aria-label="操作">'+modes.join('')+'</div>'+
-   f('outputType','生成类型',['静态图','GIF 动图'])+(gif?'':uiControls(n,ui,hasRef))+
-   (gif?f('gifMethod','合成方式',['本地合成','Codex 直出'])+f('frames','动画帧数',Array.from({length:15},(_,i)=>i+2))+
-    '<label class="row">帧时长 ms<input class="input" type="number" min="20" max="2000" step="10" data-key="duration" value="'+esc(n.duration)+'"></label>'+
-    '<p class="gif-tip"></p>':'')+
-   '<div class="row">构图比例'+control+'</div>'+
-   (ratio==='自定义'?(ui?f('uiPixels','自定义比例',null,'如 9:16 或 658×1553'):f('custom','目标尺寸',null,'如 1536×1024')):'')+
-   (ui?'<p>比例用于指导构图，实际像素由模型决定。</p>':'')+
-   f('quality','画质偏好',['自动','高','中','低'])+f('alpha','背景',['不透明','透明'])+
-   '<div class="row"><span>'+(gif?'动图数量':'生成张数')+'</span><div class="stepper">'+
-   '<button data-act="decrease" title="减少一张" '+(n.batch<=1?'disabled':'')+'>'+icon('minus')+'</button>'+
-   dropdown(gif?'动图数量':'生成张数',n.batch,options(n.batch,['1','2','3','4','5','6','7','8']),'data-key="batch"')+
-   '<button data-act="increase" title="增加一张" '+(n.batch>=8?'disabled':'')+'>'+icon('plus')+'</button></div></div>'+
-   '<details '+(n.advanced?'open':'')+'><summary>'+icon('settings')+'高级选项</summary>'+f('execution','执行方式',['自动缓存','始终生成','复用预览','停用'])+f('keep','保留内容',null,'主体、布局等')+f('avoid','避免内容',null,'文字、水印等')+'<p>运行工作流时自动缓存会跳过输入未变的图片。点击下方按钮可重新生成。</p></details>'+
- '<button class="btn generate" data-act="generate" title="运行到此节点并更新预览">'+icon('gen')+(gif?'生成 GIF':'生成图片')+'</button>'
- }
- case 'view':{
- let src=n.src||(n.sample?'sample.png':'')
- const preview='<div class="preview-loading" aria-hidden="true">'+icon('gen')+'</div><div class="preview-result">'+
- (src?previewButton(src,'放大预览',n.sample?'示例图':isGif(src)?'GIF 动图':'生成结果'):'<div class="empty-preview">'+icon('image')+'等待生成</div>')+
- (n.results?.length>1?'<div class="row nodeTools toolRow">'+toolButton('prev','left','上一张')+'<span>'+(n.results.indexOf(n.src)+1)+' / '+n.results.length+'</span>'+toolButton('next','right','下一张')+'</div>':'')+'</div>'
- if(isGif(src))return preview+f('prefix','文件前缀',null,'日期时间戳')+btn('download','下载 GIF 动图','download')
- const compare=src&&n.generationCache?.image===src&&n.generationCache.before?btn('compareClean','修复前后对比','swap'):''
- return preview+compare+studioButtons(src)+editSummary(n)+
- '<details '+(n.advanced?'open':'')+'><summary>'+icon('download')+'导出设置 · '+esc(n.format)+'</summary>'+f('prefix','文件前缀',null,'日期时间戳')+f('format','格式',['原图','PNG','JPEG','WebP'])+(n.format=='原图'?'':f('width','宽度 px',null,'自动')+f('height','高度 px',null,'自动')+(['JPEG','WebP'].includes(n.format)?f('compression','质量 1–100'):'')+'<p>双边指定时等比留边。JPEG 使用白底。</p>')+'</details>'+(src?btn('download','下载图片','download'):'')
- }}
+ return nodeDefs[n.k].render(n,f,area)
 }
 function card(n){
  const fields=hasPromptFields(n.k)?promptFields(n,'positive')+promptFields(n,'negative'):''
@@ -1180,28 +1078,7 @@ function valid(graph){
  let ids=new Set()
  for(let n of graph.ns){
  if(typeof n.k!='string'||!Object.hasOwn(kinds,n.k)||!Number.isSafeInteger(n.id)||ids.has(n.id)||!Number.isFinite(n.x)||!Number.isFinite(n.y))throw Error('节点数据无效')
- if(n.k==='ref'&&n.describeFields!==undefined)validateScopes(n.describeFields,descriptionFields,'反推范围')
- if(n.k==='describe'&&n.describeRole!=null&&!referenceRoles.includes(n.describeRole))throw Error('反推用途无效')
- if(n.k==='describe'&&n.fromImage!==undefined&&typeof n.fromImage!=='boolean')throw Error('反推来源无效')
- if(n.k==='describe'&&n.describeField!==undefined&&!descriptionOutputs.includes(n.describeField))throw Error('反推范围无效')
- if(n.k==='extract'&&n.styleSourceKey!==undefined&&n.styleSourceKey!=='unknown'&&(typeof n.styleSourceKey!=='string'||!/^[A-Za-z0-9+/]{43}=$/.test(n.styleSourceKey)))throw Error('风格图来源记录无效')
- if(n.k==='extract'&&n.focus!==undefined&&(typeof n.focus!=='string'||n.focus.length>200))throw Error('提取内容无效')
- if(n.k==='extract'&&n.scope!==undefined)validateScopes(n.scope,scopeOptions,'提取范围')
- if(isRebuild(n)&&Object.keys(depthLabels).some(key=>{
-  const v=n.depthLevels?.[key]
-  return !Number.isInteger(v)||v<1||v>10
- }))throw Error('模糊和描边强度无效')
-
- if(n.k==='gen'){
-  if(n.manualRatio!==undefined&&typeof n.manualRatio!=='boolean')throw Error('构图比例选择无效')
-  if(n.uiType!==undefined&&!['无',...Object.keys(uiPlatforms)].includes(n.uiType))throw Error('设计规范无效')
-  if(n.uiPlatform!==undefined&&!uiPlatforms[n.uiType]?.includes(n.uiPlatform))throw Error('界面平台无效')
-  if(n.uiDensity!==undefined&&!Object.keys(uiDensity).includes(n.uiDensity))throw Error('信息密度无效')
-  if(n.uiCopy!==undefined&&!uiCopy.includes(copyMode(n)))throw Error('文案模式无效')
-  if(n.uiRatio!==undefined&&!ratioOptions.includes(n.uiRatio))throw Error('UI 构图比例无效')
-  if(n.uiPixels!==undefined&&typeof n.uiPixels!=='string')throw Error('输出尺寸无效')
-  if((n.uiText!==undefined&&typeof n.uiText!=='string')||(n.uiSmart!==undefined&&typeof n.uiSmart!=='boolean'))throw Error('UI 设计参数无效')
- }
+ nodeDefs[n.k].validate?.(n)
  if(hasPromptFields(n.k)){
   for(const [key,{title,options}] of Object.entries(promptGroups)){
    const selected=n[key],custom=n[key+'Text']
@@ -1216,10 +1093,7 @@ function valid(graph){
  if(n.requiredEdit!==undefined&&(n.k!=='ref'||!['repaint','expand'].includes(n.requiredEdit)))throw Error('原图编辑要求无效')
  ids.add(n.id)
  if(isGenerator(n)&&(!Number.isInteger(+n.batch)||n.batch<1||n.batch>maxPrompts))throw Object.assign(Error('张数范围 1–'+maxPrompts),{nodeId:n.id})
- if(n.k==='series'&&(!Array.isArray(n.prompts)||!n.prompts.length||n.prompts.length>maxPrompts||n.prompts.some(p=>typeof p!=='string')))throw Error('提示词列表需要 1–'+maxPrompts+' 条文本')
  if(n.albumIndex!=null&&(n.k!=='view'||!Number.isInteger(n.albumIndex)||n.albumIndex<0||n.albumIndex>=maxPrompts))throw Error('批量图片预览位置无效')
- if(n.k==='recent'&&n.last!=null&&(!Number.isInteger(+n.last)||+n.last<1||+n.last>5))throw Error('最近生成张数范围 1–5')
- if(n.k==='album'&&n.images!=null&&(!Array.isArray(n.images)||n.images.length>8||n.images.some(src=>typeof src!=='string'||!/^data:image\/(png|webp|jpeg);base64,/.test(src))))throw Error('批量图片格式无效')
  if(n.edit!=null){
   if(!['ref','process','view'].includes(n.k)||!n.src)throw Error('编辑数据缺少原图')
   checkEdit(n.edit)
@@ -2192,20 +2066,23 @@ function browseStyles(n){
   '<div class="collections"></div><div class="style-grid"></div>'+
   '<div class="credits">风格 · <a href="https://github.com/acesjohnny/gpt-image-style-atlas" target="_blank" rel="noopener noreferrer">acesjohnny</a> · <a href="https://github.com/bthnbdk/ai-art-style-prompts" target="_blank" rel="noopener noreferrer">bthnbdk</a> · <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>（压缩图片、改写描述）　模板与案例 · <a href="https://gpt-image2.canghe.ai/#templates" target="_blank" rel="noopener noreferrer">苍何 GPT-Image2</a> · 第三方素材商用前请核对授权</div></section>'
  const search=d.querySelector('input'),category=d.querySelector('.category'),grid=d.querySelector('.style-grid'),tabs=d.querySelector('.collections')
+ const thumbs=galleryThumbnails(grid)
+ d.addEventListener('close',thumbs.clear,{once:true})
  const reload=d.querySelector('[aria-label="更新预设"]')
  reload.onclick=async()=>{
   reload.disabled=true
-  await loadCatalog(true)
+  const previous=presets
+  await checkLibraries(true)
   if(!d.open||!reload.isConnected)return
   reload.disabled=false
-  if(catalogError)return toast('更新失败：'+catalogError)
-  d.close()
-  browseStyles(n)
+  if(presets===previous)return
+  search.value=''
+  collection('全部')
   toast('已更新预设库 '+catalogVersion)
  }
- const kinds=['全部',...new Set(presets.map(p=>p.kind))]
  let items,group
  function collection(kind){
+  const kinds=['全部',...new Set(presets.map(p=>p.kind))]
   items=kind=='全部'?presets:presets.filter(p=>p.kind==kind)
   tabs.innerHTML=kinds.map(k=>'<button aria-pressed="'+(kind==k)+'">'+esc(k)+'</button>').join('')+'<em></em><span></span>'
   const groups=['全部分类',...new Set(items.map(p=>p.group))]
@@ -2219,11 +2096,14 @@ function browseStyles(n){
   const cards=items.filter(p=>(!group.value||group.value=='全部分类'||p.group==group.value)&&
    (!query||[p.name,p.group,p.text,p.author].join(' ').toLowerCase().includes(query)))
   tabs.querySelector('span').textContent=(catalogError&&presets.length?'离线缓存 ':'')+cards.length+' 条'
+  thumbs.clear()
   grid.classList.remove('detail')
-  grid.innerHTML=cards.map(p=>'<button value="'+esc(p.name)+'" aria-pressed="'+(p.name==n.style)+'" title="'+esc(p.url?p.name:p.text)+'"><img loading="lazy" alt="" src="'+p.image+'">'+esc(p.name)+'</button>').join('')||'<p>'+(presets.length?'没有匹配的预设，试试其他关键词或分类。':'预设暂不可用，请联网后点击更新，或选择自定义。')+'</p>'
+  grid.innerHTML=cards.map(p=>'<button value="'+esc(p.name)+'" aria-pressed="'+(p.name==n.style)+'" title="'+esc(p.url?p.name:p.text)+'"><img alt="" data-src="'+p.image+'">'+esc(p.name)+'</button>').join('')||'<p>'+(presets.length?'没有匹配的预设，试试其他关键词或分类。':'预设暂不可用，请联网后点击更新，或选择自定义。')+'</p>'
   grid.scrollTop=0
+  thumbs.observe()
  }
  function preview(p){
+  thumbs.clear()
   const top=grid.scrollTop
   grid.classList.add('detail')
   grid.innerHTML='<img alt="示例图" src="'+p.image+'"><div><strong>'+esc(p.name)+'</strong><div class="credits">'+esc(p.group)+' · <a target="_blank" rel="noopener noreferrer" href="'+esc(p.url)+'">'+esc(p.author)+'</a></div>'+
@@ -2372,8 +2252,8 @@ main.onclick=async e=>{
   return
  }
  if(a==='retryStyles'||a==='styles'){
-  if(!presets.length)await loadCatalog(true)
-  if(a==='styles'&&g.ns.includes(n))browseStyles(n)
+  if(!presets.length)await showLibraries()
+  if(a==='styles'&&presets.length&&g.ns.includes(n))browseStyles(n)
   else if(catalogError)toast('预设加载失败：'+catalogError)
   return
  }
@@ -2908,15 +2788,8 @@ function compile(graph,target){
  if(n.k==='describe'&&!n.text.trim())throw Object.assign(Error('请先反推提示词或填写画面内容'),{nodeId:n.id})
  if(n.k==='extract'&&n.styleSourceKey)terms.styles.set(n.id,n.styleSourceKey)
  if(n.k==='extract'&&!n.text.trim())throw Object.assign(Error('请先点击提取风格或填写风格词'),{nodeId:n.id})
- if(n.k==='branch'){
-  const read=p=>portText(n,p,iteration,terms)
-  if(n.condition==='B')return read(1)
-  return read(0)||(n.condition==='A'?'':read(1))
- }
- if(n.k==='join'){
-  const sep=({换行:'\n',逗号:'，',空格:' ',无:''})[n.sep]
-  return [0,1].map(p=>portText(n,p,iteration,terms,sep)).filter(Boolean).join(sep)
- }
+ const read=nodeDefs[n.k].read
+ if(read)return read(n,(p,sep)=>portText(n,p,iteration,terms,sep))
  if(hasPromptFields(n.k)){
   let prompt=n.text
   if(n.k==='series'){
@@ -3008,66 +2881,7 @@ function compile(graph,target){
  for(const input of refs)sources.push(...imageInputs(input))
  const batchItem=(src,i)=>Array.isArray(src)?src[i%src.length]:src
  const batchSources=sources.map(src=>batchItem(src,iteration))
- if(rebuild){
-  const guide='三张参考图来自同一画面，按相同位置对齐。图 1 是模糊彩色原图，作为构图、配色、人物外观、光影和材质的主要依据；图 2 是相对深度图，近亮远暗，只参考前后层次；图 3 是白底深色描边，用来校准轮廓、五官、肢体姿态、物体边界和文字位置。保持原画幅、动作和布局，重建清晰自然的细节。只输出一张完整彩色图，不保留模糊、描边、深度效果或拼图。'
-  const prompt=[guide,'重建一张干净自然的高质量图像。清除多轮生成造成的杂色、颗粒堆积、重复伪纹理和锐化光晕。保留真实纹理、原有风格和清晰边缘，不磨皮，不新增元素。',n.keep&&'必须保留：'+n.keep].filter(Boolean).join('\n')
-  return {id:n.id,rebuild:'depthImage',depthLevels:n.depthLevels,prompt,alpha:false,sources:batchSources}
- }
- if(ui&&n.uiSmart&&sources.length>=maxReferences)invalid('智能 UI 规划需要一个参考图位置，请保留最多 '+(maxReferences-1)+' 张参考图')
- const ratio=!ui&&edits.length?'自动':selectedRatio
- if(ratio==='参考图'&&!sources.length)invalid('请选择参考图或切换构图比例')
- const custom=ui?n.uiPixels:n.custom
- if(ratio==='自定义'&&!custom?.trim())invalid(ui?'请填写自定义比例':'请填写自定义尺寸')
- const ratioText=ratio==='自定义'?custom.trim():ratio
- const dimensions=ratioText?.match(/^(\d+)\s*[xX×*：:]\s*(\d+)$/)
- let targetRatio,outputSize,ratioSource
- if(ratioFrom!=null){
-  ratioSource=imageInputs(find(ratioFrom),true)[0]
- }else if(ui&&ratio!=='自动'&&ratio!=='参考图'){
-  if(!dimensions)invalid('请输入宽高比，如 9:16 或 658×1553')
-  targetRatio=dimensions.slice(1).map(Number)
-  if(targetRatio.some(v=>v<1||v>12000))invalid('比例两边须为 1–12000 的整数')
- }else if(!ui&&ratio==='自定义'&&n.outputType!=='GIF 动图'&&dimensions&&!/[:：]/.test(ratioText)){
-  outputSize=dimensions.slice(1).map(Number)
-  const [w,h]=outputSize
-  if(!w||!h||Math.max(w,h)>12000||w*h>32000000)invalid('输出宽高须为 1–12000，总计不超过 3200 万像素')
- }
- if(sources.length>maxReferences)invalid('每次最多使用 '+maxReferences+' 张参考图，含共用图和最近生成的图片')
- const terms={positive:new Set(),negative:new Set(),preparations:new Set(),styles:new Map()}
- const subject=portText(n,0,iteration,terms)
- if(!subject&&!edits.length)invalid('请连接非空提示词',inputs(n,0)[0])
- const style=portText(n,1,iteration,terms,'，')
- const keep=[n.keep,portText(n,4,iteration,terms,'，')].filter(Boolean).join('，')
- // Keep words from the avoid port out of the UI's positive instructions.
- const {positive,negative}=terms
- const inclusion=positive.size?'\n正向提示词（画面要求）：'+[...positive].join('、'):''
- const avoid=[n.avoid,portText(n,5,iteration,terms,'，')].filter(Boolean).join('，')
- const source=[edits.length?'编辑图片':n.mode!='自动'?n.mode+'图片':'',subject,...roles,...layoutRoles,...edits,style&&'风格：'+style,!ui&&ratio&&ratio!='自动'&&'画面比例或尺寸：'+(ratio=='自定义'?n.custom:ratio=='参考图'?'保持第一张参考图的宽高比':ratio),n.quality!='自动'&&'画质：'+n.quality,keep&&'保持不变：'+keep,avoid&&'避免：'+avoid].filter(Boolean).join('\n')
- const guidance=terms.familySafe?'\n如画面中有人物，请采用得体的日常着装、自然的姿态与互动，避免性暗示。':''
- const exclusion=guidance+(negative.size?'\n反向提示词（画面中请避免）：'+[...negative].join('、'):'')
- const input=ui?{prompt:[uiBrief(n,ui,sources.length>0),...layoutRoles].join('\n')+inclusion+exclusion,uiSource:source+exclusion}:{prompt:source+exclusion}
- if(terms.familySafe)input.contentReview=true
- if(terms.preparations.size)input.preparationIds=[...terms.preparations]
- if(terms.styles.size)input.styleInputs=[...terms.styles]
- const task={id:n.id,alpha:n.alpha=='透明',...input,sources:batchSources}
- if(targetRatio)task.targetRatio=targetRatio
- if(outputSize)task.outputSize=outputSize
- if(ratio==='参考图')task.referenceRatio=true
- if(ui?.preserve)task.uiPreserve=true
- if(ui&&n.uiSmart)task.uiLayout={width:ui.width,height:ui.height,sizes:ui.sizes,labels:ui.labels,limit:ui.limit}
- if(n.outputType=='GIF 动图'){
-  const count=+n.frames,ms=+n.duration
-  if(!Number.isInteger(count)||count<2||count>16)invalid('GIF 帧数应为 2–16')
-  if(!Number.isInteger(ms)||ms<20||ms>2000||ms%10)invalid('每帧时长应为 20–2000 毫秒，按 10 毫秒递增')
-  task.gif={frame_count:count,frame_duration_ms:ms}
-  if(!['本地合成','Codex 直出'].includes(n.gifMethod))invalid('请选择 GIF 合成方式')
-  task.localGif=n.gifMethod=='本地合成'
- }else if(n.outputType!=null&&n.outputType!='静态图')invalid('不支持的生成类型')
- if(ratioFrom!=null){
-  task.ratioFrom=ratioFrom
-  if(find(ratioFrom).k!=='ref')task.ratioSource=batchItem(ratioSource,iteration)
- }
- return task
+ return nodeDefs[n.k].build(n,{ui,sources,edits,roles,layoutRoles,selectedRatio,ratioFrom,iteration,batchSources,invalid,inputs,portText,imageInputs,find,batchItem})
  }
  graph.ns.filter(n=>isGenerator(n)&&(target==null||n.id==target)).forEach(walk)
  if(!plan.length&&graph.ns.some(isGenerator))throw Error('没有需要生成的节点，请检查执行方式')
@@ -3336,7 +3150,8 @@ async function run({target,resume=false,recovery=null,owner=active,prepared=null
     show('models')
     throw Error('生图模型已不可用，请重新选择或切换为「跟随 Codex」')
    }
-   if(!depthAvailable&&pending.some(t=>t.rebuild==='depthImage'))throw Error('画质重建需要最新版 Mac 应用和 Pillow，请完全退出后重新打开')
+   const readings=pending.filter(t=>t.rebuild==='depthImage').length
+   if(readings&&!depthAvailable)throw Error('画质重建需要最新版 Mac 应用和 Pillow，请完全退出后重新打开')
    const reviews=pending.filter(t=>t.contentReview).length
    if(reviews&&!contentReviewAvailable)throw Error('当前服务不支持内容检查，请完全退出后打开最新版 PixFlow')
    if(!uiLayoutAvailable&&pending.some(t=>t.uiSource))throw Error('当前服务不支持 UI 规划，请完全退出后打开最新版 PixFlow')
@@ -3351,12 +3166,15 @@ async function run({target,resume=false,recovery=null,owner=active,prepared=null
     let title='本次工作流将调用 Codex '+pending.length+' 次'
     if(multiple)title='是否按顺序连续生成？ImageGen '+calls.map(id=>'#'+id).join(' → ')+'，共调用 Codex '+pending.length+' 次'
     const layouts=pending.filter(t=>t.uiLayout).length
-    const readings=pending.filter(t=>t.rebuild==='depthImage').length
     const steps=[reviews&&reviews+' 次内容检查',readings&&readings+' 次文字识别',layouts&&'最多 '+layouts+' 次布局规划'].filter(Boolean)
     if(steps.length)title='ImageGen 生成 '+pending.length+' 张，另需 '+steps.join('、')+'。是否继续？'
     if(psdRun)title='生成 PSD 素材将调用 ImageGen '+plan.length+' 次'
     if(psdRun)update('等待确认生成')
     if(!await ask(title,multiple?'连续生成':'继续运行'))return
+   }
+   if(readings){
+    update('检查深度模型')
+    if(!await ensureDepthModel()||stop)return
    }
   }else if(recovery)owner.attempts=recovery.attempts
   if(!saved)owner.attempts=[]
@@ -3419,6 +3237,7 @@ async function run({target,resume=false,recovery=null,owner=active,prepared=null
     current=recovery.jobId||''
     update('恢复任务')
    }else{
+    if(recovery&&task.rebuild==='depthImage'&&!await ensureDepthModel())return
     if(!await resolveTaskRatio(graph,task,results,ratios))throw Error('比例来源尚无可用图片，请检查上游输出')
     let targetRatio=task.targetRatio
     if(task.sources.length)update('准备参考图')
@@ -3792,19 +3611,51 @@ function setupStorage(){
  openFolder.onclick=()=>request('storage/open',{})
  reset.onclick=()=>request('storage',{folder:current.default})
 }
-let release={},updateBusy='',updateMessage=''
+let release={},updateBusy='',updateMessage='',updatePercent=null
 function renderAbout(){
+ const badge=$('nav .update-badge')
+ const pending=missingLibraries()
+ badge.hidden=!release.version&&!pending.length
+ badge.textContent=release.ready?'待重启':updatePercent!=null?'更新中':release.version?'有新版本':hasLibraryUpdate()?'热更新':'待更新'
+ badge.title=pending.length?pending.join('、')+'待更新':badge.textContent
  const versions=$('.about-versions')
  if(!versions)return
- versions.innerHTML=(appVersion?'<div><dt>应用版本</dt><dd>'+esc(appVersion)+'</dd></div>':'')+
-  '<div><dt>风格预设</dt><dd>'+esc(catalogVersion||'未缓存')+(catalogError?'（离线）':'')+'</dd></div>'+
-  '<div><dt>Codex CLI</dt><dd>'+esc(cliVersion||'暂不可用')+'</dd></div>'
+ const next=release.version?' <span class="update-version">→ '+esc(release.version)+'</span>':''
+ versions.innerHTML=(appVersion?'<div><dt>应用版本</dt><dd>'+esc(appVersion)+next+'</dd></div>':'')+
+  '<div><dt>Codex CLI</dt><dd>'+esc(cliVersion||'暂不可用')+'</dd></div>'+
+  '<div><dt>项目地址</dt><dd><a href="https://github.com/LANMIN-X/Codex-PixFlow" target="_blank" rel="noopener noreferrer" title="在浏览器中打开 GitHub 项目">LANMIN-X/Codex-PixFlow ↗</a></dd></div>'
+ function libraryVersion(version,update,note){
+  if(!version)return '<span class="update-version">待下载</span>'
+  return esc(version)+(update?' <span class="update-version">'+(update===version?'可热更新':'→ '+esc(update))+'</span>':note)
+ }
+ $('.library-versions').innerHTML=
+  '<div><dt>节点库</dt><dd>'+libraryVersion(activeNodes.version,nodeUpdate?.version,nodeCheckError?'（检查失败）':activeNodes===bundledNodes?'（内置）':'')+'</dd></div>'+
+  '<div><dt>风格预设</dt><dd>'+libraryVersion(catalogVersion,catalogUpdate,missingImages?' <span class="update-version">缺 '+missingImages+' 张图</span>':catalogError?'（离线）':'')+'</dd></div>'+
+  '<div><dt>工作流库</dt><dd>'+libraryVersion(workflowVersion,workflowUpdate,workflowBundled?'（内置）':'')+'</dd></div>'
+ const refreshLibraries=$('#check-libraries')
+ refreshLibraries.disabled=!librariesReady||!!libraryCheck
+ refreshLibraries.onclick=()=>checkLibraries(true)
+ const manage=$('#manage-libraries')
+ manage.disabled=!librariesReady
+ manage.textContent=hasLibraryUpdate()?'热更新内置库':pending.length?'继续更新内置库':'管理内置库'
+ manage.onclick=()=>showLibraries()
+ manage.dataset.variant=pending.length?'primary':'secondary'
  const button=$('#check-update')
  button.hidden=!appVersion||!window.mygo?.call
- button.disabled=!!updateBusy
- button.textContent=updateBusy||(release.ready?'重启并更新至 '+release.version:release.version?'下载更新 '+release.version:'检查更新')
  button.onclick=changeVersion
+ renderUpdateButton()
  $('#update-message').textContent=updateMessage
+}
+function renderUpdateButton(){
+ const button=$('#check-update')
+ if(!button)return
+ button.disabled=!!updateBusy
+ button.setAttribute('aria-busy',String(!!updateBusy))
+ button.dataset.variant=release.version?'primary':'secondary'
+ button.classList.toggle('downloading',updatePercent!=null)
+ button.style.setProperty('--progress',(updatePercent??0)+'%')
+ if(updatePercent!=null)button.textContent=updatePercent>=100?'正在校验…':updateBusy+' '+updatePercent+'%'
+ else button.textContent=updateBusy||(release.ready?'重启并更新':release.version?'立即更新':'检查更新')
 }
 async function changeVersion(){
  if(updateBusy)return
@@ -3812,40 +3663,40 @@ async function changeVersion(){
  let unsubscribe
  try{
   if(release.ready){
-   if(!await ask('立即重启并安装 '+release.version+'？','重启更新'))return
    if(!db||tabs.some(t=>t.failed)){
     updateMessage='工作流尚未保存，请先导出备份。'
     return
    }
+   updateBusy='正在重启…'
+   renderUpdateButton()
    const pending=await api('jobs')
    if(runningTab||descriptionRuns.size||assisting||pending.some(j=>['waiting','running'].includes(j.state))){
     updateMessage='还有任务运行中，请在完成后重启。'
     return
    }
-   updateBusy='正在重启…'
-   renderAbout()
    await window.mygo.call('Updates.Restart')
   }else if(release.version){
-   updateBusy='正在下载…'
+   updateBusy='正在下载'
+   updatePercent=0
    renderAbout()
    unsubscribe=window.mygo.on('update-progress',p=>{
-    updateBusy=p>=100?'正在校验…':'正在下载 '+p+'%'
-    renderAbout()
+    updatePercent=p
+    renderUpdateButton()
    })
    await window.mygo.call('Updates.Install',release.version)
    release.ready=true
-   updateMessage='校验通过，退出应用后安装。'
+   updateMessage='校验通过，重启后生效。'
   }else{
    updateBusy='正在检查…'
    renderAbout()
    release=await window.mygo.call('Updates.Check')
-   $('nav [data-panel=about]').classList.toggle('has-update',!!release.version)
    if(!release.version)updateMessage='已是最新版本'
   }
  }catch(err){
   updateMessage='更新失败，点击重试。'+(err.message||err)
  }finally{
   unsubscribe?.()
+  updatePercent=null
   updateBusy=''
   renderAbout()
  }
@@ -3945,58 +3796,12 @@ function show(key,refit=true){
  saved.hidden=false
  b.oncontextmenu=async e=>{e.preventDefault();if(await ask('删除该工作流？','删除')){db.transaction('flows','readwrite').objectStore('flows').delete(k);b.remove();saved.hidden=!saved.querySelector('button')}}
  }}
- html('<div class="template-header">内置模板<span id="template-count"></span></div>'+
+ html('<div class="template-header">内置工作流<span id="template-count"></span>'+
+  '<button id="refresh-workflows" aria-label="更新工作流库">'+icon('refresh')+'</button></div>'+
   '<label class="template-search">'+icon('search')+'<input class="input" id="flow-search" type="search" aria-label="搜索模板" placeholder="搜索模板或风格"></label>'+
   '<div class="template-list"></div>')
- const listEl=side.querySelector('.template-list')
- const symbols={'静态生成':'image','参考图编辑':'style','风格与角色':'style','GIF 动图':'play','批量与串联':'nodes','本地导出':'download'}
- const initial=templates.find(t=>t.name===g.name)||templates[0]
- for(const group of new Set(templates.map(t=>t.group))){
-  const section=document.createElement('details')
-  section.className='template-group'
-  section.open=group===initial.group
-  section.innerHTML='<summary>'+icon(symbols[group])+'<span>'+esc(group)+'</span><small></small></summary>'
-  for(const t of templates.filter(t=>t.group==group)){
-   const hint=t.hint||(!t.text?'本地':t.variants?t.variants.length+' 张':t.recent?'历史 ×'+t.recent:t.refs?'上传 ×'+t.refs.length:t.next||t.compare?'2 次':'')
-   const entry=button(t.name,()=>{
-    openTab(template(t))
-    if(t.guide)toast(t.guide,5200)
-    else if(!t.text)toast('选择一张静态图后直接下载，无需调用 Codex')
-    else if(t.refs)toast('请先在加载图片节点选择 '+t.refs.length+' 张参考图')
-    else if(t.recent)toast('运行时将使用最近 '+t.recent+' 张生成结果')
-   },null,section)
-   if(t.format==='PSD')entry.insertAdjacentHTML('beforeend',psdBeta)
-   entry.dataset.query=[group,t.name,t.style,t.compare,t.guide,hint].join(' ').toLowerCase()
-   if(hint)entry.insertAdjacentHTML('beforeend','<small>'+esc(hint)+'</small>')
-  }
-  listEl.append(section)
- }
- listEl.insertAdjacentHTML('beforeend','<p id="empty-templates" hidden>没有匹配的模板</p>')
- const search=$('#flow-search')
- search.oninput=()=>{
-  const query=search.value.trim().toLowerCase()
-  let count=0
-  for(const section of listEl.querySelectorAll('details')){
-   if(query&&!section.hasAttribute('data-expanded'))section.dataset.expanded=String(section.open)
-   if(query)section.open=true
-   else if(section.hasAttribute('data-expanded')){
-    section.open=section.dataset.expanded==='true'
-    delete section.dataset.expanded
-   }
-   let matches=0
-   for(const b of section.querySelectorAll('button')){
-    b.hidden=!b.dataset.query.includes(query)
-    if(!b.hidden)matches++
-   }
-   section.hidden=!matches
-   section.querySelector('small').textContent=matches
-   count+=matches
-  }
-  $('#template-count').textContent=query?count+' / '+templates.length:templates.length
-  $('#empty-templates').hidden=!!count
-  listEl.scrollTop=0
- }
- search.oninput()
+ $('#refresh-workflows').onclick=updateWorkflows
+ renderTemplateList()
  }
  if(['history','queue'].includes(key)){
  if(key=='queue'&&active.retry&&!runningTab)button('从失败任务继续',()=>{show('');run({resume:true})},'play')
@@ -4047,9 +3852,11 @@ function show(key,refit=true){
  }
  if(key==='about'){
  html('<div class="about-brand"><img src="native/brand/mark.svg" alt=""><strong>Codex PixFlow</strong></div>'+
-  '<p>在画布上连接提示词、参考图和生成节点，使用 Codex 批量生成、编辑和导出图片。</p>'+
+  '<p class="about-intro">在画布上连接提示词和参考图，用 Codex 批量生成、编辑和导出图片。</p>'+
   '<dl class="about-versions copyable"></dl>'+
-  '<button class="btn" id="check-update" data-variant="secondary"></button><p id="update-message" role="status"></p>')
+  '<button class="btn download-fill" id="check-update" data-variant="secondary"></button><p id="update-message" role="status"></p>'+
+  '<h4 class="about-libraries">内置库<button id="check-libraries" title="检查内置库更新" aria-label="检查内置库更新">'+icon('refresh')+'</button></h4><dl class="about-versions library-versions copyable"></dl>'+
+  '<button id="manage-libraries" class="btn" data-variant="secondary"></button>')
  renderAbout()
  }
 }
@@ -4129,7 +3936,11 @@ function loadWorkspace(){
    document.body.inert=false
    db=req.result
    activate(tabs.find(t=>t.id===manifest.result?.active)||tabs[0])
-   if(!manifest.result)save()
+   if(!manifest.result){
+    if(entries[0].read.result)save()
+    else starterTab=active
+    tryStarter()
+   }
    resumeDescriptions()
    if(pending){
     const record=pending.result
@@ -4152,7 +3963,11 @@ document.addEventListener('error',e=>{
  img.alt='暂无预览'
  img.title='预览图未能加载，请联网后重新打开风格库'
 },true)
-loadWorkspace();loadCatalog()
+document.body.inert=true
+restoreNodes().then(()=>{
+ loadWorkspace()
+ initLibraries()
+})
 check().then(()=>{if(appVersion&&window.mygo?.call&&!updateMessage&&!release.version)changeVersion()})
 refresh().catch(()=>{})
 setInterval(()=>{if(!runningTab&&jobs.some(j=>['waiting','running'].includes(j.state)))refresh().catch(()=>{})},2500)

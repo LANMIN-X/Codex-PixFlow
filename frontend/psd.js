@@ -137,7 +137,7 @@ function uniqueTextLayers(layers){
 }
 
 async function assemble(layout,report){
- const {writePsd}=await import('./psd-writer.js')
+ const {writePsd}=await import('./vendor/psd-writer.js')
  const canvas=surface(layout.width,layout.height)
  const composite=canvas.getContext('2d'),children=[]
  let lastPaint=performance.now()

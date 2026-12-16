@@ -1,0 +1,11 @@
+{
+ "version":"1.0.0",
+ "groups":[
+  ["图片输入","image",["ref","album","recent"]],
+  ["提示词与文本","text",["text","series","describe","join"]],
+  ["风格","style",["style","extract"]],
+  ["生成与处理","gen",["gen","process","restoreImage"]],
+  ["预览与导出","download",["view","psd"]],
+  ["工作流工具","nodes",["branch","note"]]
+ ]
+}

@@ -12,7 +12,7 @@ import zipfile
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-from generation import DATA, ENV, Image, codex, codex_error, image_path, jobs, logged_in, valid, validate_model, save_preparation
+from .generation import DATA, ENV, Image, codex, codex_error, image_path, jobs, logged_in, valid, validate_model, save_preparation
 
 psd_log = logging.getLogger('pixflow.psd')
 psd_log.setLevel(logging.INFO)

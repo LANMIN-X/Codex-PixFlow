@@ -1,0 +1,11 @@
+({
+ title:"风格预设", icon:"style", color:"#f8b76f", width:314,
+ output:"t", inputs:[], labels:["风格"],
+ tip:"浏览预设并编辑风格描述，接到 ImageGen 的「风格」。预设的示例图不会作为参考图传入。",
+ init(n){
+  setStyle(n,'复古旅行海报')
+ },
+ render(n,f,area){
+  return styleButton(n)+area+btn('collect','收藏风格','bookmark')
+ }
+})

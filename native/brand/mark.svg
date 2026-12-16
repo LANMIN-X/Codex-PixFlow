@@ -17,8 +17,8 @@ fill="#fcf6e6" stroke="none">
 </g>
 <g fill="#fcf6e6" transform="skewX(-13)">
 <rect x="245" y="30" width="36" height="35" rx="5"/>
-<rect x="209" y="73" width="36" height="35" rx="5"/>
-<rect x="275" y="100" width="36" height="35" rx="5" fill="#c5e500"/>
+<rect x="209" y="73" width="36" height="35" rx="5" fill="#74e4c6"/>
+<rect x="275" y="100" width="36" height="35" rx="5" fill="#74e4c6"/>
 <rect x="260" y="146" width="36" height="35" rx="5"/>
 </g>
 </svg>

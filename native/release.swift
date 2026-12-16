@@ -19,19 +19,24 @@ func run() throws {
     let key = try SigningKey(rawRepresentation: Data(contentsOf: secret))
     let expected = try String(contentsOf: publicKeyFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
     guard key.publicKey.rawRepresentation.base64EncodedString() == expected else { throw ReleaseError.wrongKey }
-    let app = "../Codex PixFlow.app"
-    guard let info = Bundle(path: app), let id = info.bundleIdentifier,
+    if CommandLine.arguments.dropFirst().first == "nodes" {
+        let payload = FileHandle.standardInput.readDataToEndOfFile()
+        guard payload.starts(with: Data("Codex PixFlow nodes\n".utf8)) else { throw ReleaseError.wrongBuild }
+        print(try key.signature(for: payload).base64EncodedString())
+        return
+    }
+    let output = URL(fileURLWithPath: "../dist", isDirectory: true)
+    let app = output.appendingPathComponent("Codex PixFlow.app")
+    guard let info = Bundle(url: app), let id = info.bundleIdentifier,
           let version = info.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
           version == (try String(contentsOfFile: "../VERSION", encoding: .utf8)).trimmingCharacters(in: .whitespacesAndNewlines)
     else { throw ReleaseError.wrongBuild }
     let target = "darwin-arm64"
     let name = "Codex-PixFlow-\(version)-\(target).tar.gz"
-    let output = URL(fileURLWithPath: "../dist", isDirectory: true)
-    try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
     let file = output.appendingPathComponent(name)
     let tar = Process()
     tar.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
-    tar.arguments = ["--no-mac-metadata", "-czf", file.path, "-C", "..", "Codex PixFlow.app"]
+    tar.arguments = ["--no-mac-metadata", "-czf", file.path, "-C", output.path, app.lastPathComponent]
     tar.environment = ["COPYFILE_DISABLE": "1"]
     try tar.run()
     tar.waitUntilExit()

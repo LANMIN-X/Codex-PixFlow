@@ -1,6 +1,24 @@
 const fs=require('fs'),assert=require('node:assert/strict')
-const js=fs.readFileSync(__dirname+'/app.js','utf8')
-const library=fs.readFileSync(__dirname+'/catalog.js','utf8')+'\n'+fs.readFileSync(__dirname+'/templates.js','utf8')+`
+const root=require('node:path').resolve(__dirname,'..')
+const frontend=root+'/frontend'
+const js=fs.readFileSync(frontend+'/app.js','utf8')
+const nodeLibrary=require('node:child_process').execFileSync('python3',
+ ['-B','-c','from backend.node_library import builtin_script;print(builtin_script().decode())'],{cwd:root,encoding:'utf8'})+
+ fs.readFileSync(frontend+'/node-library.js','utf8')
+{
+ const {nodeRegistry,bundledNodes:pack,newerNodes}=eval('"use strict";'+nodeLibrary+'\n;({nodeRegistry,bundledNodes,newerNodes})')
+ const {kinds}=nodeRegistry(pack)
+ assert.equal(Object.keys(kinds).length,16)
+ assert.equal(newerNodes(pack.version),false)
+ assert.throws(()=>newerNodes('1.2'),/版本无效/)
+ const changeGen=change=>({...pack,nodes:{...pack.nodes,gen:{...pack.nodes.gen,...change}}})
+ assert.throws(()=>nodeRegistry(changeGen({inputs:pack.nodes.gen.inputs.map(()=>'i')}),pack),/端口不兼容/)
+ assert.throws(()=>nodeRegistry(changeGen({render:null}),pack),/定义不完整/)
+ assert.throws(()=>nodeRegistry({...pack,groups:[...pack.groups,pack.groups[0]]}),/重复/)
+ assert.doesNotThrow(()=>nodeRegistry(changeGen({title:'更新生成器'}),pack))
+}
+const library=nodeLibrary+'\n'+fs.readFileSync(frontend+'/catalog.js','utf8')+'\n'+fs.readFileSync(frontend+'/templates.js','utf8')+`
+templates=JSON.parse(fs.readFileSync(frontend+'/workflows.json','utf8')).templates
 const fixture={
  version:'1.0.0',
  examples:{示例:'测试风格\\n色卡：红 #123456、橙 #234567、黄 #345678、绿 #456789、青 #567890、蓝 #678901、紫 #789012'},
@@ -9,12 +27,33 @@ const fixture={
 fixture.presets.push({name:'案例测试',text:'远程案例描述',url:'https://example.org',image:'b'.repeat(64)})
 useCatalog(fixture)
 `
-const studio=fs.readFileSync(__dirname+'/studio.js','utf8')
+// A gallery full of queued thumbnails must not occupy every WebKit connection.
+{
+ let notify
+ class IntersectionObserver{
+  constructor(fn){notify=fn}
+  observe(){} unobserve(){} disconnect(){} takeRecords(){return []}
+ }
+ const images=Array.from({length:10},(_,i)=>({dataset:{src:'image'+i}}))
+ const load=eval(fs.readFileSync(frontend+'/catalog.js','utf8')+'\n;galleryThumbnails')
+ const queue=load({contains:img=>images.includes(img),querySelectorAll:()=>images})
+ queue.observe()
+ notify(images.map(target=>({target,isIntersecting:true})))
+ assert.equal(images.filter(i=>i.src).length,3)
+ notify([{target:images[3],isIntersecting:false}])
+ images[1].onerror()
+ assert.equal(images[3].src,undefined)
+ assert.equal(images[4].src,'image4')
+ queue.clear()
+ images[0].onload()
+ assert.equal(images.filter(i=>i.src).length,4)
+}
+const studio=fs.readFileSync(frontend+'/studio.js','utf8')
 const analysisRules=JSON.parse(require('node:child_process').execFileSync('python3',
  ['-B','-c','import json,os,tempfile;d=tempfile.TemporaryDirectory();os.environ["FLOW_DATA"]=d.name;import server;print(json.dumps(server.ANALYSIS_RULES))'],
- {cwd:__dirname}))
+ {cwd:root}))
 let config={},jobs=[]
-eval(studio+'\n'+library+'\n'+js.slice(js.indexOf('const kinds='),js.indexOf('let g=template'))+
+eval(studio+'\n'+library+'\n'+js.slice(js.indexOf('let {kinds,'),js.indexOf('let g=blankFlow'))+
  js.slice(js.indexOf('const genInputTips='),js.indexOf('const nodeTip='))+
  js.slice(js.indexOf('function valid('),js.indexOf('function connect('))+
  js.slice(js.indexOf('function restore(graph)'),js.indexOf('const tabBar='))+
@@ -441,7 +480,7 @@ function checkDemo(graph){
  }
 }
 function demo(name){
- const graph=JSON.parse(fs.readFileSync(__dirname+'/演示/'+name+'.json','utf8'))
+ const graph=JSON.parse(fs.readFileSync(root+'/演示/'+name+'.json','utf8'))
  assert.equal(graph.name,name)
  graph.ns=graph.ns.map(n=>Object.assign(node(n.k,n.x,n.y,n.id),n))
  checkDemo(graph)
@@ -717,7 +756,7 @@ for(const p of presets){
  assert.equal(resolvePreset(pending.ns[1]),true)
  assert.equal(pending.ns[1].text,styleByName.get(pending.ns[1].style).text)
 }
-assert.equal(new Set(templates.map(t=>t.name)).size,38)
+assert.equal(new Set(templates.map(t=>t.name)).size,templates.length)
 assert.equal(new Set(templates.filter(t=>t.recipe).map(t=>t.recipe)).size,7)
 for(const t of templates){
  const graph=template(t)
@@ -1173,7 +1212,7 @@ assert.match(el.textContent,/0 Token/)
 `)
 
 eval(studio+'\n'+library+'\n'+js.slice(js.indexOf('const paths='),js.indexOf("all('[data-i]"))+
- js.slice(js.indexOf('const esc='),js.indexOf('let g=template'))+
+ js.slice(js.indexOf('const esc='),js.indexOf('let g=blankFlow'))+
  js.slice(js.indexOf('function options('),js.indexOf('function paintFeedback('))+
  js.slice(js.indexOf('function isGif('),js.indexOf('async function frameGrid('))+`
 const g={links:[]},selected=new Set()
@@ -1975,7 +2014,7 @@ async function testStyleInputs(){
  const crypto=require('node:crypto').webcrypto
  const active={feedback:new Map()}
  const {node,compile,restore,styleHash,checkStyleInputs,manualStyle,styleWarning}=eval(studio+'\n'+library+'\n'+
-  js.slice(js.indexOf('const kinds='),js.indexOf('let g=template'))+
+  js.slice(js.indexOf('let {kinds,'),js.indexOf('let g=blankFlow'))+
   js.slice(js.indexOf('function valid('),js.indexOf('function connect('))+
   js.slice(js.indexOf('function restore(graph)'),js.indexOf('const tabBar='))+
   js.slice(js.indexOf('function compile('),js.indexOf('async function run('))+
@@ -2099,7 +2138,7 @@ async function testGenerationCache(){
 }
 Promise.all([testPreviewURLs(),testStyleProgress(),testStyleInputs(),testGenerationCache(),testPaste(),testDescribe(),testCollections(),testAssetSelection()]).then(()=>console.log('Graph tests passed'))
 
-const psdSource=fs.readFileSync(__dirname+'/psd.js','utf8')
+const psdSource=fs.readFileSync(frontend+'/psd.js','utf8')
 eval(psdSource.slice(0,psdSource.indexOf('export async function psdAction'))+`
 ${js.slice(js.indexOf('const psdVersion='),js.indexOf('function psdCard('))}
 const item={kind:'text',name:'标题',text:'可编辑',family:'sans',weight:'Bold',color:'#000000',left:100,right:900,top:50,bottom:100}

@@ -1,7 +1,7 @@
 import CoreML
 import Foundation
 
-// Compile at build time so generation never writes inside the signed bundle.
+// Compile the verified package into the user cache, outside the app bundle.
 func run() throws {
     let args = CommandLine.arguments
     guard args.count == (args.count > 1 && args[1] == "--compile" ? 4 : 3) else { throw NSError(domain: "Depth", code: 4) }

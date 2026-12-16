@@ -1,19 +1,15 @@
 # Codex PixFlow 使用手册
 
-macOS 上双击 Codex PixFlow.app 或 Start.command。MyGo 用系统 WKWebView 展示随应用打包的工作台，无需打开浏览器。应用启动时运行本地 Python 服务，仅监听 127.0.0.1:17856。关闭窗口后应用和任务继续运行。点击菜单栏图标可重新打开窗口或退出应用，按 ⌘Q 也可退出。当前构建面向 Apple Silicon，使用本机临时签名。
+首次安装请看[快速开始](../README.md#快速开始)。在「应用程序」里双击 Codex PixFlow 即可打开工作台。关闭窗口后应用和任务继续运行。点击菜单栏图标可重新打开窗口或退出应用，按 ⌘Q 也可退出。当前构建面向 Apple Silicon，使用本机临时签名。
 
 图片默认保存在 ~/ImageFlow。新图文件名为本地日期紧接毫秒时间戳，例如 202612131797120000000.png。设置中的「图片保存位置」单行显示路径，悬停可查看完整路径。下方显示当前目录的文件总数，图片占用仅统计图片与动图的大小（十进制）。两项均不含点开头的隐藏文件、子目录和符号链接。切换目录、生成或删除图片、从 Finder 返回时会自动刷新。点击「浏览」可更改保存位置，点击旁边的文件夹放大镜图标可在 Finder 中打开当前目录。更改或恢复默认位置只影响之后提交的任务，旧图仍可通过历史访问。手动下载和导出均弹出 macOS 保存对话框，可修改文件名和位置，取消不会写入文件。工作流和设置保存在应用的 WebView 存储中。浏览器草稿需导出 JSON 后通过工作流菜单导入，旧原生版草稿位于 ~/Library/Application Support/ImageFlow/draft.json。导出格式取决于系统 WebKit 的编码支持。
-
-修改前端或服务后运行 bash native/build.sh 重新打包，需 Go 1.27.5、Swift 编译器、macOS 14 或更新 SDK 与 macOS 签名工具。用 node test_graph.cjs 和 python3 test_server.py 运行离线测试。
-
-界面采用 [Basecoat CSS](https://basecoatui.com/) 1.4.5 默认深色主题。样式、核心脚本和选择器来自 npm 包 basecoat-css 的 dist/basecoat.cdn.min.css、dist/js/basecoat.min.js 和 dist/js/select.min.js，与 Basecoat-LICENSE.md 一起本地打包。
 
 ## 启动
 
 1. 安装 Python 3.9+ 与新版 Codex CLI。已有 Node.js 和 npm 时可运行 `npm install -g @openai/codex@latest`。
 2. 运行 `codex login`，选择 ChatGPT 登录。用 `codex login status` 确认。需要有内置生图权限和可用额度。程序移除 API Key 环境变量，要求 CLI 支持 `codex exec --ignore-user-config` 及 image_generation 功能。可通过 `codex exec --help` 和 `codex features list` 检查。
 3. Mac 双击 Codex PixFlow.app。若要在浏览器中单独运行，先退出应用，再执行 `python3 server.py`，默认打开 http://127.0.0.1:7856 。保持终端和页面开启，终端 Ctrl+C 退出。端口冲突时可用 `PORT=7857 python3 server.py`。
-4. 首屏为文生图模板。右侧标注了示例图，修改左侧提示词后点运行。左侧工作流面板也可选择参考图编辑模板。首测建议先生成一张，检查历史与 ~/ImageFlow 中的原图。
+4. 缺少风格预设时，首次启动会提示更新内置库。点击「稍后更新」后，「关于」会保留待更新提醒，重新启动也不会再次弹窗。进入「关于」可继续下载或管理内置库。更新完成后，首次进入画布会打开文生图模板。右侧标注了示例图，修改左侧提示词后点运行。左侧工作流面板也可选择参考图编辑模板。首测建议先生成一张，检查历史与 ~/ImageFlow 中的原图。
 
 ## UI 设计规范
 
@@ -40,7 +36,7 @@ ImageGen 的静态图可选择「电脑 UI」（Web、macOS、Windows）或「�
 - 黑体、宋体分别写成思源黑体与思源宋体的可编辑文字，按识别框排版。使用思源黑体 SC 和思源宋体 SC VF，编辑 PSD 时需安装对应字体。
 - 纯色或线性渐变矩形、椭圆和Codex 提供顶点的简单图标写成矢量形状。Codex 指定图层顺序、坐标和制作方式。复杂背景单独补绘，独立主体和艺术字分别用 ImageGen 生成透明素材。原图仅供分析和生图参考，不参与最终合成。旧版清单需要重新分析。点击「生成缺失素材」会先确认调用次数，也可单独生成或重绘某层。素材保存在历史中。
 - 点击「导出分层 PSD」按原尺寸在本机合成，无需安装 Photoshop。分析与重绘可能改变文字、边缘、位置或遮挡细节。非透明前景需重绘。更换原图后要重新分析。拆层方案保存在本机草稿，导出的工作流 JSON 仅保留节点与连线、上传的原图。
-- PSD 写入使用本地打包的 ag-psd 34.2.6，许可见 PSD-LICENSE.md。
+- PSD 写入使用本地打包的 ag-psd 34.2.6，许可见 [ag-psd 许可](../licenses/PSD-LICENSE.md)。
 
 ## 演示文件
 
@@ -89,7 +85,7 @@ ImageGen 的静态图可选择「电脑 UI」（Web、macOS、Windows）或「�
 - 在素材库、生成历史和任务队列打开图片预览后，点击左右箭头或按 ← / → 循环切换。按打开时的筛选顺序浏览，跳过无图项目。切换会复位缩放，下载按钮保存当前图片。按 Esc 关闭。
 
 - 点「历史」可按缩略图、生成时间和格式浏览，点图放大，点「详情」查看提示词、Token 明细和复用操作。删除入口在详情里。
-- 「工作流」包含 38 个模板，可按名称、类别或风格搜索。标有「上传」或「历史」的模板需要对应数量的素材。「林间书店四个镜头」和「同景三季换装」将共用要求与每张图独立的提示词分开，预览按列表顺序排列。新建、选择模板或导入 JSON 都会打开独立标签，选择模板不会直接生成。左右拖动顶部标签可调整顺序，标签较多时可用滚轮横向浏览。双击标签名，或右键选择「重命名」即可修改草稿名，回车或点击别处保存，Esc 取消。重启会恢复打开的草稿、标签顺序和当前标签。关闭标签会移除该草稿，不影响单独保存的工作流。
+- 「工作流」中的内置模板可按名称、类别或风格搜索。标有「上传」或「历史」的模板需要对应数量的素材。「林间书店四个镜头」和「同景三季换装」将共用要求与每张图独立的提示词分开，预览按列表顺序排列。新建、选择模板或导入 JSON 都会打开独立标签，选择模板不会直接生成。左右拖动顶部标签可调整顺序，标签较多时可用滚轮横向浏览。双击标签名，或右键选择「重命名」即可修改草稿名，回车或点击别处保存，Esc 取消。重启会恢复打开的草稿、标签顺序和当前标签。关闭标签会移除该草稿，不影响单独保存的工作流。
 - 在「风格与角色」里选「原图反推与纯文字复绘」，上传原图后分别选择反推和提取的模型与思考强度，点击对应按钮。两次分析各消耗一次订阅调用，结果可直接修改。运行工作流时只把两段文字交给 ImageGen。也可直接填写两段文字，跳过分析。
 - 「提取画风再迁移」和「批量照片统一画风」共用一份风格词和色卡。先在风格节点提取或填写风格，再选择内容图。后者支持 1–8 张静态内容图，每张独立生成。
 - 「同一角色的三站旅程」和「同图三种媒介对照」各预置三条示例。也可以直接在列表里添加或移除提示词，同步调整张数和预览。同一列表连接多个 ImageGen 时，按最大的张数显示输入框，各生成器按自己的张数从第一条开始取用。普通「提示词」节点仍可用同一段文字生成多张。
@@ -137,26 +133,24 @@ ImageGen 的静态图可选择「电脑 UI」（Web、macOS、Windows）或「�
 
 ## 在线更新
 
-- Mac 版在启动时检查 GitHub Releases 最新稳定版。「关于」显示应用和预设库的独立版本。点击「下载更新」后会验签，成功后可选择重启安装，也可以等下次退出时安装。重启前请保存工作并等候任务完成。0.3 及更早版本需要手动安装一次新版。
-- 风格预设、案例、提示词模板和风格迁移快捷预设来自 [presets 分支](https://github.com/LANMIN-X/Codex-PixFlow/tree/presets)。启动时优先读取已缓存的目录，缓存超过 24 小时才在后台刷新。风格库右上角的刷新按钮可立即更新。载入失败时仍可用已有缓存和手写风格。
-- 预览图按需下载，校验 SHA-256 后存入缓存。macOS 默认目录为 `~/Library/Caches/Codex PixFlow/presets`。离线时未缓存的图片无法预览。更新不会覆盖工作流里的已有风格词。若想使用新版描述，请重新选择该预设。
-- 发布应用时，维护者递增根目录 `VERSION`，运行 `bash native/build.sh` 和 `(cd native && swift release.swift)`。用对应的 `vX.Y.Z` 标签发布 `dist` 下该版本的归档和 `update-darwin-arm64.json`。签名私钥只保存在发布机，需单独安全备份。派生项目应换用自己的发布地址、公钥和标识符。首次为独立项目配置时，在移除原公钥后运行 `(cd native && swift release.swift init)`，不要覆盖已有签名密钥。
+- [节点库](https://github.com/LANMIN-X/Codex-PixFlow/tree/nodes)随应用内置，所有节点一起更新。画布空闲时在「关于」选择更新节点库，校验通过后立即生效。若更新需要新版应用，请先升级应用。
+
+- Mac 版启动时检查 GitHub Releases 最新稳定版。「关于」旁出现「有新版本」时，打开面板可对照当前版本与新版本，点击「项目地址」旁的仓库名可在浏览器打开 GitHub。点击「立即更新」后，按钮显示下载进度。校验通过后，点击「重启并更新」会直接重启，无需再次确认。若有任务在运行或工作流保存失败，应用会提示并暂缓重启。也可以等下次退出时安装。0.3 及更早版本需要手动安装一次新版。
+- 内置工作流随应用安装。启动时先读本地模板，再联网检查[工作流库](https://github.com/LANMIN-X/Codex-PixFlow/blob/presets/workflows.json)，使用期间每小时检查一次。在「工作流」或「关于」看到热更新提醒后，点击即可更新。也可点「内置工作流」右侧的刷新按钮手动检查。仅新打开的模板使用更新内容，当前画布和已保存的工作流不会被改写。离线或校验失败时继续使用本地模板。
+- 风格预设、案例、提示词模板和风格迁移快捷预设来自 [presets 分支](https://github.com/LANMIN-X/Codex-PixFlow/tree/presets)。应用启动和前台使用期间每小时检查内置库。在「关于」点击「热更新内置库」，可一次更新风格预设和工作流模板。点击内置库标题旁的刷新按钮可手动检查。载入失败时仍可用已有缓存和手写风格。
+- 更新风格预设会同时缓存全部预览图，图片按 SHA-256 去重并校验。旧版只下载过部分图片时，打开「关于」选择「继续更新内置库」即可补齐。macOS 默认目录为 `~/Library/Caches/Codex PixFlow/presets`。下载完成后可离线浏览全部预览图。更新不会覆盖工作流里的已有风格词。若想使用新版描述，请重新选择该预设。
 
 ## 风格素材来源
 
 「风格预设」可切换原有风格、提示词模板、案例。模板和案例可查看全文及出处，应用后在风格节点中修改占位符，提示词节点填写主体。示例仅供预览，不会上传。需要参考图时请另行连接图片。
 
-新增 [苍何 GPT-Image2 图库](https://gpt-image2.canghe.ai/#templates) 的 546 个案例及[模板文档](https://github.com/freestylefly/awesome-gpt-image-2/blob/a6a9f3f1b2c72b19dc34f7bacf0f275035aadf54/docs/templates.md)的 47 个文本与 JSON 模板，按 13 类整理。缩略图经过压缩，模板使用相关案例配图。项目 © 2026 freestylefly，见 [MIT 许可](Gallery-LICENSE.md)。案例署名与来源见各条详情，签名系列另参考 [@liyue_ai](https://x.com/liyue_ai) 和 [签名提示词](https://github.com/zaizhi-1112/ai-image-extension-playbook/blob/main/signature-image-prompts-gpt-image-2.md)，企业画册参考 [@MrLarus](https://x.com/MrLarus/status/2056974720893939950)。第三方作品权利归原作者，商用前需确认授权。
+新增 [苍何 GPT-Image2 图库](https://gpt-image2.canghe.ai/#templates) 的 546 个案例及[模板文档](https://github.com/freestylefly/awesome-gpt-image-2/blob/a6a9f3f1b2c72b19dc34f7bacf0f275035aadf54/docs/templates.md)的 47 个文本与 JSON 模板，按 13 类整理。缩略图经过压缩，模板使用相关案例配图。项目 © 2026 freestylefly，见 [MIT 许可](../licenses/Gallery-LICENSE.md)。案例署名与来源见各条详情，签名系列另参考 [@liyue_ai](https://x.com/liyue_ai) 和 [签名提示词](https://github.com/zaizhi-1112/ai-image-extension-playbook/blob/main/signature-image-prompts-gpt-image-2.md)，企业画册参考 [@MrLarus](https://x.com/MrLarus/status/2056974720893939950)。第三方作品权利归原作者，商用前需确认授权。
 
 001–116 的示例图与风格参考来自 acesjohnny 的 [GPT Image Style Atlas](https://github.com/acesjohnny/gpt-image-style-atlas/tree/6a7e4ecae36eb4a9bbe667f7c725072450736ad2/styles)，按 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 使用。示例图已缩小压缩。风格说明已用中文改写，部分名称已调整，去除了固定题材、主体和构图限制。图中展示的是原作者的示例，实际输出会因提示词和模型而变化。分发项目时请保留出处与许可，以及预设分支中的来源说明和许可。
 
 117–176 的示例图和风格参考来自 © 2026 bthnbdk 的 [AI Art Style Prompt Library](https://github.com/bthnbdk/ai-art-style-prompts)，按 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 使用。选用非 Wiki 条目，示例图转为 384 × 384 WebP，中文名称与提示词由本项目重新编写。
 
-## 测试
-
-运行 `python3 test_server.py` 使用临时模拟 CLI 检查 HTTP 队列、取消、失败、静态图与 GIF 回收，不消耗订阅。运行 `node test_graph.cjs` 检查图执行逻辑。模拟测试无法验证账号的实际生成权限。
-
-### 画质重建
+## 画质重建
 
 将「演示/按比例画质重建.json」拖入窗口，接入一张待修复图。旧工作流保留主图连线并移除原第二输入连线，旧本地去脏和语义重建节点默认为停用。
 
@@ -164,4 +158,4 @@ ImageGen 的静态图可选择「电脑 UI」（Web、macOS、Windows）或「�
 
 画质重建在 Mac 上用 Pillow 和 Core ML 生成模糊彩色原图、相对深度图和轮廓描边图。「原图模糊」和「描边强度」均为 1 至 10 档，默认 5 档。将指针移到滑杆上可预览，拖动时实时切换，预览不消耗模型额度。每张输出先使用全局 Codex 模型读取清晰原图的文字与位置，再将识别结果和三张引导图交给 ImageGen 重绘一次。识别结果可在历史记录的「原图文字」中核对。
 
-深度模型为 Lihe Yang 等人的 Depth Anything V2 Small，使用 [Apple 的 FP16 Core ML 转换版](https://huggingface.co/apple/coreml-depth-anything-v2-small/tree/cfef6f6f2a70783dedc0bfae40cecbc2052285d3)，许可见 native/Depth-LICENSE.txt。执行 bash native/build.sh 将模型编译进应用，运行时无需下载。
+深度模型为 Lihe Yang 等人的 Depth Anything V2 Small，使用 [Apple 的 FP16 Core ML 转换版](https://huggingface.co/apple/coreml-depth-anything-v2-small/tree/cfef6f6f2a70783dedc0bfae40cecbc2052285d3)，许可见 [Depth Anything 许可](../native/Depth-LICENSE.txt)。若未预先下载，运行画质重建时会提示下载约 50 MB 的模型。点击「下载并继续」，校验通过后由 Core ML 在本机编译并自动继续重建。点击「取消」会停止本次运行。模型缓存在 `~/Library/Caches/Codex PixFlow/models`。如缓存被清理，下次使用时会重新提示下载。下载或校验失败时可联网后再次运行。深度估计可离线进行，文字识别和图片生成仍需联网。

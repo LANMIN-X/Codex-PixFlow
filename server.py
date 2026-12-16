@@ -1,11 +1,11 @@
 """Local WebView and browser service for ImageFlow."""
-import studio, pricing, catalog
+from backend import studio, pricing, catalog, generation, depth_model, library_update, node_library
 import json,os,plistlib,re,subprocess,sys,threading,time,webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryFile
 from urllib.parse import urlparse
-from generation import depth_preview,DATA,account_info,model_list,active,enqueue,jobs,lock,persist,status,stop,worker,storage,storage_usage,set_folder,open_storage_folder,image_path,DATED_IMAGE
+from backend.generation import depth_preview,DATA,account_info,model_list,active,enqueue,jobs,lock,persist,status,stop,worker,storage,storage_usage,set_folder,open_storage_folder,image_path,DATED_IMAGE
 
 ROOT=Path(__file__).resolve().parent
 APP_VERSION=None
@@ -56,14 +56,22 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.allowed(): return self.send_error(403)
         path=urlparse(self.path).path[1:] or 'index.html'
-        if path=='catalog' or path.startswith('styles/'):
+        if path in catalog.LIBRARIES or path.startswith('styles/'):
             try:
-                if path=='catalog':return self.reply(catalog.cached())
+                if path in catalog.LIBRARIES:return self.reply(catalog.cached(path))
                 match=re.fullmatch(r'styles/([0-9a-f]{64})\.webp',path)
                 if not match:return self.send_error(404)
-                return self.reply(catalog.image(match[1]),'image/webp',cache='private, max-age=31536000, immutable')
+                image=catalog.image(match[1])
             except (OSError,ValueError) as exc:
                 return self.reply(dict(error=str(exc)),code=503)
+            try:
+                return self.reply(image,'image/webp',cache='private, max-age=31536000, immutable')
+            except (BrokenPipeError,ConnectionResetError):
+                # Closing the gallery can cancel a thumbnail after the response starts.
+                self.close_connection=True
+                self.log_message('Thumbnail request cancelled by client')
+                return
+        if path=='bundled-nodes.js':return self.reply(node_library.builtin_script(),'text/javascript')
         if path=='analysis-rules.js':
             return self.reply(('const analysisRules='+json.dumps(ANALYSIS_RULES)).encode(),'text/javascript')
         if path.startswith('describe/'):
@@ -94,7 +102,11 @@ class Handler(BaseHTTPRequestHandler):
         if path=='jobs':
             with lock:data=list(jobs.values())[::-1]
             return self.reply(data)
-        if path in ['index.html','psd.js','psd-writer.js','studio.js','studio.css','templates.js','catalog.js','app.js','style.css','basecoat.min.css','basecoat.min.js','basecoat-select.min.js','sample.png','native/brand/mark.svg','native/brand/wordmark.svg']:f=ROOT/path
+        if path in ('index.html','app.js','style.css','catalog.js','templates.js','libraries.js','node-library.js','studio.js','studio.css','psd.js','sample.png',
+                    'vendor/basecoat.min.css','vendor/basecoat.min.js','vendor/basecoat-select.min.js','vendor/psd-writer.js'):
+            f=ROOT/'frontend'/path
+        elif path in ('native/brand/mark.svg','native/brand/wordmark.svg'):
+            f=ROOT/path
         elif DATED_IMAGE.fullmatch(path) or re.fullmatch('[0-9a-f]{32}\\.(png|jpg|webp|gif)',path):
             with lock:
                 job=next((j for j in jobs.values() if j.get('image')==path),None)
@@ -104,6 +116,20 @@ class Handler(BaseHTTPRequestHandler):
         else:return self.send_error(404)
         if not f.exists():return self.send_error(404)
         self.reply(f.read_bytes(),{'.html':'text/html; charset=utf-8','.js':'text/javascript','.css':'text/css','.svg':'image/svg+xml','.png':'image/png','.jpg':'image/jpeg','.webp':'image/webp','.gif':'image/gif'}[f.suffix])
+    def update_library(self, request):
+        # HTTP/1.0 closes the stream. Only a final complete record means success.
+        self.send_response(200)
+        self.send_header('Content-Type','application/x-ndjson')
+        self.send_header('Cache-Control','no-store')
+        self.send_header('X-Content-Type-Options','nosniff')
+        self.end_headers()
+        def send(data):
+            self.wfile.write((json.dumps(data)+'\n').encode())
+            self.wfile.flush()
+        try:
+            library_update.update(request,send)
+        except Exception as exc:
+            send(dict(error=str(exc)))
     def do_POST(self):
         if not self.allowed() or self.headers.get('Origin')!='http://'+self.server.host:return self.send_error(403)
         types=('image/png','image/jpeg','image/webp') if self.path=='/reference-image' else ('application/json',)
@@ -123,13 +149,21 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(studio.reference_webp(source),'image/webp')
             if not 0<size<=64000000:raise ValueError('请求过大，请减少参考图')
             r=json.loads(self.rfile.read(size))
+            if self.path=='/nodes/check':return self.reply(node_library.remote())
+            if self.path in ('/workflows/check','/catalog/check'):return self.reply(catalog.check_update(self.path.split('/')[1]))
+            if self.path=='/libraries/update':return self.update_library(r)
+            if self.path=='/libraries/control':return self.reply(library_update.control(r))
+            if self.path=='/libraries/size':
+                if r['name']=='depth':
+                    return self.reply(dict(bytes=depth_model.TOTAL,cached=depth_model.MODEL.is_dir(),available=generation.depth_available()))
+                return self.reply(dict(bytes=catalog.remote_size(r['name'])))
             if self.path=='/psd-error':
                 studio.log_psd_error(r['detail'])
                 return self.reply({})
             if self.path=='/describe':return self.reply(start_description(r))
             if self.path=='/assist':return self.reply(studio.assist(r))
             if self.path=='/archive':return self.reply(studio.archive(r),'application/zip')
-            if self.path=='/catalog':return self.reply(catalog.refresh())
+            if self.path[1:] in catalog.LIBRARIES:return self.reply(catalog.refresh(self.path[1:]))
             if self.path=='/storage':return self.reply(set_folder(r['folder']))
             if self.path=='/storage/open':
                 if r!={}:raise ValueError('只能打开当前保存目录')

@@ -2,7 +2,11 @@
 from PIL import Image
 import re,os,tempfile,sys,time,json,subprocess,urllib.request,urllib.error,base64
 from pathlib import Path
-import ui_layout
+from backend import ui_layout
+
+ROOT=Path(__file__).resolve().parents[1]
+SAMPLE=ROOT/'frontend'/'sample.png'
+
 with tempfile.TemporaryDirectory() as d:
     mock=Path(d)/'codex'
     mock.write_text('''#!/usr/bin/env python3
@@ -346,13 +350,22 @@ Batch
 | Model | Modality | Input | Output | Cached input |
 | gpt-image-2 | Image | $3.50 | $11.00 | $0.75 |
 """
-    start=f"""import runpy,pricing
+    start=f"""import runpy
+from backend import depth_model, pricing
+from pathlib import Path
+from urllib.response import addinfourl
+def local_model(url,timeout):
+    assert url.startswith(depth_model.SOURCE)
+    path=Path('native/DepthAnythingV2SmallF16.mlpackage')/url.removeprefix(depth_model.SOURCE)
+    with (Path({d!r})/'model-requests').open('a') as trace:trace.write('x')
+    return addinfourl(path.open('rb'),None,url)
+depth_model.urlopen=local_model
 def fetch():
     with open({str(Path(d)/'price-fetches')!r},'a') as calls:calls.write('x')
     return {table!r}
 pricing.fetch=fetch
 runpy.run_path('server.py',run_name='__main__')"""
-    proc=subprocess.Popen([sys.executable,'-c',start,'--desktop'],stdin=subprocess.PIPE,cwd=Path(__file__).parent,env=env,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
+    proc=subprocess.Popen([sys.executable,'-c',start,'--desktop'],stdin=subprocess.PIPE,cwd=ROOT,env=env,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
     try:
         url=proc.stdout.readline().decode().strip()
         def api(path,payload=None):
@@ -364,14 +377,23 @@ runpy.run_path('server.py',run_name='__main__')"""
         assert status['ok'] and status['gif']
         assert status['version']=='fixture' and status['appVersion'] is None
         assert (Path(d)/'probes').read_text()=='x'
-        for path,mime in [('basecoat.min.css','text/css'),('basecoat.min.js','text/javascript'),('basecoat-select.min.js','text/javascript'),('psd.js','text/javascript'),('psd-writer.js','text/javascript'),('templates.js','text/javascript'),('catalog.js','text/javascript')]:
+        for path,mime in [
+            ('','text/html'),('app.js','text/javascript'),('style.css','text/css'),('sample.png','image/png'),
+            ('vendor/basecoat.min.css','text/css'),('vendor/basecoat.min.js','text/javascript'),
+            ('vendor/basecoat-select.min.js','text/javascript'),('vendor/psd-writer.js','text/javascript'),
+            ('psd.js','text/javascript'),('templates.js','text/javascript'),('catalog.js','text/javascript'),
+            ('bundled-nodes.js','text/javascript'),('node-library.js','text/javascript'),
+            ('libraries.js','text/javascript'),('studio.js','text/javascript'),('studio.css','text/css'),('native/brand/mark.svg','image/svg+xml'),
+        ]:
             with urllib.request.urlopen(url+'/'+path) as asset:
                 assert asset.headers.get_content_type()==mime and asset.read()
-        assert api('catalog')==dict(catalog=None,stale=True)
-        for retired in ['presets.js','gallery.js','styles/001.webp']:
-            try: api(retired)
+        assert api('catalog')==dict(catalog=None,missing=0)
+        flows=api('workflows')
+        assert flows['bundled'] and not flows['stale'] and len(flows['catalog']['templates'])==38
+        for blocked in ['presets.js','gallery.js','styles/001.webp','backend/generation.py','../server.py','vendor/../../server.py']:
+            try: api(blocked)
             except urllib.error.HTTPError as exc: assert exc.code==404
-            else: raise AssertionError(retired)
+            else: raise AssertionError(blocked)
         assert api('account')==dict(email='test@example.org',plan='plus',
                                     windows=[dict(minutes=300,remaining=77,resetsAt=123)])
         import io
@@ -548,11 +570,12 @@ runpy.run_path('server.py',run_name='__main__')"""
         webp_result=wait(webp_job['id'],'done')
         assert urllib.request.urlopen(url+'/'+webp_result['image']).read()==webp
         api('delete',dict(id=webp_job['id']))
-        sample='data:image/png;base64,'+base64.b64encode(Path(__file__).with_name('sample.png').read_bytes()).decode()
+        sample='data:image/png;base64,'+base64.b64encode(SAMPLE.read_bytes()).decode()
         for mode,refs in [('restoreImage',[sample]),('restoreImage',[sample,source]),('depthImage',[sample,source])]:
             try:api('run',dict(prompt='obsolete',refs=refs,alpha=False,rebuild=mode))
             except urllib.error.HTTPError as err:assert err.code==400
             else:raise AssertionError('obsolete reconstruction request accepted')
+        assert not (Path(d)/'model-requests').exists()
         if api('status').get('depthRebuild'):
             levels=dict(blur=8,outline=3)
             for kind,level in levels.items():
@@ -567,23 +590,35 @@ runpy.run_path('server.py',run_name='__main__')"""
                 try:api('run',dict(prompt='bad',refs=[sample],alpha=False,rebuild='depthImage',targetRatio=[1,1],depthLevels=dict(blur=v,outline=5)))
                 except urllib.error.HTTPError as err:assert err.code==400
                 else:raise AssertionError('invalid level accepted')
+            assert not api('libraries/size',dict(name='depth'))['cached']
+            try:api('run',dict(prompt='depth-test',refs=[sample],alpha=False,rebuild='depthImage',targetRatio=[1,1]))
+            except urllib.error.HTTPError as err:assert err.code==400 and '下载深度模型' in json.load(err)['error']
+            else:raise AssertionError('missing depth model started a reconstruction')
+            assert not (Path(d)/'model-requests').exists()
+            req=urllib.request.Request(url+'/libraries/update',headers={'Origin':url,'Content-Type':'application/json'},
+                                       data=json.dumps(dict(name='depth',id='a'*36)).encode())
+            with urllib.request.urlopen(req) as stream:
+                events=[json.loads(line) for line in stream]
+            assert events[-1]==dict(complete=True),events[-1]
+            assert api('libraries/size',dict(name='depth'))['cached']
             def depth_job(blocks,prompt='depth-test',state='done',src=sample,ratio=(1,1),**opts):
                 (Path(d)/'expected.png').write_bytes(base64.b64decode(src.split(',')[1]))
                 (Path(d)/'ocr-response').write_text(json.dumps(dict(blocks=blocks)))
                 job=api('run',dict(prompt=prompt,refs=[src],alpha=False,rebuild='depthImage',targetRatio=ratio,model='model-b',effort='minimal',**opts))
                 return wait(job['id'],state,2000)
-            webp_sample=reference(Path(__file__).with_name('sample.png').read_bytes())
+            webp_sample=reference(SAMPLE.read_bytes())
             rebuilt=depth_job([dict(position='左侧竖排',text='山湖 01!')],src='data:image/webp;base64,'+base64.b64encode(webp_sample).decode())
             assert rebuilt['targetRatio']==[1,1] and 'sizeWarning' not in rebuilt
             assert rebuilt['originalText']=='左侧竖排　山湖 01!'
             assert [step['stage'] for step in rebuilt['usageSteps']]==['文字识别','生图']
             assert rebuilt['usageSteps'][0]['tokens']==220
             assert depth_job([],'depth-test-empty',depthLevels=levels)['originalText']=='未识别到可辨文字'
+            assert (Path(d)/'model-requests').read_text()=='xxx'
             bad=depth_job([dict(text='missing position')],state='error')
             assert '文字识别结果无效' in bad['msg'] and len(bad['usageSteps'])==1
             # The native 6:13 canvas must survive EXIF rotation and guide preparation.
             portrait=io.BytesIO()
-            with Image.open(Path(__file__).with_name('sample.png')) as fixture:
+            with Image.open(SAMPLE) as fixture:
                 exif=fixture.getexif()
                 exif[274]=6
                 fixture.resize((1846,852)).save(portrait,'PNG',exif=exif)
@@ -825,7 +860,7 @@ runpy.run_path('server.py',run_name='__main__')"""
             source.parent.mkdir()
             source.write_bytes(png.getvalue())
             with patch.dict(os.environ,FLOW_DATA=scratch,CODEX_HOME=env['CODEX_HOME']):
-                import generation
+                from backend import generation
             restored=json.loads(record.read_text())
             assert restored['state']=='done' and (Path(scratch)/restored['image']).read_bytes()==png.getvalue()
             assert not generation.complete_image(png.getvalue()[:-12],interrupted)

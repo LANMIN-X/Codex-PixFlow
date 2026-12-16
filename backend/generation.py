@@ -1,10 +1,11 @@
 """Local, single-user Codex image generation engine. Python 3.9+."""
-import hashlib, ui_layout
+import hashlib
 import sys, base64, io, json, math, os, re, signal, subprocess, tempfile, threading, time, uuid
 from contextlib import contextmanager
 from pathlib import Path
 from queue import Queue
 from collections import Counter
+from . import depth_model, ui_layout
 
 DATA=Path(os.getenv('FLOW_DATA',Path.home()/'ImageFlow')).resolve()
 DATA.mkdir(exist_ok=True,parents=True)
@@ -63,14 +64,13 @@ def logged_in():
     r=cli('login','status')
     return r.returncode==0 and 'chatgpt' in (r.stdout+r.stderr).lower()
 
-RESOURCES=Path(__file__).resolve().parent
+RESOURCES=Path(__file__).resolve().parents[1]
 if RESOURCES.name!='Resources':
-    RESOURCES=RESOURCES/'Codex PixFlow.app/Contents/Resources'
+    RESOURCES=RESOURCES/'dist/Codex PixFlow.app/Contents/Resources'
 DEPTH_TOOL=RESOURCES.parent/'MacOS/PixDepth'
-DEPTH_MODEL=RESOURCES/'Depth.mlmodelc'
 
 def depth_available():
-    return Image is not None and DEPTH_TOOL.is_file() and DEPTH_MODEL.is_dir()
+    return Image is not None and DEPTH_TOOL.is_file()
 
 def status():
     try:
@@ -645,9 +645,12 @@ def depth_guides(data,root,j,levels):
     blurred=depth_filter(image,'blur')(levels['blur'])
     model_input=root/'scene.png'
     image.resize((518,392),Image.LANCZOS).save(model_input)
+    model=depth_model.MODEL
+    if not model.is_dir():raise ValueError('深度模型缓存已清理，请重新运行画质重建')
+    if j['state']=='cancel':raise ValueError('已取消')
     j['msg']='正在估计相对深度'
     try:
-        result=subprocess.run([DEPTH_TOOL,model_input,DEPTH_MODEL],capture_output=True,timeout=90)
+        result=subprocess.run([DEPTH_TOOL,model_input,model],capture_output=True,timeout=90)
     except subprocess.TimeoutExpired as ex:
         raise ValueError('本地深度估计超时') from ex
     if result.returncode or len(result.stdout)!=518*392:
@@ -927,7 +930,7 @@ def enqueue(r):
             raise ValueError('画质重建请求无效，仅支持静态图')
         if len(r['refs'])!=1:raise ValueError('画质重建仅支持一张待修复图')
         if 'targetRatio' not in r:raise ValueError('画质重建缺少待修复图的构图比例，请刷新后重试')
-        if not depth_available():raise ValueError('请安装包含深度模型的 Mac 应用和 Pillow')
+        if not depth_available():raise ValueError('请安装最新版 Mac 应用和 Pillow')
         levels=r.setdefault('depthLevels',dict(blur=5,outline=5))
         if not isinstance(levels,dict) or levels.keys()!={'blur','outline'} or any(type(v)!=int or not 1<=v<=10 for v in levels.values()):
             raise ValueError('模糊和描边强度须为 1 到 10 的整数')
@@ -973,6 +976,8 @@ def enqueue(r):
         if request_id:
             existing=next((job for job in jobs.values() if job.get('requestId')==request_id),None)
             if existing:return existing
+        if 'rebuild' in r and not depth_model.MODEL.is_dir():
+            raise ValueError('请先在「关于」的内置库中下载深度模型')
         if queue.qsize()>=20:raise ValueError('队列已满')
         j=dict(id=uuid.uuid4().hex,folder=str(folder),state='waiting',time=int(time.time()*1000),prompt=r.get('uiSource',r['prompt']),alpha=r['alpha'],msg='排队中')
         if 'outputSize' in r:j['outputSize']=r['outputSize']
