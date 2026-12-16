@@ -1,6 +1,6 @@
-# Codex PixFlow 资源库
+# Codex PixFlow Resources
 
-[Codex PixFlow](https://github.com/LANMIN-X/Codex-PixFlow) 从此分支检查和下载资源。请使用 0.5.1 或更新版本，在「关于」中查看可用更新。
+[Codex PixFlow](https://github.com/LANMIN-X/Codex-PixFlow) 从此分支检查和下载资源。请使用 0.5.2 或更新版本，在「关于」中查看可用更新。
 
 | 资源 | 文件 | 更新方式 |
 | --- | --- | --- |
