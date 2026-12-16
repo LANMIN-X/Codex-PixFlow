@@ -18,7 +18,7 @@ class LibraryUpdateTests(unittest.TestCase):
         cache.start()
         self.addCleanup(cache.stop)
         self.request = dict(name='workflows', id=str(uuid4()))
-        self.content = json.dumps(dict(version='1.0.0', templates=[
+        self.content = json.dumps(dict(version=catalog.current('workflows')['version'], templates=[
             dict(name='demo', group='group', text='image')
         ])).encode() + b' ' * 100000
 
@@ -37,7 +37,7 @@ class LibraryUpdateTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.stream(messages.append, b'{}')
         self.assertFalse(any(m.get('complete') for m in messages))
-        self.assertEqual(catalog.cached('workflows')['catalog']['version'], '1.0.0')
+        self.assertEqual(catalog.cached('workflows')['catalog'], json.loads(self.content))
 
     def test_cancel_between_chunks_does_not_publish(self):
         def receive(event):

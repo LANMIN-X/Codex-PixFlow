@@ -9,7 +9,7 @@
   <a href="https://github.com/LANMIN-X/Codex-PixFlow/releases/latest"><strong>下载 Mac 版</strong></a>　<a href="#快速开始">快速开始</a>　<a href="#节点介绍">节点介绍</a>　<a href="#示例工作流">示例</a>
 </p>
 
-![雪山日出旅行海报工作流](docs/images/flow.webp)
+![旅行海报工作流](docs/images/flow.webp)
 
 | 选择风格预设 | 标注局部修改 |
 | :---: | :---: |
@@ -19,7 +19,7 @@
 
 1. **安装应用**　从[发布页](https://github.com/LANMIN-X/Codex-PixFlow/releases/latest)下载 Apple 芯片 Mac 版（`darwin-arm64.tar.gz`），解压后拖到「应用程序」。
 2. **登录 Codex**　安装 [Python 3.9+](https://www.python.org/downloads/macos/) 和 [Codex CLI](https://developers.openai.com/codex/cli/)，在终端依次运行 `python3 -m pip install Pillow` 和 `codex login`，登录支持生图的账号。
-3. **生成第一张图**　在「工作流」中打开「雪山日出旅行海报」，把「画面要求」改成「海边灯塔」，点击「运行工作流」。
+3. **生成第一张图**　在「工作流」中打开「旅行海报」，把「画面要求」改成「海边灯塔」，点击「运行工作流」。
 
 图片默认保存在 `~/ImageFlow`，可在「设置」中更改。生成和反推时，相关提示词和图片会发送给 Codex。
 

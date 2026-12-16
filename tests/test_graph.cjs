@@ -716,7 +716,7 @@ g=template()
 g.ns.push(node('view',0,0,7))
 g.links.push([7,3,2])
 assert.throws(()=>compile(g,3),{nodeId:3,sourceId:7})
-g=template(templates.find(t=>t.name=='主体换景与光影匹配'));assert.throws(()=>compile(g),{message:/选择参考图/,nodeId:3,sourceId:2})
+g=template(templates.find(t=>t.name=='背景替换'));assert.throws(()=>compile(g),{message:/选择参考图/,nodeId:3,sourceId:2})
 g.ns[1].src='data:image/png;base64,AAAA'
 assert.equal(compile(g)[0].sources.length,1)
 g.links.push([2,3,0]);assert.throws(()=>compile(g),/同类型/)

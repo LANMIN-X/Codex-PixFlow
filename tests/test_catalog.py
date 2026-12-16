@@ -143,7 +143,7 @@ class CatalogTests(unittest.TestCase):
 
     def test_workflow_cache_is_independent(self):
         item = dict(group='静态生成', name='海报', text='清晨')
-        data = dict(version='1.0.0', templates=[item])
+        data = dict(version=catalog.current('workflows')['version'], templates=[item])
         with patch.object(catalog, 'download', return_value=json.dumps(data).encode()) as download:
             self.assertEqual(catalog.refresh('workflows'), data)
             self.assertEqual(download.call_args.args[0], 'workflows.json')
