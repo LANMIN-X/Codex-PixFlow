@@ -1,7 +1,7 @@
 ({
  title:"画质重建", icon:"refresh", color:"#68d9b8", width:324,
  output:"i", inputs:["i"], labels:["图片","待修复图"],
- tip:"自动跟随待修复图的比例，保留模型返回的像素尺寸。比例不符时图片仅存入历史，暂停工作流，不自动重试。",
+ tip:"自动跟随待修复图的比例，保留模型返回的像素尺寸。比例不符时显示原图和生成图的尺寸。",
  init(n){
   n.depthLevels=defaultDepth()
  },

@@ -3190,7 +3190,7 @@ async function run({target,resume=false,recovery=null,owner=active,prepared=null
    }
    const keep=new Set(plan.filter(t=>t.cached).map(t=>t.cachedOutput))
    for(const generator of generators){
-    // Keep the previous previews until reconstruction produces an accepted image.
+    // Keep previous previews until reconstruction saves a new image.
     if(isRebuild(generator))break
     const {id,batch}=generator
     for(const out of previewIds(graph,id).slice(0,batch)){
@@ -3302,8 +3302,9 @@ async function run({target,resume=false,recovery=null,owner=active,prepared=null
    const images=results[task.id]??=[]
    images.push(j.image)
    completed++
+   const imageFeedback={phase:'done',label:j.sizeWarning?'已保存原图':'已完成',detail:j.sizeWarning,percent:100}
    if(images.length==graph.ns.find(n=>n.id==task.id).batch){
-    feedback.set(task.id,{phase:'done',label:psdRun?'素材已完成 · '+images.length+' 张':'已完成',percent:100})
+    feedback.set(task.id,task.rebuild?imageFeedback:{phase:'done',label:psdRun?'素材已完成 · '+images.length+' 张':'已完成',percent:100})
    }
    if(psdRun){
     const layout=liveNode(task.id)?.psd
@@ -3314,7 +3315,7 @@ async function run({target,resume=false,recovery=null,owner=active,prepared=null
    if(liveNode(out)?.k=='view'&&owner.graph.links.some(([a,b])=>a===task.id&&b===out)){
     liveNode(out).generationCache=task.key&&!j.sizeWarning?{key:task.key,image:j.image}:null
     Object.assign(liveNode(out),{src:j.image,sample:false,results:[],edit:null,pinned:false})
-    feedback.set(out,{phase:'done',label:j.sizeWarning?'已保存原图':'已完成',detail:j.sizeWarning,percent:100})
+    feedback.set(out,imageFeedback)
    }
    if(active===owner)draw()
    else persistTabs(owner)

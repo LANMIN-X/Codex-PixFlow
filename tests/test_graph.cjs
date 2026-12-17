@@ -724,6 +724,9 @@ g=template();g.ns.push(node('recent',2,2,7));g.links.push([7,3,2])
 assert.throws(()=>compile(g),/数量不足/)
 jobs=[{image:'wrong-size.png',state:'error',sizeWarning:'重建比例不符'},{image:'abc.png',state:'done'}]
 assert.deepEqual(compile(g)[0].sources,['abc.png'])
+jobs[0].state='done'
+jobs[0].sizeWarning='生成比例不符'
+assert.deepEqual(compile(g)[0].sources,['wrong-size.png'])
 jobs=Array.from({length:5},(_,i)=>({image:i+'.png',state:'done'}))
 {
  const recent={...node('recent',0,0,1),last:'3'}

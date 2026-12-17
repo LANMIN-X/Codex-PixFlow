@@ -622,12 +622,12 @@ runpy.run_path('server.py',run_name='__main__')"""
                 exif=fixture.getexif()
                 exif[274]=6
                 fixture.resize((1846,852)).save(portrait,'PNG',exif=exif)
-            tall=depth_job([dict(position='左侧竖排',text='山湖 01!')],'depth-test-tall',state='error',
+            tall=depth_job([dict(position='左侧竖排',text='山湖 01!')],'depth-test-tall',
                            src='data:image/png;base64,'+base64.b64encode(portrait.getvalue()).decode(),
                            ratio=(6,13),depthLevels=dict(blur=5,outline=7))
             assert tall['targetRatio']==[6,13] and tall['outputSize']==[852,1846]
-            assert '工作流已暂停' in tall['msg'] and '生成历史' in tall['msg'],tall['msg']
-            assert all(s in tall['sizeWarning'] for s in ('852×1846','6:13','比例不符','934×1684'))
+            assert tall['state']=='done' and tall['msg']=='已保存原图',tall['msg']
+            assert all(s in tall['sizeWarning'] for s in ('852×1846','6:13','生成比例不符','934×1684'))
             with Image.open(Path(tall['folder'])/tall['image']) as result:assert result.size==(934,1684)
             req=urllib.request.Request(url+'/archive',headers={'Origin':url,'Content-Type':'application/json'},data=json.dumps(dict(ids=[tall['id']])).encode())
             with zipfile.ZipFile(io.BytesIO(urllib.request.urlopen(req).read())) as bundle:
@@ -884,11 +884,10 @@ runpy.run_path('server.py',run_name='__main__')"""
             rebuilt=io.BytesIO()
             Image.new('RGB',(1086,1448)).save(rebuilt,'PNG')
             generation.save_result(scaled,rebuilt.getvalue(),None)
-            generation.finish_image(scaled)
-            assert scaled['state']=='done' and 'sizeWarning' not in scaled
+            assert 'sizeWarning' not in scaled
             assert (folder/scaled['image']).read_bytes()==rebuilt.getvalue()
             assert generation.size_warning(scaled,1086,1449) is None
-            assert '重建比例不符' in generation.size_warning(scaled,1448,1086)
+            assert '生成比例不符' in generation.size_warning(scaled,1448,1086)
             rounded=dict(outputSize=[658,1553],targetRatio=[9,21])
             assert generation.size_warning(rounded,658,1553) is None
             assert generation.size_warning(rounded,1316,3106) is None
@@ -897,7 +896,7 @@ runpy.run_path('server.py',run_name='__main__')"""
             portrait=dict(outputSize=[660,1124],targetRatio=[10,17])
             assert generation.size_warning(portrait,961,1637) is None
             assert generation.size_warning(dict(outputSize=[1124,660],targetRatio=[17,10]),1637,961) is None
-            assert '重建比例不符' in generation.size_warning(portrait,960,1637)
+            assert '生成比例不符' in generation.size_warning(portrait,960,1637)
             assert generation.size_warning(dict(targetRatio=[10,17]),961,1637)
             assert generation.size_warning(dict(outputSize=[660,1124]),961,1637)
             old='20261213+1797120000000.png'

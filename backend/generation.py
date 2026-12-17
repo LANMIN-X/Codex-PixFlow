@@ -307,7 +307,7 @@ def size_warning(j,width,height):
     if 'outputSize' in j:
         w,h=j['outputSize']
         if matches_ratio(w,h):return
-        return f'重建比例不符。原图 {w}×{h}，构图比例 {x}:{y}，模型返回 {width}×{height}，已保留模型原图'
+        return f'生成比例不符。原图 {w}×{h}，构图比例 {x}:{y}，模型返回 {width}×{height}，已保留模型原图'
     return f'要求宽高比 {x}:{y}，模型返回 {width}×{height}，已保留原图'
 
 def save_result(j,data,gif):
@@ -385,13 +385,6 @@ def ready_file(j):
             continue
     return None
 
-def finish_image(j):
-    # Only reconstruction derives both targets. A saved file can still fail the workflow.
-    if 'outputSize' in j and 'targetRatio' in j and j.get('sizeWarning'):
-        j.update(state='error',msg=j['sizeWarning']+'。图片仅存入生成历史，工作流已暂停。')
-    else:
-        j['state']='done'
-
 def restore_jobs():
     for f in sorted(DATA.glob('????????????????????????????????.json'),key=lambda p:p.stat().st_mtime):
         try:
@@ -401,16 +394,13 @@ def restore_jobs():
         except (OSError,ValueError,KeyError,TypeError) as ex:
             print(f'读取任务 {f} 失败：{ex}',file=sys.stderr)
             continue
-        if j.get('state')=='done' and j.get('sizeWarning'):
-            finish_image(j)
         if j.get('state') in ('running','waiting'):
             j.update(state='error',msg='服务已重启')
             try:
                 source=ready_file(j)
                 if source:
                     save_result(j,source.read_bytes(),j.get('gif'))
-                    j['msg']='已恢复原图'
-                    finish_image(j)
+                    j.update(state='done',msg='已恢复原图')
                     persist(j)
             except (OSError,ValueError,KeyError,TypeError) as ex:
                 j.update(state='error',msg=f'恢复图片失败：{ex}')
@@ -898,7 +888,7 @@ def worker():
         details=usage_details(prep+reports,r.get('model'))
         with lock:
             if j['state']=='cancel':continue
-            if failure is None:finish_image(j)
+            if failure is None:j['state']='done'
             else:j.update(state='error',msg=failure)
             j.update(details)
             try:persist(j)
