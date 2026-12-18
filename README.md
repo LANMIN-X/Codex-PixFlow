@@ -77,9 +77,6 @@
 
 从 **提示词 → ImageGen → 预览与保存** 开始。要给一组图统一画风，把同一个「风格预设」节点连到多个 ImageGen 的「风格」端口。
 
-<details>
-<summary><strong>展开查看全部 16 个节点及用法</strong></summary>
-
 | 节点 | 用法 |
 | :--- | :--- |
 | <img src="docs/images/nodes/image.svg" width="22" align="absmiddle" alt=""> **加载图片** | 导入图片，查看尺寸。「图片」传画面，「比例」只传宽高比。 |
@@ -98,8 +95,6 @@
 | <img src="docs/images/nodes/download.svg" width="22" align="absmiddle" alt=""> **PSD 拆层** | 分析静态图中的文字、形状和图像图层，补齐素材后导出分层 PSD。 |
 | <img src="docs/images/nodes/plus.svg" width="22" align="absmiddle" alt=""> **条件分支** | 从两组文本中选一组，或在 A 为空时自动使用 B。 |
 | <img src="docs/images/nodes/note.svg" width="22" align="absmiddle" alt=""> **便签** | 在画布上记录思路或操作说明。无需连线，内容不参与生成。 |
-
-</details>
 
 ## 接入 AI 智能体
 
