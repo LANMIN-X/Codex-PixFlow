@@ -221,11 +221,13 @@ def style_text(answer, with_colors):
     return description + '\n色卡：' + '、'.join(swatches)
 
 
-def reference_webp(source):
+def reference_webp(source, limit=2000):
     """Prepare a newly loaded still image without touching saved node data."""
     if Image is None:
         raise ValueError('加载图片需要本机安装 Pillow')
     from PIL import ImageOps, features
+    if not 256 <= limit <= 4096:
+        raise ValueError('参考图长边上限无效')
     if not features.check('webp'):
         raise ValueError('当前 Pillow 缺少 WebP 支持，请安装带 WebP 编码的版本')
     try:
@@ -234,7 +236,6 @@ def reference_webp(source):
                 raise ValueError('加载图片仅支持静态 PNG、JPEG、WebP，动图请使用 GIF')
             if original.width * original.height > Image.MAX_IMAGE_PIXELS:
                 raise ValueError('图片像素过多，请缩小后再导入')
-            limit = 2000
             rotated = original.getexif().get(274, 1) != 1
             if original.format == 'WEBP' and not rotated and max(original.size) <= limit:
                 original.load()

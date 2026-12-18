@@ -5,7 +5,25 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.response import addinfourl
 
-from backend import depth_model
+from PIL import Image
+
+from backend import depth_model, generation
+
+
+class ToneProfileTests(unittest.TestCase):
+    def test_measurements_and_grid_order(self):
+        image = Image.new('RGB', (3, 3))
+        image.putdata([(v, v, v) for v in (0, 128, 255, 128, 255, 0, 255, 0, 128)])
+        profile = generation.tone_profile(image)
+        self.assertIn('平均亮度 127.7，亮度标准差 104.1', profile)
+        self.assertIn('平均饱和度（HSV）0.0%', profile)
+        self.assertIn('暗部（<32）占 33.3%，高光（≥180）占 33.3%', profile)
+        self.assertTrue(profile.endswith('0 128 255 / 128 255 0 / 255 0 128'))
+
+    def test_saturated_red(self):
+        profile = generation.tone_profile(Image.new('RGB', (1, 1), 'red'))
+        self.assertIn('平均亮度 54.0，亮度标准差 0.0', profile)
+        self.assertIn('平均饱和度（HSV）100.0%', profile)
 
 
 class DepthModelTests(unittest.TestCase):

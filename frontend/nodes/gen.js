@@ -2,6 +2,17 @@
  title:"ImageGen", icon:"gen", color:"var(--primary)", width:298,
  output:"i", inputs:["t","t","i","r","t","t"], labels:["图片","提示词","风格","参考图","比例","保留内容","避免内容"],
  tip:"按提示词生成或编辑图片。需要图片内容时连接「参考图」，只想沿用画幅时连接「比例」。",
+ fields(){return {
+   outputType:['静态图','GIF 动图'],
+   gifMethod:['本地合成','Codex 直出'],
+   quality:['自动','高','中','低'],
+   alpha:['不透明','透明'],
+   execution:['自动缓存','始终生成','复用预览','停用'],
+   mode:['自动','生成','编辑'],ratio:ratioOptions,custom:'string',batch:Array.from({length:maxPrompts},(_,i)=>String(i+1)),
+   frames:Array.from({length:15},(_,i)=>String(i+2)),duration:'string',keep:'string',avoid:'string',
+   uiType:['无',...Object.keys(uiPlatforms)],uiPlatform:Object.values(uiPlatforms).flat(),uiDensity:Object.keys(uiDensity),
+   uiCopy,uiText:'string',uiRatio:ratioOptions,uiPixels:'string',uiSmart:'boolean'
+  }},
  validate(n){
   if(n.manualRatio!==undefined&&typeof n.manualRatio!=='boolean')throw Error('构图比例选择无效')
   if(n.uiType!==undefined&&!['无',...Object.keys(uiPlatforms)].includes(n.uiType))throw Error('设计规范无效')
@@ -75,22 +86,23 @@
    const control=ratioFrom!=null?
     '<span data-ratio-source="'+ratioFrom+'" title="只传宽高比，断开后恢复手动设置">来自图片 #'+ratioFrom+'</span>':
     dropdown('构图比例',ratio,options(ratio,ratioOptions,undefined,hasRef?undefined:'参考图'),'data-key="'+(ui?'uiRatio':'ratio')+'"')
-   const modes=[['自动','gen'],['生成','image'],['编辑','edit']].map(([mode,symbol])=>
-    '<label><input type="radio" name="mode'+n.id+'" data-key="mode" value="'+mode+'" '+(n.mode==mode?'checked':'')+'><span>'+icon(symbol)+mode+'</span></label>')
+   const fields=this.fields()
+   const modes=fields.mode.map((mode,i)=>
+    '<label><input type="radio" name="mode'+n.id+'" data-key="mode" value="'+mode+'" '+(n.mode==mode?'checked':'')+'><span>'+icon(['gen','image','edit'][i])+mode+'</span></label>')
    return '<div class="modes" role="group" aria-label="操作">'+modes.join('')+'</div>'+
-    f('outputType','生成类型',['静态图','GIF 动图'])+(gif?'':uiControls(n,ui,hasRef))+
-    (gif?f('gifMethod','合成方式',['本地合成','Codex 直出'])+f('frames','动画帧数',Array.from({length:15},(_,i)=>i+2))+
+    f('outputType','生成类型',fields.outputType)+(gif?'':uiControls(n,ui,hasRef))+
+    (gif?f('gifMethod','合成方式',fields.gifMethod)+f('frames','动画帧数',fields.frames)+
      '<label class="row">帧时长 ms<input class="input" type="number" min="20" max="2000" step="10" data-key="duration" value="'+esc(n.duration)+'"></label>'+
      '<p class="gif-tip"></p>':'')+
     '<div class="row">构图比例'+control+'</div>'+
     (ratio==='自定义'?(ui?f('uiPixels','自定义比例',null,'如 9:16 或 658×1553'):f('custom','目标尺寸',null,'如 1536×1024')):'')+
     (ui?'<p>比例用于指导构图，实际像素由模型决定。</p>':'')+
-    f('quality','画质偏好',['自动','高','中','低'])+f('alpha','背景',['不透明','透明'])+
+    f('quality','画质偏好',fields.quality)+f('alpha','背景',fields.alpha)+
     '<div class="row"><span>'+(gif?'动图数量':'生成张数')+'</span><div class="stepper">'+
     '<button data-act="decrease" title="减少一张" '+(n.batch<=1?'disabled':'')+'>'+icon('minus')+'</button>'+
-    dropdown(gif?'动图数量':'生成张数',n.batch,options(n.batch,['1','2','3','4','5','6','7','8']),'data-key="batch"')+
+    dropdown(gif?'动图数量':'生成张数',n.batch,options(n.batch,fields.batch),'data-key="batch"')+
     '<button data-act="increase" title="增加一张" '+(n.batch>=8?'disabled':'')+'>'+icon('plus')+'</button></div></div>'+
-    '<details '+(n.advanced?'open':'')+'><summary>'+icon('settings')+'高级选项</summary>'+f('execution','执行方式',['自动缓存','始终生成','复用预览','停用'])+f('keep','保留内容',null,'主体、布局等')+f('avoid','避免内容',null,'文字、水印等')+'<p>运行工作流时自动缓存会跳过输入未变的图片。点击下方按钮可重新生成。</p></details>'+
+    '<details '+(n.advanced?'open':'')+'><summary>'+icon('settings')+'高级选项</summary>'+f('execution','执行方式',fields.execution)+f('keep','保留内容',null,'主体、布局等')+f('avoid','避免内容',null,'文字、水印等')+'<p>运行工作流时自动缓存会跳过输入未变的图片。点击下方按钮可重新生成。</p></details>'+
   '<button class="btn generate" data-act="generate" title="运行到此节点并更新预览">'+icon('gen')+(gif?'生成 GIF':'生成图片')+'</button>'
  }
 })

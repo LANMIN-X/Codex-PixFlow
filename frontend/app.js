@@ -44,7 +44,7 @@ const colors={t:'#76bafa',i:'#61dab5',r:'#f6c968'}
 const ratioPort=kinds.gen[5].indexOf('r')
 const outputPort=(k,p)=>socketType(k,p)==='r'?-2:-1
 function socketType(k,p){
- if(p===-2)return kinds[k][4]==='i'?'r':null
+ if(p===-2)return ['ref','process','view'].includes(k)?'r':null
  if(k==='series'&&p>=0&&p<maxPrompts)return 'i'
  return p===-1?kinds[k][4]:kinds[k][5][p]
 }
@@ -113,11 +113,17 @@ function hasImageInput(graph,n,iteration){
  return false
 }
 const defaultExecution=k=>k==='restoreImage'?'始终生成':'自动缓存'
+function nextNodeId(graph){return Math.max(0,...graph.ns.map(n=>n.id))+1}
+function insertNode(graph,k,x,y,id,copy){
+ const n=Object.assign(node(k,x,y,id),copy,{id,x,y})
+ graph.ns.push(n)
+ return n
+}
 function node(k,x,y,id){
  const input={text:''}
  nodeDefs[k]?.init?.(input)
  if(hasPromptFields(k))Object.assign(input,{positive:[],positiveText:'',negative:[],negativeText:''})
- return {id,k,x,y,condition:'优先 A，空时 B',execution:defaultExecution(k),role:defaultRole,...input,ratio:'1:1',quality:'自动',alpha:'不透明',batch:'1',last:'1',mode:'自动',...outputDefaults,avoid:'',keep:'',custom:'',format:'原图',width:'',height:'',compression:'92',prefix:'',sep:'换行'}
+ return {id,k,x,y,condition:'优先 A，空时 B',execution:defaultExecution(k),role:defaultRole,...input,ratio:'1:1',quality:'自动',alpha:'不透明',batch:'1',last:'1',mode:'自动',...outputDefaults,avoid:'',keep:'',custom:'',format:k==='view'?prefs.format:'原图',width:'',height:'',compression:'92',prefix:'',sep:'换行'}
 }
 function albumSelection(album,view){
  const images=album.images||[]
@@ -297,7 +303,7 @@ function template(t=templates[0]){
  if(look)link(look,gen,1)
  for(const ref of refs)link(ref,gen,2)
  if(t.follow)link(refs[0],gen,ratioPort)
- const view=result(gen,t.next?'第一步底图':t.compare?t.style+'预览':t.gif?'循环动图预览':'预览与保存',{sample:!!t.sample,format:t.format||'原图'})
+ const view=result(gen,t.next?'第一步底图':t.compare?t.style+'预览':t.gif?'循环动图预览':'预览与保存',{sample:!!t.sample,format:t.format||prefs.format})
  if(t.compare){
   const second=put('gen',x,840,t.compare+'方案',{ratio:gen.ratio})
   link(prompt,second)
@@ -351,11 +357,16 @@ function persistTabs(changed,closed,libraryKey){
   toast('本地保存失败，请导出工作流 JSON')
  }
  tx.commit?.()
+ return tx
 }
-function save(){persistTabs(active)}
+function save(){return persistTabs(active)}
 function log(){
- const {undo,redo}=active
- undo.push(snap());if(undo.length>55)undo.shift();redo.length=0;buttons()
+ remember(active,snap())
+ buttons()
+}
+function remember(tab,graph){
+ const {undo,redo}=tab
+ undo.push(graph);if(undo.length>55)undo.shift();redo.length=0
 }
 function buttons(){$('#undo').disabled=!active.undo.length;$('#redo').disabled=!active.redo.length}
 function back(from,to){
@@ -430,6 +441,59 @@ function previewButton(src,label,kind=''){
  return '<div class="imageFrame"><button class="preview-open" data-act="open" title="'+label+'" aria-label="'+label+'"><img class="preview" alt="" src="'+esc(previewURL(src))+'">'+icon('expand')+'</button>'+
   '<div class="imageInfo"><span>'+kind+'</span><button data-act="copyMetric" title="复制分辨率" disabled></button><button data-act="copyMetric" title="复制宽高比" disabled></button></div></div>'
 }
+// A viewing choice belongs to this node and this edit, never to the saved workflow.
+const originalPreviews=new WeakMap()
+function displayedPreview(n){
+ const source=previewSource(g,n)
+ if(source.edit?.crop&&originalPreviews.get(n)!==source.edit)return referenceSource(source)
+ return n.src||(n.sample?'sample.png':'')
+}
+function previewFile(n){
+ const src=displayedPreview(n)
+ return typeof src==='string'?src:imageData(src)
+}
+function showPreview(im){
+ if(!im.isConnected)return
+ const n=get(im),edit=previewSource(g,n).edit
+ const frame=im.closest('.imageFrame')
+ const [size,ratio]=frame.querySelectorAll('[data-act="copyMetric"]')
+ function metrics(w,h){
+  size.textContent=w+'×'+h
+  ratio.textContent=imageRatio(w,h)
+  size.disabled=ratio.disabled=false
+ }
+ if(edit?.crop){
+  const {w,h}=edit.box
+  const thumbnail=cropBitmap(im,edit,1024)
+  thumbnail.className='preview'
+  thumbnail.draggable=true
+  im.after(thumbnail)
+  // Keep the comparison control in place even for very different aspect ratios.
+  if(n.k==='ref')im.style.aspectRatio=thumbnail.style.aspectRatio=w+' / '+h
+  const toggle=document.createElement('button')
+  toggle.className='cropToggle'
+  toggle.title='仅切换预览，生成仍使用裁剪范围'
+  function display(){
+   const original=originalPreviews.get(n)===edit
+   thumbnail.hidden=original
+   im.hidden=!original
+   toggle.textContent=original?'看裁剪图':'看原图'
+   if(original)metrics(im.naturalWidth,im.naturalHeight)
+   else metrics(w,h)
+  }
+  toggle.onclick=()=>{
+   if(im.hidden)originalPreviews.set(n,edit)
+   else originalPreviews.delete(n)
+   display()
+  }
+  frame.append(toggle)
+  display()
+ }else metrics(im.naturalWidth,im.naturalHeight)
+ if(socketType(n.k,-2)){
+  const value=edit?.crop?imageRatio(edit.box.w,edit.box.h):ratio.textContent
+  for(const el of all('[data-ratio-source="'+n.id+'"]'))el.textContent='图片 #'+n.id+' · '+value
+ }
+}
 function toolButton(key,symbol,text,title=text){
  return '<button data-act="'+key+'" aria-label="'+title+'" title="'+title+'">'+icon(symbol)+text+'</button>'
 }
@@ -441,8 +505,10 @@ function studioButtons(src,replace=false){
 }
 function editSummary(n){
  if(!n.edit)return ''
- const {w,h,items}=n.edit
- return '<div class="editSummary" title="生成时随参考图提交"><span>已应用</span><span>'+w+' × '+h+'</span><span>'+items.length+' 条标注</span></div>'
+ const {w,h,items,crop}=n.edit
+ const label=crop?'裁剪范围':'已应用'
+ const detail=items.length?items.length+' 条标注':crop?'保留原图':''
+ return '<div class="editSummary" title="生成时随参考图提交"><span>'+label+'</span><span>'+w+' × '+h+'</span><span>'+detail+'</span></div>'
 }
 function promptSocket(n,index,caption){
  const label='参考图 '+(index+1)
@@ -572,7 +638,7 @@ function paintFeedback(){
   const status=box.querySelector('.phase-label')
   status.textContent=status.title=label
   const meta=box.querySelector('span')
-  const tokens=(isGenerator(n)||n.k==='psd')&&tokenSummary(active.attempts.filter(a=>a.nodeId==n.id))
+  const tokens=prefs.tokens&&(isGenerator(n)||n.k==='psd')&&tokenSummary(active.attempts.filter(a=>a.nodeId==n.id))
   meta.textContent=elapsed!=null?elapsed+'s':tokens?.label||''
   meta.title=tokens?.detail||''
   box.querySelector('strong').textContent=percent==null?'':(elapsed==null?'':'预估 ')+percent+'%'
@@ -595,14 +661,11 @@ function syncGifControls(){
   if(tip)tip.textContent=get(el).gifMethod=='Codex 直出'?'实验功能 · 需服务端支持 GIF 直出':localGifAvailable?'一次生成分帧图，本地合成循环动图。':'本地合成需要 Pillow，请安装后重启应用。'
  }
 }
-function draw(persist=true){
- for(const n of g.ns)if(n.k==='style'&&resolvePreset(n))persist=true
- hideNodeTip()
- hideDepth()
- for(const id of selected)if(!N(id))selected.delete(id)
+function syncPreviewImages(graph){
  function syncPreview(n){
   if(n.pinned)return
-  const source=N(g.links.find(l=>l[1]==n.id)?.[0])
+  const from=graph.links.find(l=>l[1]===n.id)?.[0]
+  const source=graph.ns.find(other=>other.id===from)
   if(source?.k=='view')syncPreview(source)
   if(source?.k==='album'){
    const results=source.images||[]
@@ -614,7 +677,14 @@ function draw(persist=true){
    Object.assign(n,{src,sample:!!source.sample,direct:true,results:[]})
   }else if(n.direct){Object.assign(n,{direct:false,src:'',sample:false,results:[]})}
  }
- g.ns.filter(n=>n.k=='view').forEach(syncPreview)
+ graph.ns.filter(n=>n.k=='view').forEach(syncPreview)
+}
+function draw(persist=true){
+ for(const n of g.ns)if(n.k==='style'&&resolvePreset(n))persist=true
+ hideNodeTip()
+ hideDepth()
+ for(const id of selected)if(!N(id))selected.delete(id)
+ syncPreviewImages(g)
  syncPreviewURLs(g.ns)
  $('#cards').innerHTML=g.ns.map(card).join('')
  refreshStyleWarnings().catch(err=>toast(err.message))
@@ -626,15 +696,8 @@ function draw(persist=true){
  all('.node details').forEach(el=>el.ontoggle=()=>{let n=get(el);if(n)n[el.dataset.open||'advanced']=el.open;lines()})
  all('.node .preview-open img').forEach(im=>{
   im.onload=()=>{
-   const {naturalWidth:w,naturalHeight:h}=im
-   const [size,ratio]=im.parentElement.nextElementSibling.querySelectorAll('button')
-   size.textContent=w+'×'+h
-   ratio.textContent=imageRatio(w,h)
-   size.disabled=ratio.disabled=false
-   const source=get(im)
-   if(source&&socketType(source.k,-2)&&im.isConnected){
-    for(const el of all('[data-ratio-source="'+source.id+'"]'))el.textContent='图片 #'+source.id+' · '+ratio.textContent
-   }
+   im.onload=null
+   try{showPreview(im)}catch(err){toast(err.message)}
   }
   if(im.complete&&im.naturalWidth)im.onload()
  })
@@ -648,7 +711,7 @@ const genInputTips=[
  '连接主体、场景或编辑要求。多条文字按接线顺序合并。',
  '接收风格词、配色和材质描述。风格节点分析过的图片不会随文字传入。',
  '把图片内容交给生成器。可连接多张图，用各图片节点的「参考用途」区分作用。',
- '只读取宽高比，不传图片内容。批量图片逐张取比例，最近生成取最新一张，生成器取最后一张。断开后恢复原来的构图设置。',
+ '连接加载图片、图片处理或预览与保存，只读取宽高比，不传图片内容。断开后恢复原来的构图设置。',
  '把上游文字与高级选项里的保留内容合并，例如人物特征或原有布局。',
  '把上游文字与高级选项里的避免内容合并，例如水印、杂色。'
 ]
@@ -774,12 +837,13 @@ function moveNodeTip(){
  nodeTip.style.transform='translate('+tipPosition(x,width,innerWidth)+'px,'+tipPosition(y,height,innerHeight)+'px)'
 }
 document.addEventListener('pointerover',e=>{
- const target=e.target,root=target.closest('.node,[data-node-kind]')
- if(!root||e.pointerType!=='mouse'||e.buttons||drag||
-    target.closest('[data-popover],.depth-level,.colorEditor,.feedback,input:focus,textarea:focus'))return hideNodeTip()
+ const target=e.target,root=target.closest('.node,[data-node-kind],[data-tip]')
+ if(!root||e.pointerType!=='mouse'||e.buttons||drag||target.closest('[data-popover]'))return hideNodeTip()
+ const setting=root.dataset.tip
+ if(!setting&&(!prefs.tips||target.closest('.depth-level,.colorEditor,.feedback,input:focus,textarea:focus')))return hideNodeTip()
  const follow=tipState?.root===root&&!nodeTip.hidden
  hideNodeTip()
- const [heading,body]=nodeTipContent(root,target)
+ const [heading,body]=setting?[setting,root.getAttribute('aria-description')]:nodeTipContent(root,target)
  const titled=target.closest('[title]')
  tipState={root,x:e.clientX,y:e.clientY,titled,original:titled?.title}
  // Temporarily suppress the browser's second, stationary tooltip.
@@ -927,13 +991,14 @@ function moveViewport(){
 function applyViewport(){
  world.style.transform='translate('+x+'px,'+y+'px) scale('+z+')'
  const spacing=Math.max(14,24*z)
- main.style.backgroundSize=spacing+'px '+spacing+'px';main.style.backgroundPosition=x+'px '+y+'px'
+ main.style.backgroundSize=spacing+'px '+spacing+'px'
+ main.style.backgroundPosition=x+'px '+y+'px'
  const percent=$('#percent'),label=Math.round(z*100)+'%'
  if(percent.textContent!==label)percent.textContent=label
 }
 function framePosition(a,b,w,h,maxZoom){
  const mapHeight=$('#map').getBoundingClientRect().height
- const W=main.clientWidth,H=main.clientHeight-(mapHeight?mapHeight+20:0)
+ const W=main.clientWidth,H=main.clientHeight-$('footer').offsetHeight-(mapHeight?mapHeight+20:0)
  const scale=Math.max(.1,Math.min(maxZoom,(W-(narrow.matches?36:78))/w,(H-132)/h))
  return [(W-w*scale)/2-a*scale,(H-h*scale)/2-b*scale,scale]
 }
@@ -1028,8 +1093,8 @@ function centerMap(d){
 }
 const macCanvas=navigator.platform.startsWith('Mac')
 let canvasPinch
-function wheelZoomFactor(e,sensitivity){
- const delta=-e.deltaY*(e.deltaMode ? .06 : e.ctrlKey ? .01 : sensitivity)
+function wheelZoomFactor(e,sensitivity,speed=1){
+ const delta=-e.deltaY*speed*(e.deltaMode ? .06 : e.ctrlKey ? .01 : sensitivity)
  return Math.exp(Math.max(-.25,Math.min(.25,delta)))
 }
 main.onwheel=e=>{
@@ -1048,7 +1113,7 @@ main.onwheel=e=>{
   return queueViewport()
  }
  const r=main.getBoundingClientRect()
- zoom(z*wheelZoomFactor(e,.0015),e.clientX-r.left,e.clientY-r.top)
+ zoom(z*wheelZoomFactor(e,.0015,e.ctrlKey&&!window.pixFlowMouseWheel?1:prefs.zoomSpeed/100),e.clientX-r.left,e.clientY-r.top)
 }
 // WebKit reports cumulative magnification. Keep the initial point fixed throughout the pinch.
 main.addEventListener('gesturestart',e=>{
@@ -1131,35 +1196,35 @@ function valid(graph){
  }
  ids.forEach(visit)
 }
-function previewInUse(id){
- return N(id)?.pinned||g.links.some(([from])=>from===id)
+function previewInUse(id,graph=g){
+ return graph.ns.find(n=>n.id===id)?.pinned||graph.links.some(([from])=>from===id)
 }
-function syncLists(source,{previousCount,removedIndex,count=source.prompts?.length,target}={}){
+function syncLists(source,{previousCount,removedIndex,count=source.prompts?.length,target,graph=g,feedback=active.feedback}={}){
  if(!['album','series'].includes(source.k))return
  if(source.k==='album')count=source.images?.length
  if(!count||count>maxPrompts)return
- for(const [id,b] of g.links){
+ for(const [id,b] of graph.links){
   if(id!==source.id||target!=null&&target!==b)continue
-  const gen=N(b)
+  const gen=graph.ns.find(n=>n.id===b)
   if(!isGenerator(gen)||+gen.batch===count)continue
   if(+gen.batch>count){
    if(+gen.batch!==previousCount)continue
-   if(source.k==='album'&&g.links.some(([a,to])=>to===b&&a!==id&&['album','series'].includes(N(a).k)))continue
-   const ids=previewIds(g,b)
+   if(source.k==='album'&&graph.links.some(([a,to])=>to===b&&a!==id&&['album','series'].includes(graph.ns.find(n=>n.id===a).k)))continue
+   const ids=previewIds(graph,b)
    const removed=removedIndex!=null&&ids.length===previousCount?[ids[removedIndex]]:ids.slice(count)
-   if(removed.some(previewInUse))continue
+   if(removed.some(id=>previewInUse(id,graph)))continue
    if(removed.length){
-    dropNodes(g,new Set(removed),active.feedback)
+    dropNodes(graph,new Set(removed),feedback)
     continue
    }
   }
   gen.batch=String(count)
-  syncPreviews(g,gen,active.feedback)
+  syncPreviews(graph,gen,feedback)
  }
 }
-function linksWith(base,a,b,p,previous){
+function linksWith(base,a,b,p,previous,kind=N(b)?.k){
  // Keep output slot order when moving a preview connection.
- const multiple=multiInput(N(b)?.k,p)
+ const multiple=multiInput(kind,p)
  if(!previous&&base.some(([from,to,port])=>from===a&&to===b&&port===p))return base
  const links=[]
  for(const link of base){
@@ -1173,44 +1238,47 @@ function linkNodes(a,b,p,newNode=false,previous){
  const links=linksWith(g.links,a,b,p,previous)
  if(links===g.links)return
  if(!newNode){valid({...g,links});log()}
- const source=N(a)
- const dest=N(b)
- if(dest.k==='view'&&!dest.pinned&&!g.links.some(([from,to])=>from===a&&to===b)){
+ applyConnection(g,N(a),N(b),p,links,active.feedback)
+}
+function applyConnection(graph,source,dest,p,links,feedback){
+ const a=source.id,b=dest.id
+ if(dest.k==='view'&&!dest.pinned&&!graph.links.some(([from,to])=>from===a&&to===b)){
   delete dest.albumIndex
   if(isGenerator(source))Object.assign(dest,{src:'',sample:false,results:[],generationCache:null})
  }
  if(dest.k==='series'&&p>=dest.prompts.length)dest.prompts=promptValues(dest,p+1)
- const count=source.k==='series'?promptCount(g,source):undefined
- replaceLinks(g,links)
- syncLists(source,{count,target:b})
+ const count=source.k==='series'?promptCount(graph,source):undefined
+ replaceLinks(graph,links)
+ syncLists(source,{count,target:b,graph,feedback})
 }
 function connect(a,b,p,previous,out){
  if(out!=null&&out!==outputPort(N(b).k,p))throw Error('请连接同类型端口')
  linkNodes(a,b,p,false,previous)
  draw()
 }
-function add(k,at,copy,from){
+function add(k,at,copy,from,{exact=false}={}){
  clearFocus()
- log();let id=Math.max(0,...g.ns.map(n=>n.id))+1,[a,b]=at||[(main.clientWidth/2-x)/z-130,(main.clientHeight/2-y)/z-80]
+ log();let id=nextNodeId(g),[a,b]=at||[(main.clientWidth/2-x)/z-130,(main.clientHeight/2-y)/z-80]
  if(from){
   for(const other of g.ns){
    if(other.x<a+kinds[k][3]+24&&other.x+nodeWidth(other)+24>a)
     b=Math.max(b,other.y+$('#n'+other.id).offsetHeight+36)
   }
- }else while(g.ns.some(n=>Math.abs(n.x-a)<25&&Math.abs(n.y-b)<25)){a+=35;b+=35}
- let n=Object.assign(node(k,a,b,id),copy,{id,x:a,y:b})
+ }else if(!exact){
+  while(g.ns.some(n=>Math.abs(n.x-a)<25&&Math.abs(n.y-b)<25)){a+=35;b+=35}
+ }
+ const n=insertNode(g,k,a,b,id,copy)
  if(k==='describe'&&from&&!from.reverse&&N(from.id)?.k==='ref'){
   n.fromImage=true
   n.describeRole=N(from.id).role
  }
- g.ns.push(n)
  if(from?.reverse)linkNodes(id,from.id,from.port,true)
  else if(from)linkNodes(from.id,id,from.port,true)
  if(isGenerator(n))syncPreviews(g,n)
  selected=new Set([id])
  draw()
- if(panel&&matchMedia('(max-width:1100px)').matches)show('')
- if(narrow.matches)focusNode(n)
+ if(panel&&matchMedia('(max-width:1100px)').matches)show('',!exact)
+ if(narrow.matches&&!exact)focusNode(n)
  else if(from)fit()
  return n
 }
@@ -1294,8 +1362,9 @@ function popup(e,items){
 function showMenu(e,buttons){
  menu.hidden=false
  menu.replaceChildren(...buttons)
- menu.style.left=Math.max(0,Math.min(innerWidth-menu.offsetWidth-6,e.clientX))+'px'
- menu.style.top=Math.max(0,Math.min(innerHeight-menu.offsetHeight-6,e.clientY))+'px'
+ const spaceX=innerWidth-menu.offsetWidth,spaceY=innerHeight-menu.offsetHeight
+ menu.style.left=Math.max(0,Math.min(spaceX-6,e?.clientX??spaceX/2))+'px'
+ menu.style.top=Math.max(0,Math.min(spaceY-6,e?.clientY??spaceY/2))+'px'
 }
 menu.onkeydown=e=>{
  if(!['ArrowUp','ArrowDown'].includes(e.key))return
@@ -1320,7 +1389,8 @@ function picker(e,anchor){
   const right=box.right+sub.offsetWidth<=innerWidth-6
   const left=right?box.right-2:box.left-sub.offsetWidth+2
   sub.style.left=Math.max(4,left)+'px'
-  sub.style.top=Math.max(4,Math.min(button.getBoundingClientRect().top-8,innerHeight-sub.offsetHeight-6))+'px'
+  const top=button.getBoundingClientRect().top-sub.clientTop-sub.firstElementChild.offsetTop
+  sub.style.top=Math.max(4,Math.min(top,innerHeight-sub.offsetHeight-6))+'px'
  }
  const groups=nodeGroups.map(([title,symbol,keys])=>{
   const button=menuButton([title,null,symbol])
@@ -1349,7 +1419,7 @@ function picker(e,anchor){
    current.focus()
   }
  }
- showMenu(e||anchor||{clientX:innerWidth/2-95,clientY:innerHeight/2-120},[...groups,sub])
+ showMenu(e||anchor,[...groups,sub])
  if(!e)groups[0].focus()
 }
 function ask(title,action,value){
@@ -1358,11 +1428,22 @@ function ask(title,action,value){
  d.setAttribute('aria-labelledby','question')
  d.innerHTML='<form method="dialog"><h3 id="question">'+esc(title)+'</h3>'+
   (value===undefined?'':'<input class="input" aria-labelledby="question" required autofocus value="'+esc(value)+'">')+
-  '<div><button class="btn" type="button" data-variant="outline">取消</button><button class="btn" value="ok"'+(action=='删除'?' data-variant="destructive"':'')+'>'+action+'</button></div></form>'
+  '<div><button class="btn" type="button" data-variant="outline">取消</button><button class="btn" value="ok"'+(['删除','卸载'].includes(action)?' data-variant="destructive"':'')+'>'+action+'</button></div></form>'
  document.body.append(d)
  return new Promise(resolve=>{
   const input=d.querySelector('input')
-  d.querySelector('button').onclick=()=>d.close()
+  function finish(e){
+   e.preventDefault()
+   if(d.classList.contains('closing'))return
+   const result=e.type==='submit'?'ok':''
+   d.classList.add('closing')
+   d.querySelector('form').inert=true
+   const fade=d.getAnimations().find(a=>a.transitionProperty==='opacity')
+   const close=()=>d.close(result)
+   if(fade)fade.finished.then(close,close)
+   else close()
+  }
+  d.querySelector('button').onclick=d.onsubmit=d.oncancel=finish
   d.onclose=()=>{d.remove();resolve(d.returnValue=='ok'?(input?.value??true):null)}
   d.showModal()
   input?.select()
@@ -1550,8 +1631,11 @@ function snapMove([x,y,w,h],targets,dx,dy,zoom){
  const tolerance=6/zoom
  const vertical=snapAxis(x+dx,w,targets,0,tolerance)
  const horizontal=snapAxis(y+dy,h,targets,1,tolerance)
- dx+=vertical?.delta??0
- dy+=horizontal?.delta??0
+ if(prefs.snap){
+  dx+=vertical?.delta??0
+  dy+=horizontal?.delta??0
+ }
+ if(!prefs.guides)return {dx,dy,guides:''}
  let guides=''
  if(vertical)guides+='<path d="M'+vertical.at+' '+Math.min(y+dy,vertical.from)+' V'+Math.max(y+dy+h,vertical.to)+'"/>'
  if(horizontal)guides+='<path d="M'+Math.min(x+dx,horizontal.from)+' '+horizontal.at+' H'+Math.max(x+dx+w,horizontal.to)+'"/>'
@@ -1733,8 +1817,9 @@ window.addEventListener('blur',()=>finishDrag())
 function depthSource(n){
  const input=N(g.links.find(([,to,port])=>to===n.id&&port===0)?.[0])
  if(!input)return
- if(input.src&&!input.sample)return input.src
  const src=previewSource(g,input)
+ if(src.edit?.crop)return referenceSource(src)
+ if(input.src&&!input.sample)return input.src
  if(src.k==='album')return src.images?.[0]
  if(src.k==='recent')return recentImages(1)[0]
  if(isGenerator(src))return N(previewIds(g,src.id)[+src.batch-1])?.src
@@ -1747,14 +1832,7 @@ async function depthFrames(src,kind){
  if(isGif(src))throw Error('请使用静态图')
  if(depthCache.src!==src)depthCache={src}
  const cache=depthCache
- if(!cache[kind])cache[kind]=(async()=>{
-  if(!src.startsWith('data:')){
-   const response=await fetch(src)
-   if(!response.ok)throw Error('参考图不存在')
-   src=await read(await response.blob())
-  }
-  return api('depth-preview',{src,kind})
- })()
+ if(!cache[kind])cache[kind]=imageData(src).then(src=>api('depth-preview',{src,kind}))
  try{return await cache[kind]}
  catch(err){delete cache[kind];throw err}
 }
@@ -1767,6 +1845,10 @@ function positionDepth(x,y){
  depthHover.x=x;depthHover.y=y
  box.style.left=Math.max(8,Math.min(x-box.offsetWidth/2,innerWidth-box.offsetWidth-8))+'px'
  box.style.top=(y+box.offsetHeight+24<=innerHeight?y+16:Math.max(8,y-box.offsetHeight-16))+'px'
+}
+function updateDepthPreview({input,img,caption,frames,label}){
+ img.src=frames[input.value-1]
+ caption.textContent=label+'　'+input.value+' / '+input.max
 }
 async function showDepth(input,x,y){
  hideDepth()
@@ -1781,9 +1863,11 @@ async function showDepth(input,x,y){
   if(depthHover!==state)return
   const img=new Image()
   img.onload=()=>{if(depthHover===state)positionDepth(state.x,state.y)}
-  state.frames=frames
-  img.src=frames[input.value-1]
-  box.replaceChildren(img)
+  const caption=document.createElement('span')
+  const label=depthLabels[input.dataset.depth]
+  Object.assign(state,{frames,img,caption,label})
+  box.replaceChildren(img,caption)
+  updateDepthPreview(state)
  }catch(err){
   if(depthHover!==state)return
   box.textContent=err.message
@@ -1802,7 +1886,9 @@ main.addEventListener('pointerdown',e=>{
 window.addEventListener('pointermove',e=>{
  if(depthHover)positionDepth(e.clientX,e.clientY)
 })
-window.addEventListener('pointerup',hideDepth)
+window.addEventListener('pointerup',e=>{
+ if(depthHover&&document.elementFromPoint(e.clientX,e.clientY)!==depthHover.input)hideDepth()
+})
 window.addEventListener('pointercancel',hideDepth)
 window.addEventListener('blur',hideDepth)
 main.addEventListener('focusout',e=>{if(depthHover?.input===e.target)hideDepth()})
@@ -1810,6 +1896,19 @@ main.addEventListener('focusin',e=>{
  if(e.target.matches('textarea[data-prompt]'))e.target.addEventListener('input',log,{once:true})
  else if(e.target.matches('textarea[data-key],input[data-key]'))log()
 })
+function setNodeField(n,key,value,feedback){
+ n[key]=value
+ if(key==='uiType')delete n.uiPlatform
+ if(key==='ratio')n.manualRatio=true
+ if(key==='src')delete n.edit
+ if(key==='text'){
+  if(n.k==='style')n.presetPending=false
+  if(!value.trim()){
+   if(n.k==='extract')manualStyle(n,feedback)
+   else delete n.preparationIds
+  }
+ }
+}
 main.oninput=e=>{
  const t=e.target,k=t.dataset.key
  if(t.dataset.depth){
@@ -1820,7 +1919,7 @@ main.oninput=e=>{
   if(depthHover?.input!==t){
    const rect=t.getBoundingClientRect()
    showDepth(t,rect.left+rect.width/2,rect.bottom)
-  }else if(depthHover.frames)depthHover.box.firstChild.src=depthHover.frames[t.value-1]
+  }else if(depthHover.frames)updateDepthPreview(depthHover)
   return
  }
  if(t.dataset.prompt!=null){
@@ -1831,15 +1930,8 @@ main.oninput=e=>{
  }
  if(!k)return
  const n=get(t)
- n[k]=t.value
- if(n.k==='style'&&k==='text')n.presetPending=false
- if(k==='ratio')n.manualRatio=true
- if(k==='text'&&!t.value.trim()){
-  if(n.k==='extract'){
-   manualStyle(n)
-   refreshStyleWarnings().catch(err=>toast(err.message))
-  }else delete n.preparationIds
- }
+ setNodeField(n,k,t.value,active.feedback)
+ if(k==='text'&&n.k==='extract'&&!t.value.trim())refreshStyleWarnings().catch(err=>toast(err.message))
  if(k==='text'||k==='role')refreshCollections(t.closest('.node'))
  const len=t.parentNode.querySelector('.len')
  if(len)len.textContent=t.value.length+' 字'
@@ -1888,8 +1980,7 @@ main.onchange=e=>{
  if(key==='uiType'){
   const n=get(e.target)
   log()
-  n.uiType=e.target.value
-  delete n.uiPlatform
+  setNodeField(n,key,e.target.value,active.feedback)
   return draw()
  }
  if(e.target.hasAttribute('data-style-key')){
@@ -1930,6 +2021,7 @@ async function upload(files,n,at,replaceBatch=false){
  if(denied)return toast(denied)
  let images
  try{
+  if(files.length===1&&files[0].edit?.crop)files=[await imageData(files[0])]
   images=await Promise.all(files.map(file=>fileImage(file,!album&&!style)))
  }catch(err){return toast(err.message||'图片读取失败')}
  if(active!==tab)return toast('已切换标签，请在原画布重新添加图片')
@@ -1942,15 +2034,17 @@ async function upload(files,n,at,replaceBatch=false){
   log()
   n.images=next
   syncLists(n,{previousCount:previous.length})
-  return draw()
- }
- if(n){
-  log()
-  n.src=images.shift()
-  delete n.edit
   draw()
+ }else{
+  if(n){
+   log()
+   n.src=images[0]
+   delete n.edit
+   draw()
+  }
+  for(const src of images.slice(n?1:0))add('ref',at,{src})
  }
- for(const src of images)add('ref',at,{src})
+ await saveCanvasImports(files,images)
 }
 function acceptsImage(n){
  return n?.k==='ref'||n?.k==='extract'||n?.k==='album'
@@ -1991,11 +2085,40 @@ function showImageDrop(e){
  main.style.setProperty('--drop-x',e.clientX-rect.left+'px')
  main.style.setProperty('--drop-y',e.clientY-rect.top+'px')
 }
+// Only accept node drags started by this window's library.
+let draggedNode
+function bindNodeDrag(entry,kind){
+ entry.draggable=true
+ entry.ondragstart=e=>{
+  draggedNode=kind
+  e.dataTransfer.effectAllowed='copy'
+  e.dataTransfer.setData('application/x-pixflow-node',kind)
+ }
+ entry.ondragend=()=>{draggedNode=null}
+}
+main.ondragover=e=>{
+ if(!draggedNode||e.target.closest('#zoom,#map'))return
+ e.preventDefault()
+ e.dataTransfer.dropEffect='copy'
+}
+main.ondrop=e=>{
+ if(!draggedNode)return
+ const kind=draggedNode
+ draggedNode=null
+ e.preventDefault()
+ e.stopPropagation()
+ if(!e.target.closest('#zoom,#map')&&Object.hasOwn(kinds,kind))add(kind,pos(e),null,null,{exact:true})
+}
 // WebKit can expose a dragged preview as a URL without a file.
 let draggedImage
 document.ondragstart=e=>{
- const img=e.target.closest('.preview-open img,.recipeSource img,.psd-row img,.job-item .thumb img')
+ const img=e.target.closest('.preview-open .preview,.recipeSource img,.psd-row img,.job-item .thumb img')
  const source=img&&get(img)
+ if(img?.tagName==='CANVAS'){
+  draggedImage={src:displayedPreview(source),source}
+  e.dataTransfer.setData('application/x-pixflow-image',String(source.id))
+  return
+ }
  draggedImage=img&&{src:img.src.startsWith('blob:')&&source?.src?source.src:img.src,source}
 }
 document.ondragend=()=>{draggedImage=null;clearImageDrop()}
@@ -2267,9 +2390,17 @@ main.onclick=async e=>{
  if(a=='open'){
   if(isGif(url))return openImg(url)
   if(e.detail===2){clearTimeout(openTimer);editor(url,n).catch(err=>toast(err.message))}
-  else openTimer=setTimeout(()=>openImg(url),260)
+  else openTimer=setTimeout(async()=>{
+   if(!t.isConnected)return
+   try{
+    const image=await previewFile(n)
+    if(t.isConnected)openImg(image)
+   }catch(err){toast(err.message)}
+  },260)
  }
- if(a=='download')output(n,url).catch(err=>toast(err.message))
+ if(a=='download'){
+  try{await output(n,await previewFile(n))}catch(err){toast(err.message)}
+ }
  if(['prev','next'].includes(a)){
   const source=previewSource(g,n),images=n.results
   const album=source.k==='album'
@@ -2338,6 +2469,19 @@ function restore(graph){
   graph.links=links.concat(graph.links)
  }
  if(rebuildIds.size)graph.links=graph.links.filter(([,to,port])=>port!==1||!rebuildIds.has(to))
+ // Old graphs allowed every image output to supply a ratio. Never guess a replacement preview.
+ if(graph.links?.some(([,,p])=>p===ratioPort)){
+  const types=new Map(graph.ns.map(n=>[n.id,n.k]))
+  const links=graph.links.filter(([from,to,p])=>{
+   if(p!==ratioPort||types.get(to)!=='gen')return true
+   const k=types.get(from)
+   return kinds[k]?.[4]!=='i'||socketType(k,-2)==='r'
+  })
+  if(links.length!==graph.links.length){
+   graph.links=links
+   toast('已断开旧版比例连线。如需沿用生成结果的比例，请从「预览与保存」重新连接。')
+  }
+ }
  for(const n of graph.ns)if(n.k=='view'&&n.prefix=='ImageFlow')n.prefix=''
  else if(isGenerator(n)){
   for(const [key,value] of Object.entries(outputDefaults))n[key]??=value
@@ -2410,6 +2554,33 @@ function moveTab(source,target,after){
  renderTabs()
  persistTabs()
 }
+function showTabCount(tab){
+ const badge=tabBar.children[tabs.indexOf(tab)]?.querySelector('.tab-count')
+ if(!badge)return
+ badge.hidden=!tab.unread
+ badge.textContent=tab.unread||''
+ badge.setAttribute('aria-label','已完成 '+(tab.unread||0)+' 个任务')
+}
+function readActiveTab(){
+ if(!active.unread||document.hidden||!document.hasFocus())return
+ active.unread=0
+ showTabCount(active)
+}
+window.addEventListener('focus',readActiveTab)
+document.addEventListener('visibilitychange',readActiveTab)
+
+function taskFinished(owner,job){
+ if(job.state==='cancel')return
+ const success=job.state==='done'&&!!job.image
+ if(success&&(owner!==active||document.hidden||!document.hasFocus())){
+  owner.unread=(owner.unread||0)+1
+  showTabCount(owner)
+ }
+ if(!window.mygo?.call)return
+ window.mygo.call('TaskAlerts.Finished',success,prefs.notify,prefs.sound)
+  .catch(err=>toast('系统通知失败，'+err.message))
+}
+
 function renderTabs(){
  let dragged=null
  tabBar.replaceChildren()
@@ -2417,7 +2588,7 @@ function renderTabs(){
   const item=document.createElement('div')
   item.className='flow-tab'
   const button=document.createElement('button')
-  button.innerHTML=icon('nodes')+'<span></span>'
+  button.innerHTML=icon('nodes')+'<span></span><b hidden class="tab-count"></b>'
   button.onclick=()=>switchTab(tab)
   button.ondblclick=()=>editTabName(tab,button)
   button.draggable=true
@@ -2456,8 +2627,16 @@ function renderTabs(){
   labelTab(button,close,tab.graph.name)
   close.innerHTML=icon('close')
   close.onclick=()=>closeTab(tab)
+  item.onmousedown=e=>{
+   if(e.button!==1||e.target.closest('input'))return
+   e.preventDefault()
+   window.addEventListener('mouseup',up=>{
+    if(up.button===1&&item.contains(up.target))closeTab(tab)
+   },{once:true})
+  }
   item.append(button,close)
   tabBar.append(item)
+  showTabCount(tab)
  }
  markActiveTab()
 }
@@ -2475,6 +2654,7 @@ function activate(tab,rebuild=true){
  clearFocus()
  if(active!==tab)active.view={x,y,z,selected,width:main.clientWidth,height:main.clientHeight}
  active=tab
+ readActiveTab()
  g=tab.graph
  selected=tab.view?.selected||new Set()
  if(panel&&panel!='flows')show('',false)
@@ -2489,7 +2669,7 @@ function activate(tab,rebuild=true){
 function switchTab(tab){
  if(tab===active)return
  activate(tab,false)
- persistTabs()
+ return persistTabs()
 }
 function openTab(graph,source=null){
  valid(graph)
@@ -2500,7 +2680,7 @@ function openTab(graph,source=null){
  const tab=workflowTab(graph,undefined,source)
  tabs.push(tab)
  activate(tab)
- save()
+ return save()
 }
 async function closeTab(tab){
  if(tab===runningTab)return toast('请先停止该标签的生成任务')
@@ -2574,7 +2754,6 @@ function workflowMenu(e,tab,button){
  popup(e,[
   ['重命名',()=>editTabName(tab,button),'text'],
   ['另存为工作流',onTab(storeFlow),'save'],
-  ['打开工作流',()=>show('flows'),'folder'],
   jsonActions[0],['导出 JSON',onTab(exportFlow),'download'],
   ['新建空白画布',newFlow,'plus']
  ])
@@ -2738,14 +2917,14 @@ function showTokens(){
  if(!el)return
  const last=jobs.find(j=>j.state=='done'||j.state=='error')
  const records=runAttempts.length?runAttempts:!runningTab&&last?[last]:[]
- const info=records.some(j=>j.usage)&&tokenSummary(records)
+ const info=prefs.tokens&&records.some(j=>j.usage)&&tokenSummary(records)
  el.hidden=!info
  if(!info)return
  const text=(runAttempts.length?'本次合计 ':'最近任务 ')+info.label+'\n'+info.detail
  if(el.textContent!==text)el.textContent=text
  el.title='Codex 会话用量，包含缓存输入。图像工具内部用量未单独返回。'
 }
-function isGif(src){return src.startsWith('data:image/gif;')||src.endsWith('.gif')}
+function isGif(src){return typeof src==='string'&&(src.startsWith('data:image/gif;')||src.endsWith('.gif'))}
 // ImageGen edits accept a still frame grid, never the GIF bytes.
 async function frameGrid(blob){
  if(!window.ImageDecoder)throw Error('GIF 参考图需要支持 ImageDecoder 的浏览器，请使用新版 Chrome')
@@ -2838,10 +3017,10 @@ function compile(graph,target){
   const edited=input.edit||input.pinned?input:ref
   if(!ratioOnly&&ref.src&&ref.requiredEdit==='repaint'&&!ref.edit?.items.length)invalid('请在原图点「编辑」，添加标注并填写要求后点「应用」',ref)
   if(!ratioOnly&&ref.src&&ref.requiredEdit==='expand'&&(!ref.edit||!expansionPlan(ref.edit.w,ref.edit.h,ref.edit.box)))invalid('请在原图点「编辑」，向外拖动画布边或角后点「应用」',ref)
-  if(edited.edit||edited.pinned){
+  if((edited.edit||edited.pinned)&&!cropOnly(edited.edit)){
    if(!edited.src)invalid('编辑节点缺少原图',edited)
    if(!ratioOnly&&edited.edit)edits.push(editPrompt(edited.edit,sources.length+1))
-   return [edited.src]
+   return [referenceSource(edited)]
   }
   if(!ratioOnly&&ref.k==='ref'&&referenceRoles.includes(ref.role)&&ref.role!==defaultRole){
    const role='参考图 '+(sources.length+1)+' 仅用于'+ref.role+'参考'
@@ -2850,6 +3029,7 @@ function compile(graph,target){
    else roles.push(role)
   }
 
+  if(edited.edit?.crop)return [referenceSource(edited)]
   // A local run can reuse the selected image. A full run follows the live dependency.
   if(target!=null&&input.k=='view'&&input.src&&!input.sample){
    return [input.src]
@@ -2870,7 +3050,7 @@ function compile(graph,target){
    return [ref.id]
   }
   if(ref.k==='recent'){
-   const count=rebuild||ratioOnly||input.k==='view'?1:Number(ref.last??1)
+   const count=rebuild||input.k==='view'?1:Number(ref.last??1)
    const recent=recentImages(count)
    if(recent.length!==count)invalid('历史图片数量不足',ref)
    return recent
@@ -2973,7 +3153,7 @@ async function waitForJob(requestId,update){
 }
 function resolveSource(src,results){
  if(typeof src==='number')return results[src]?.at(-1)
- if(typeof src==='object')return results[src.id]?.[src.index]
+ if(src?.id!=null)return results[src.id]?.[src.index]
  return src
 }
 async function sourceHash(src,blob){
@@ -2986,10 +3166,13 @@ async function imageTargetRatio(src){
 // A ratio dependency can point at a future output slot. Never add it to refs.
 async function resolveTaskRatio(graph,task,results,ratios){
  if(task.ratioFrom==null)return true
- const source=task.ratioSource??graph.ns.find(n=>n.id===task.ratioFrom)?.src
+ const source=task.ratioSource??referenceSource(graph.ns.find(n=>n.id===task.ratioFrom))
  const src=resolveSource(source,results)
  if(!src)return false
- if(!ratios.has(src))ratios.set(src,await imageTargetRatio(src))
+ if(!ratios.has(src)){
+  const box=src.edit?.box
+  ratios.set(src,box?imageRatio(box.w,box.h).replace(/^≈/,'').split(':').map(Number):await imageTargetRatio(src))
+ }
  const ratio=ratios.get(src)
  if(task.gif)task.prompt='每帧画面宽高比 '+ratio.join(':')+'。\n'+task.prompt
  else task.targetRatio=ratio
@@ -2997,9 +3180,16 @@ async function resolveTaskRatio(graph,task,results,ratios){
  delete task.ratioFrom
  return true
 }
-async function resolveRatios(graph,plan){
- const ratios=new Map()
- for(const task of plan)await resolveTaskRatio(graph,task,{},ratios)
+async function prepareTaskSources(graph,plan){
+ const ratios=new Map(),crops=new Map()
+ for(const task of plan){
+  await resolveTaskRatio(graph,task,{},ratios)
+  for(const [i,source] of task.sources.entries()){
+   if(!source?.edit?.crop)continue
+   if(!crops.has(source))crops.set(source,await imageData(source))
+   task.sources[i]=crops.get(source)
+  }
+ }
 }
 function generationKey(task,settings,hashes){
  const {prompt,alpha,gif,localGif}=task
@@ -3121,7 +3311,7 @@ async function run({target,resume=false,recovery=null,owner=active,prepared=null
   if(!recovery)await refresh()
   const plan=recovery?recovery.tasks:saved?retryPlan(saved,owner.graph):prepared||compile(graph,target)
   await checkStyleInputs(owner.graph,recovery?plan.slice(1):plan)
-  await resolveRatios(graph,plan)
+  await prepareTaskSources(graph,plan)
   const psdRun=plan[0].layerIndex!=null
   if(prepared)graph.ns.find(n=>n.id===target).batch=String(plan.length)
   const settings=saved?.settings||config
@@ -3166,7 +3356,7 @@ async function run({target,resume=false,recovery=null,owner=active,prepared=null
     let title='本次工作流将调用 Codex '+pending.length+' 次'
     if(multiple)title='是否按顺序连续生成？ImageGen '+calls.map(id=>'#'+id).join(' → ')+'，共调用 Codex '+pending.length+' 次'
     const layouts=pending.filter(t=>t.uiLayout).length
-    const steps=[reviews&&reviews+' 次内容检查',readings&&readings+' 次文字识别',layouts&&'最多 '+layouts+' 次布局规划'].filter(Boolean)
+    const steps=[reviews&&reviews+' 次内容检查',readings&&readings+' 次滤镜、明亮度与文字识别',layouts&&'最多 '+layouts+' 次布局规划'].filter(Boolean)
     if(steps.length)title='ImageGen 生成 '+pending.length+' 张，另需 '+steps.join('、')+'。是否继续？'
     if(psdRun)title='生成 PSD 素材将调用 ImageGen '+plan.length+' 次'
     if(psdRun)update('等待确认生成')
@@ -3291,6 +3481,7 @@ async function run({target,resume=false,recovery=null,owner=active,prepared=null
     if(db&&current)sessionStorage.flowRun=JSON.stringify({key:runKey,requestId,jobId:current})
    }
    const j=await waitForJob(requestId,update)
+   taskFinished(owner,j)
    current=''
    owner.attempts.push({nodeId:task.id,usage:j.usage,usagePartial:j.usagePartial})
    if(j.state=='cancel'){stop=true;break}
@@ -3361,17 +3552,17 @@ function usageRow(key,value){
  return '<div><dt>'+esc(key)+'</dt><dd>'+esc(value)+'</dd></div>'
 }
 function jobTokens(job){
- if(job.localClean||!['done','error','cancel'].includes(job.state))return ''
+ if((!prefs.tokens&&!prefs.prices)||job.localClean||!['done','error','cancel'].includes(job.state))return ''
  const image='<details class="job-usage image-rates"><summary>GPT Image 2<strong>参考单价</strong></summary><div></div></details>'
- const card=body=>'<div class="job-meter">'+body+image+'</div>'
+ const card=body=>'<div class="job-meter">'+body+(prefs.prices?image:'')+'</div>'
  const info=tokenSummary([job])
 
  const section=(title,total,body)=>'<details class="job-usage"><summary>'+title+'<strong>'+esc(total)+'</strong></summary>'+body+'</details>'
  const steps=job.usageSteps||[]
  const breakdown=steps.length>1?'<dl class="copyable">'+steps.map(step=>usageRow(step.stage,step.tokens==null?'未返回':step.tokens.toLocaleString('zh-CN')+' Token')).join('')+'</dl>':''
- const usage=section('用量',info.label,breakdown+(info.metrics?'<dl class="copyable">'+info.metrics.map(([key,value])=>usageRow(key,value)).join('')+'</dl>':'<p>Codex 未返回用量，无法估价</p>')+
+ const usage=!prefs.tokens?'':section('用量',info.label,breakdown+(info.metrics?'<dl class="copyable">'+info.metrics.map(([key,value])=>usageRow(key,value)).join('')+'</dl>':'<p>Codex 未返回用量，无法估价</p>')+
   (job.usagePartial?'<p>部分步骤未返回用量</p>':''))
- if(!job.usage)return card(usage)
+ if(!prefs.prices||!job.usage)return card(usage)
  if(steps.some(step=>step.usage)){
   const title=job.usagePartial?'已知 Codex API 估价':'Codex API 估价'
   return card(usage+'<details class="job-usage codex-rates"><summary>'+title+'<strong>点击估算</strong></summary><div></div></details>')
@@ -3469,6 +3660,7 @@ function jobMarkup(j){
  const gif=j.gif?'<div class="job-spec"><span>合成方式</span>'+(j.localGif?'本地合成':'Codex 直出')+'</div><div class="job-spec"><span>帧参数</span>'+esc(j.gif.frame_count)+' 帧 · '+esc(j.gif.frame_duration_ms)+' ms/帧</div>':''
  const prompt='<div class="job-prompt"><span>'+(j.localClean?'修复参数':'提示词')+'</span><p class="copyable">'+esc(j.prompt)+'</p></div>'
  const review=j.reviewedPrompt?'<details><summary>内容检查改写稿</summary><p class="copyable">'+esc(j.reviewedPrompt)+'</p></details>':j.contentReviewed?'<p>内容检查通过，沿用原稿</p>':''
+ const rebuildStyle=j.rebuildStyle?'<details><summary>滤镜与明亮度</summary><p class="copyable">'+esc(j.rebuildStyle)+'</p></details>':''
  const originalText=j.originalText?'<details><summary>原图文字</summary><p class="copyable">'+esc(j.originalText)+'</p></details>':''
  const semantic=j.semanticPrompt?'<details><summary>语义重建描述</summary><p class="copyable">'+esc(j.semanticPrompt)+'</p></details>':''
  const planned=j.uiPrompt?'<details><summary>UI 规划结果</summary><p class="copyable">'+esc(j.uiPrompt)+'</p></details>':''
@@ -3480,7 +3672,7 @@ function jobMarkup(j){
   '<details class="history-info"><summary title="任务详情">'+symbol+'<span class="job-heading"><span>'+format+badge+'</span>'+
   '<time data-time="'+Number(j.time)+'" title="'+date+'">'+relativeTime(j.time,Date.now())+'</time></span></summary>'+
   '<div class="job-detail">'+jobMessage(j)+gif+(j.alpha?'<div class="job-spec"><span>背景</span>请求透明</div>':'')+
-  jobTokens(j)+prompt+review+originalText+semantic+planned+revised+actions+'</div></details>'+(active?btn('cancel','停止任务','stop'):'')+'</div>'
+  jobTokens(j)+prompt+review+rebuildStyle+originalText+semantic+planned+revised+actions+'</div></details>'+(active?btn('cancel','停止任务','stop'):'')+'</div>'
 }
 let jobClock
 function updateJobTimes(){
@@ -3505,7 +3697,7 @@ window.addEventListener('focus',updateJobTimes)
 function list(){
  const box=$('#list');if(!box)return
  const query=$('#historySearch')?.value.toLowerCase()||''
- const data=jobs.filter(j=>panel=='queue'||['done','error'].includes(j.state)&&[j.prompt,j.image,j.originalText,j.revised,jobError(j),j.state==='error'?j.msg:null].some(v=>v?.toLowerCase().includes(query)))
+ const data=jobs.filter(j=>panel=='queue'||['done','error'].includes(j.state)&&[j.prompt,j.image,j.rebuildStyle,j.originalText,j.revised,jobError(j),j.state==='error'?j.msg:null].some(v=>v?.toLowerCase().includes(query)))
  const pending=panel=='queue'?tasks.length:0
  const signature=pending+':'+data.map(j=>j.id+j.state).join(',')
  if(box.dataset.signature===signature)return
@@ -3565,15 +3757,16 @@ async function refreshStorageUsage(){
   if(info.folder!==$('#folder-name').textContent)throw Error('保存目录已变更，请重新打开设置')
   count.textContent=info.count.toLocaleString('zh-CN')
   size.textContent=formatBytes(info.bytes)
-  size.title=info.bytes.toLocaleString('zh-CN')+' 字节'
+  size.parentElement.setAttribute('aria-description','只统计当前目录的图片和动图，共 '+info.bytes.toLocaleString('zh-CN')+' 字节。')
  }catch(err){
   if(scan!==storageScan||!size.isConnected)return
   count.textContent='—'
   size.textContent='无法统计'
-  size.title=err.message
+  size.parentElement.setAttribute('aria-description',err.message)
  }
 }
 window.addEventListener('focus',refreshStorageUsage)
+window.addEventListener('focus',()=>checkAgentInstall())
 function setupStorage(){
  const choose=$('#choose-folder'),openFolder=$('#open-folder'),reset=$('#reset-folder'),label=$('#folder-name')
  let current
@@ -3584,16 +3777,18 @@ function setupStorage(){
    if(!label.isConnected)return
    if(info.folder!==current?.folder){
     $('#folder-count').textContent=$('#folder-size').textContent='…'
-    $('#folder-size').title=''
+    $('#folder-size').parentElement.setAttribute('aria-description','正在统计当前目录的图片和动图。')
    }
    current=info
-   label.title=label.textContent=current.folder
+   label.textContent=current.folder
+   label.setAttribute('aria-description',current.folder)
    reset.hidden=current.folder===current.default
    refreshStorageUsage()
   }catch(err){
    if(!label.isConnected)return
    if(!current){
     label.textContent='无法读取保存位置'
+    label.setAttribute('aria-description',err.message)
     $('#folder-count').textContent=$('#folder-size').textContent='—'
    }
    toast(err.message)
@@ -3625,14 +3820,14 @@ function renderAbout(){
  versions.innerHTML=(appVersion?'<div><dt>应用版本</dt><dd>'+esc(appVersion)+next+'</dd></div>':'')+
   '<div><dt>Codex CLI</dt><dd>'+esc(cliVersion||'暂不可用')+'</dd></div>'+
   '<div><dt>项目地址</dt><dd><a href="https://github.com/LANMIN-X/Codex-PixFlow" target="_blank" rel="noopener noreferrer" title="在浏览器中打开 GitHub 项目">LANMIN-X/Codex-PixFlow ↗</a></dd></div>'
- function libraryVersion(version,update,note){
+ function libraryVersion(version,update,note=''){
   if(!version)return '<span class="update-version">待下载</span>'
   return esc(version)+(update?' <span class="update-version">'+(update===version?'可热更新':'→ '+esc(update))+'</span>':note)
  }
  $('.library-versions').innerHTML=
-  '<div><dt>节点库</dt><dd>'+libraryVersion(activeNodes.version,nodeUpdate?.version,nodeCheckError?'（检查失败）':activeNodes===bundledNodes?'（内置）':'')+'</dd></div>'+
+  '<div><dt>节点库</dt><dd>'+libraryVersion(activeNodes.version,nodeUpdate?.version,nodeCheckError?'（检查失败）':'')+'</dd></div>'+
   '<div><dt>风格预设</dt><dd>'+libraryVersion(catalogVersion,catalogUpdate,missingImages?' <span class="update-version">缺 '+missingImages+' 张图</span>':catalogError?'（离线）':'')+'</dd></div>'+
-  '<div><dt>工作流库</dt><dd>'+libraryVersion(workflowVersion,workflowUpdate,workflowBundled?'（内置）':'')+'</dd></div>'
+  '<div><dt>工作流库</dt><dd>'+libraryVersion(workflowVersion,workflowUpdate)+'</dd></div>'
  const refreshLibraries=$('#check-libraries')
  refreshLibraries.disabled=!librariesReady||!!libraryCheck
  refreshLibraries.onclick=()=>checkLibraries(true)
@@ -3658,12 +3853,17 @@ function renderUpdateButton(){
  if(updatePercent!=null)button.textContent=updatePercent>=100?'正在校验…':updateBusy+' '+updatePercent+'%'
  else button.textContent=updateBusy||(release.ready?'重启并更新':release.version?'立即更新':'检查更新')
 }
-async function changeVersion(){
+async function changeVersion(action){
  if(updateBusy)return
  updateMessage=''
  let unsubscribe
  try{
-  if(release.ready){
+  if(action==='check'||!release.version){
+   updateBusy='正在检查…'
+   renderAbout()
+   release=await window.mygo.call('Updates.Check')
+   if(!release.version)updateMessage='已是最新版本'
+  }else if(release.ready){
    if(!db||tabs.some(t=>t.failed)){
     updateMessage='工作流尚未保存，请先导出备份。'
     return
@@ -3687,20 +3887,35 @@ async function changeVersion(){
    await window.mygo.call('Updates.Install',release.version)
    release.ready=true
    updateMessage='校验通过，重启后生效。'
-  }else{
-   updateBusy='正在检查…'
-   renderAbout()
-   release=await window.mygo.call('Updates.Check')
-   if(!release.version)updateMessage='已是最新版本'
   }
  }catch(err){
   updateMessage='更新失败，点击重试。'+(err.message||err)
+  if(action==='check'||action==='install')throw err
  }finally{
   unsubscribe?.()
   updatePercent=null
   updateBusy=''
   renderAbout()
  }
+}
+function modelValues(){
+ const {model='',effort='',imageModel=''}=config
+ return {model,effort,imageModel}
+}
+function writeModels(changes,models){
+ if(Object.values(changes).some(value=>typeof value!=='string'))throw Error('模型参数需要字符串')
+ const next={...config,...changes}
+ if(changes.model!==undefined&&changes.model!==config.model&&changes.effort===undefined)next.effort=''
+ if(changes.model!==undefined||changes.effort!==undefined){
+  const selected=models.find(m=>next.model?m.id===next.model:m.default)
+  if(next.model&&!selected)throw Error('模型不可用')
+  if(next.effort&&!selected?.efforts.includes(next.effort))throw Error('推理强度不可用')
+ }
+ if(changes.imageModel!==undefined&&!['',...imageModels].includes(changes.imageModel))throw Error('生图模型不可用')
+ localStorage.flowConfig=JSON.stringify(next)
+ config=next
+ renderGlobalModelName()
+ return modelValues()
 }
 function renderImageModel(){
  const box=$('#image-model')
@@ -3714,8 +3929,7 @@ function renderImageModel(){
  box.innerHTML='<span>生图模型</span>'+dropdown('生图模型',current,options(current,available),'id="imageModel"')+
   (available.includes(current)?'':'<p>所选生图模型已不可用，请重新选择。</p>')
  $('#imageModel').onchange=e=>{
-  config.imageModel=e.target.value==follow?'':e.target.value
-  localStorage.flowConfig=JSON.stringify(config)
+  writeModels({imageModel:e.target.value==follow?'':e.target.value})
   renderImageModel()
  }
 }
@@ -3740,15 +3954,11 @@ async function loadModels(){
   $('#model').onchange=e=>{
    const model=e.target.value=='默认'?'':e.target.value
    if(model===(config.model||''))return
-   config.model=model
-   renderGlobalModelName()
-   config.effort=''
-   localStorage.flowConfig=JSON.stringify(config)
+   writeModels({model},models)
    render()
   }
   $('#effort').onchange=e=>{
-   config.effort=e.target.value=='默认'?'':e.target.value
-   localStorage.flowConfig=JSON.stringify(config)
+   writeModels({effort:e.target.value=='默认'?'':e.target.value},models)
   }
  }
  render()
@@ -3773,6 +3983,7 @@ function show(key,refit=true){
  for(const [k,[title,symbol]] of Object.entries(kinds)){
   const entry=button(title,()=>k==='extract'?openStyleNode(''):add(k),symbol)
   nodeEntryTip(entry,k)
+  bindNodeDrag(entry,k)
   if(betaKind(k))entry.insertAdjacentHTML('beforeend',psdBeta)
   entry.dataset.search=title+k+(k==='extract'?'提取风格风格提取迁移transfer':'')
  }
@@ -3843,13 +4054,14 @@ function show(key,refit=true){
  }
  if(key=='settings'){
  html('<div class="storage-heading">图片保存位置'+
-  '<button hidden id="reset-folder">恢复默认</button></div>'+
-  '<div class="storage-setting">'+icon('folder')+'<span id="folder-name" class="copyable">读取中…</span>'+
-  '<button id="open-folder" aria-label="打开目录" title="在 Finder 中打开当前保存目录">'+icon('folderSearch')+'</button>'+
-  '<button id="choose-folder" title="选择保存目录">浏览</button></div>'+
-  '<div class="storage-stats" aria-live="polite"><span>共 <span id="folder-count">…</span> 个文件</span>'+
-  '<span>图片占用 <span id="folder-size">…</span></span></div>')
+  '<button hidden id="reset-folder" data-tip="恢复默认目录" aria-description="后续图片将保存到默认目录，已保存的文件留在原处。">恢复默认</button></div>'+
+  '<div class="storage-setting">'+icon('folder')+'<span id="folder-name" data-tip="图片保存位置" aria-description="正在读取保存目录。" class="copyable">读取中…</span>'+
+  '<button id="open-folder" aria-label="打开目录" data-tip="打开目录" aria-description="在 Finder 中打开当前保存目录。">'+icon('folderSearch')+'</button>'+
+  '<button id="choose-folder" data-tip="选择保存目录" aria-description="为后续生成的图片选择保存位置，已有文件不会移动。">浏览</button></div>'+
+  '<div class="storage-stats" aria-live="polite"><span data-tip="文件数量" aria-description="统计当前目录中的可见文件，不包含子目录里的文件。">共 <span id="folder-count">…</span> 个文件</span>'+
+  '<span data-tip="图片占用" aria-description="统计当前目录中图片和动图的大小。">图片占用 <span id="folder-size">…</span></span></div>')
  setupStorage()
+ setupPreferences(content)
  }
  if(key==='about'){
  html('<div class="about-brand"><img src="native/brand/mark.svg" alt=""><strong>Codex PixFlow</strong></div>'+
@@ -3869,9 +4081,16 @@ window.onkeydown=e=>{
  if(document.body.inert||$('dialog[open]')||e.defaultPrevented||drag)return
  const page=$('.studio:not([inert])')
  if(page){
+  if(mod&&k==='z'&&!e.shiftKey&&!e.altKey&&!e.isComposing){
+   const undo=page.querySelector('[data-do=undo]')
+   if(!undo||e.target.closest('input,textarea:not([data-fresh]),[contenteditable]'))return
+   e.preventDefault()
+   undo.click()
+  }
   if(k==='escape'){
-   const menu=page.querySelector('.assetActions details[open]')
-   if(menu){menu.open=false;menu.querySelector('summary').focus()}
+   const more=page.querySelector('.assetActions details[open]')
+   if(!menu.hidden){menu.hidden=true;page.focus()}
+   else if(more){more.open=false;more.querySelector('summary').focus()}
    else page.querySelector('[data-do=exit]').click()
   }
   return
@@ -3936,7 +4155,12 @@ function loadWorkspace(){
    tabs=entries.map(e=>workflowTab(e.read.result?restore(e.read.result):g,e.id,e.source))
    document.body.inert=false
    db=req.result
-   activate(tabs.find(t=>t.id===manifest.result?.active)||tabs[0])
+   if(!prefs.restore&&manifest.result&&!pending){
+    // Preserve draft tabs. Reuse a blank tab instead of creating one on every launch.
+    const blank=tabs.find(t=>!t.graph.ns.length&&!t.graph.groups?.length&&!t.source)
+    if(blank)activate(blank)
+    else newFlow()
+   }else activate(tabs.find(t=>t.id===manifest.result?.active)||tabs[0])
    if(!manifest.result){
     if(entries[0].read.result)save()
     else starterTab=active
@@ -3965,10 +4189,11 @@ document.addEventListener('error',e=>{
  img.title='预览图未能加载，请联网后重新打开风格库'
 },true)
 document.body.inert=true
+loadPreferences()
 restoreNodes().then(()=>{
  loadWorkspace()
  initLibraries()
 })
-check().then(()=>{if(appVersion&&window.mygo?.call&&!updateMessage&&!release.version)changeVersion()})
+check().then(()=>{if(prefs.updates&&appVersion&&window.mygo?.call&&!updateMessage&&!release.version)changeVersion()})
 refresh().catch(()=>{})
 setInterval(()=>{if(!runningTab&&jobs.some(j=>['waiting','running'].includes(j.state)))refresh().catch(()=>{})},2500)

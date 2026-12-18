@@ -6,7 +6,7 @@
 <p align="center">在画布上连接提示词、参考图和风格，用 Codex 批量出图、局部重绘或导出分层 PSD。</p>
 
 <p align="center">
-  <a href="https://github.com/LANMIN-X/Codex-PixFlow/releases/latest"><strong>下载 Mac 版</strong></a>　<a href="#快速开始">快速开始</a>　<a href="#节点介绍">节点介绍</a>　<a href="#示例工作流">示例</a>
+  <a href="https://github.com/LANMIN-X/Codex-PixFlow/releases/latest"><strong>下载 Mac 版</strong></a>　<a href="#快速开始">快速开始</a>　<a href="#节点介绍">节点介绍</a>　<a href="#示例工作流">示例</a>　<a href="docs/GUIDE.md#接入-ai-智能体">接入 MCP</a>
 </p>
 
 ![旅行海报工作流](docs/images/flow.webp)
@@ -51,7 +51,7 @@ xattr -d com.apple.quarantine "/Applications/Codex PixFlow.app" && open "/Applic
 | <img src="docs/images/nodes/style.svg" width="22" align="absmiddle" alt=""> **风格迁移与提取** | 提取画风和七色色卡。勾选「媒介」可区分 2D 插画与 3D 渲染。 |
 | <img src="docs/images/nodes/gen.svg" width="22" align="absmiddle" alt=""> **ImageGen** | 根据提示词生成图片或 GIF，接入「参考图」可编辑原图。 |
 | <img src="docs/images/nodes/image.svg" width="22" align="absmiddle" alt=""> **图片处理** | 用箭头或画笔标注修改位置，点「应用」后接到「参考图」。 |
-| <img src="docs/images/nodes/refresh.svg" width="22" align="absmiddle" alt=""> **画质重建** | 按原图比例重建细节。比例不符时暂停，结果存入生成历史。 |
+| <img src="docs/images/nodes/refresh.svg" width="22" align="absmiddle" alt=""> **画质重建** | 参考原图的滤镜、明暗和轮廓重建细节。比例不符时提示并保存原图，工作流继续运行。 |
 | <img src="docs/images/nodes/image.svg" width="22" align="absmiddle" alt=""> **预览与保存** | 点击图片放大查看。导出时可另选格式和尺寸，原图保持不变。 |
 | <img src="docs/images/nodes/download.svg" width="22" align="absmiddle" alt=""> **PSD 拆层** | 分析静态图中的文字、形状和图像图层，补齐素材后导出分层 PSD。 |
 | <img src="docs/images/nodes/plus.svg" width="22" align="absmiddle" alt=""> **条件分支** | 从两组文本中选一组，或在 A 为空时自动使用 B。 |
@@ -69,6 +69,7 @@ xattr -d com.apple.quarantine "/Applications/Codex PixFlow.app" && open "/Applic
 | [雪峰湖畔日落复绘](演示/雪峰湖畔日落复绘.json) | 从原图提取描述和配色，再按原构图重绘。 |
 | [手机 UI 布局对比](演示/手机%20UI%20播放器三种布局对照.json) | 对比基础生成、界面规范和智能规划的效果。 |
 | [按比例画质重建](演示/按比例画质重建.json) | 保留画幅，重建图片细节。 |
+| [只传比例生成新图](演示/只传比例生成新图.json) | 让新图沿用重建结果的宽高比，不传递图片内容。 |
 
 ## 致谢
 

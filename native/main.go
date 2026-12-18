@@ -169,7 +169,7 @@ func setupDownloads(w *mygo.Window) {
 //go:embed tray.png
 var trayIcon []byte
 
-func setupTray(w *mygo.Window) {
+func setupTray(w *mygo.Window, alerts *TaskAlerts) {
 	show := func() {
 		mygo.App.Show()
 		if w.IsMinimized() {
@@ -178,6 +178,8 @@ func setupTray(w *mygo.Window) {
 		w.Show()
 		w.Focus()
 	}
+	w.OnFocus(func() { alerts.setCount(0) })
+	mygo.App.OnNotificationClick(func(string) { show() })
 	tray, err := mygo.NewTray(mygo.TrayOptions{
 		Icon: trayIcon, IconIsTemplate: true, ToolTip: "Codex PixFlow",
 		Menu: mygo.NewMenu([]*mygo.MenuItem{
@@ -190,6 +192,7 @@ func setupTray(w *mygo.Window) {
 		mygo.Dialog.Error("无法创建状态栏图标", err.Error()+"。关闭窗口将退出应用。")
 		return
 	}
+	alerts.tray = tray
 	quitting := false
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) { quitting = true })
 	mygo.App.OnQuitCanceled(func() { quitting = false })
@@ -209,7 +212,9 @@ func setupTray(w *mygo.Window) {
 
 func main() {
 	mygo.App.SetLanguages("zh-Hans")
-	mygo.Bind(Storage{}, &Updates{})
+	alerts := &TaskAlerts{}
+	bridge := &Bridge{}
+	mygo.Bind(Storage{}, &Updates{}, alerts, bridge)
 	os.Setenv("PATH", "/opt/homebrew/bin:/usr/local/bin:/Library/Frameworks/Python.framework/Versions/3.12/bin:"+os.Getenv("PATH"))
 	mygo.App.WhenReady(func() {
 		mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
@@ -235,12 +240,18 @@ func main() {
 		})
 		setupDownloads(w)
 		setupScrollSource(w)
-		setupTray(w)
+		setupTray(w, alerts)
 		w.Page().LoadHTML(strings.NewReplacer("{{mark}}", mark, "{{wordmark}}", wordmark).Replace(startupHTML), "")
 		go func() {
 			stop, err := startService()
 			if err == nil {
 				mygo.App.OnQuit(stop)
+				listener, listenErr := bridge.listen(w)
+				if listenErr != nil {
+					mygo.RunOnMain(func() { mygo.Dialog.Error("无法启动本机 MCP", listenErr.Error()) })
+				} else {
+					mygo.App.OnQuit(func() { listener.Close() })
+				}
 			}
 			mygo.RunOnMain(func() {
 				if w.IsDestroyed() {

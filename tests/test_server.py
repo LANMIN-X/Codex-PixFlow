@@ -38,6 +38,12 @@ elif '--output-last-message' in sys.argv:
     assert 'model_reasoning_effort="minimal"' in sys.argv
     if 'ocr.json' in sys.argv:
         assert '--enable' not in sys.argv and sys.argv.count('-i')==1
+        schema=json.loads(pathlib.Path('ocr.json').read_text())
+        assert set(schema['properties'])==set(schema['required'])=={'grading','brightness','blocks'}
+        assert '画面风格' not in prompt
+        assert '原图实测' in prompt and '九宫格平均亮度' in prompt
+        (pathlib.Path(__file__).parent/'tone-profile').write_text(prompt[prompt.index('原图实测'):])
+        assert all(term in prompt for term in ('滤镜','明亮度','灰蒙','明亮时','偏暗时','主体和背景'))
         root=pathlib.Path(__file__).parent
         assert pathlib.Path(sys.argv[sys.argv.index('-i')+1]).read_bytes()==(root/'expected.png').read_bytes()
         pathlib.Path('text.json').write_bytes((root/'ocr-response').read_bytes())
@@ -194,6 +200,12 @@ else:
         if 'depth-test-tall' not in opts['prompt']:
             assert opts['prompt'].startswith('最终画面宽高比 1:1，正方形画布')
         assert not pathlib.Path('original.png').exists()
+        assert '以图 1 的色彩分布和光影为准' in opts['prompt'] and '画面风格' not in opts['prompt']
+        assert '不额外补光' in opts['prompt'] and '不自动校色' in opts['prompt']
+        root=pathlib.Path(__file__).parent
+        analysis=json.loads((root/'ocr-response').read_text())
+        expected='滤镜风格：'+analysis['grading']+'\\n明亮度：'+analysis['brightness']+'\\n'+(root/'tone-profile').read_text()
+        assert json.dumps(expected,ensure_ascii=False) in opts['prompt']
         if 'depth-test-empty' in opts['prompt']:
             assert '不添加新文字' in opts['prompt']
         else:
@@ -397,8 +409,9 @@ runpy.run_path('server.py',run_name='__main__')"""
         assert api('account')==dict(email='test@example.org',plan='plus',
                                     windows=[dict(minutes=300,remaining=77,resetsAt=123)])
         import io
-        def reference(data,mime='image/png'):
+        def reference(data,mime='image/png',limit=None):
             req=urllib.request.Request(url+'/reference-image',headers={'Origin':url,'Content-Type':mime},data=data)
+            if limit is not None:req.add_header('X-Image-Limit',str(limit))
             with urllib.request.urlopen(req) as result:
                 assert result.headers.get_content_type()=='image/webp'
                 webp=result.read()
@@ -422,6 +435,10 @@ runpy.run_path('server.py',run_name='__main__')"""
         rotation[274]=6
         Image.new('RGB',(3200,1600)).save(jpeg,'JPEG',exif=rotation)
         assert Image.open(io.BytesIO(reference(jpeg.getvalue(),'image/jpeg'))).size==(1000,2000)
+        assert Image.open(io.BytesIO(reference(jpeg.getvalue(),'image/jpeg',limit=1024))).size==(512,1024)
+        try:reference(raw.getvalue(),limit=0)
+        except urllib.error.HTTPError as err:assert err.code==400
+        else:raise AssertionError('invalid reference size accepted')
         try:reference(b'invalid')
         except urllib.error.HTTPError as err:assert err.code==400 and '无法读取' in json.load(err)['error']
         else:raise AssertionError('invalid reference accepted')
@@ -601,21 +618,29 @@ runpy.run_path('server.py',run_name='__main__')"""
                 events=[json.loads(line) for line in stream]
             assert events[-1]==dict(complete=True),events[-1]
             assert api('libraries/size',dict(name='depth'))['cached']
-            def depth_job(blocks,prompt='depth-test',state='done',src=sample,ratio=(1,1),**opts):
+            def depth_job(blocks,prompt='depth-test',state='done',src=sample,ratio=(1,1),
+                          grading='低饱和青灰，暖黄高光',brightness='中间调偏灰，远景雾感重，暗部泛灰',**opts):
                 (Path(d)/'expected.png').write_bytes(base64.b64decode(src.split(',')[1]))
-                (Path(d)/'ocr-response').write_text(json.dumps(dict(blocks=blocks)))
+                (Path(d)/'ocr-response').write_text(json.dumps(dict(blocks=blocks,grading=grading,brightness=brightness)))
                 job=api('run',dict(prompt=prompt,refs=[src],alpha=False,rebuild='depthImage',targetRatio=ratio,model='model-b',effort='minimal',**opts))
                 return wait(job['id'],state,2000)
             webp_sample=reference(SAMPLE.read_bytes())
             rebuilt=depth_job([dict(position='左侧竖排',text='山湖 01!')],src='data:image/webp;base64,'+base64.b64encode(webp_sample).decode())
             assert rebuilt['targetRatio']==[1,1] and 'sizeWarning' not in rebuilt
             assert rebuilt['originalText']=='左侧竖排　山湖 01!'
-            assert [step['stage'] for step in rebuilt['usageSteps']]==['文字识别','生图']
+            assert rebuilt['rebuildStyle']=='滤镜风格：低饱和青灰，暖黄高光\n明亮度：中间调偏灰，远景雾感重，暗部泛灰\n'+(Path(d)/'tone-profile').read_text()
+            assert [step['stage'] for step in rebuilt['usageSteps']]==['滤镜、明亮度与文字识别','生图']
             assert rebuilt['usageSteps'][0]['tokens']==220
-            assert depth_job([],'depth-test-empty',depthLevels=levels)['originalText']=='未识别到可辨文字'
+            bright=depth_job([],'depth-test-empty',depthLevels=levels,brightness='大面积柔亮，窗边高光仍有纹理')
+            assert bright['originalText']=='未识别到可辨文字'
+            assert '明亮度：大面积柔亮，窗边高光仍有纹理' in bright['rebuildStyle']
             assert (Path(d)/'model-requests').read_text()=='xxx'
             bad=depth_job([dict(text='missing position')],state='error')
             assert '文字识别结果无效' in bad['msg'] and len(bad['usageSteps'])==1
+            bad=depth_job([],grading=' ',state='error')
+            assert '滤镜风格识别结果无效' in bad['msg'] and len(bad['usageSteps'])==1
+            bad=depth_job([],brightness=' ',state='error')
+            assert '明亮度识别结果无效' in bad['msg'] and len(bad['usageSteps'])==1
             # The native 6:13 canvas must survive EXIF rotation and guide preparation.
             portrait=io.BytesIO()
             with Image.open(SAMPLE) as fixture:
@@ -624,7 +649,7 @@ runpy.run_path('server.py',run_name='__main__')"""
                 fixture.resize((1846,852)).save(portrait,'PNG',exif=exif)
             tall=depth_job([dict(position='左侧竖排',text='山湖 01!')],'depth-test-tall',
                            src='data:image/png;base64,'+base64.b64encode(portrait.getvalue()).decode(),
-                           ratio=(6,13),depthLevels=dict(blur=5,outline=7))
+                           ratio=(6,13),depthLevels=dict(blur=5,outline=7),brightness='暗调，背景近黑，左侧轮廓微亮')
             assert tall['targetRatio']==[6,13] and tall['outputSize']==[852,1846]
             assert tall['state']=='done' and tall['msg']=='已保存原图',tall['msg']
             assert all(s in tall['sizeWarning'] for s in ('852×1846','6:13','生成比例不符','934×1684'))

@@ -1,7 +1,10 @@
 ({
  title:"加载图片", icon:"image", color:"#68d9b8", width:290,
  output:"i", inputs:[], labels:["图片"],
- tip:"新载入的静态图等比缩小至长边不超过 2000 像素，转为 WebP。用「图片」输出图像内容，用「比例」只传宽高比。",
+ tip:"新载入的静态图按设置限制长边，保持原比例，自动转为无损 WebP。用「图片」输出图像内容，用「比例」只传宽高比。",
+ fields(){return {
+   src:'image',role:referenceRoles,describeFields:{multiple:descriptionFields},useGlobalModel:'boolean',model:'string',effort:'string'
+  }},
  init(n){
   n.describeFields=[]
  },

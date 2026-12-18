@@ -2,6 +2,9 @@
  title:"风格迁移与提取", icon:"style", color:"#f8b76f", width:388,
  output:"t", inputs:["i"], labels:["风格","风格图"],
  tip:"从图片提取风格词和可选的七色色卡。勾选「媒介」可区分平面插画与立体渲染。输出为文字。",
+ fields(){return {
+   src:'image',text:'string',scope:{multiple:scopeOptions},focus:'string',useGlobalModel:'boolean',model:'string',effort:'string'
+  }},
  init(n){
   n.scope=defaultScope.slice()
   n.focus=''

@@ -38,7 +38,7 @@ else
     cp ImageFlow.icns "$res/"
 fi
 cp ../backend/*.py "$res/backend/"
-cp -R ../frontend ../licenses "$res/"
+cp -R ../frontend ../skills ../licenses "$res/"
 cp brand/*.svg "$res/native/brand/"
 cp update.pub "$res/native/"
 cp ../docs/GUIDE.md "$res/docs/"

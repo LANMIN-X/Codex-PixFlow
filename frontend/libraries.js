@@ -20,7 +20,7 @@ async function initLibraries(){
  await styles
  librariesReady=true
  renderAbout()
- checkLibraries()
+ if(prefs.updates)checkLibraries()
  if(!catalogVersion&&!localStorage.pixFlowLibrariesSeen)showLibraries()
  setInterval(()=>{if(!document.hidden&&!$('#library-setup'))checkLibraries()},3600000)
 }
@@ -88,6 +88,27 @@ async function downloadLibrary(name,id,progress){
    if(event.complete)return
    progress(event)
   }
+ }
+}
+
+let installingLibrary=''
+async function installLibrary(name,id,progress){
+ if(installingLibrary)throw Error('内置库正在更新')
+ installingLibrary=name
+ try{
+  if(name==='nodes')return await applyNodes(nodeUpdate,true)
+  await downloadLibrary(name,id,progress)
+  if(name==='depth')return
+  const {catalog,missing,bundled}=await api(name)
+  if(!catalog)throw Error('未找到已下载的缓存')
+  if(name==='catalog'){
+   if(missing)throw Error('仍有 '+missing+' 张预览图未缓存')
+   useCatalog(catalog)
+   refreshCatalogNodes()
+  }else useWorkflows(catalog,bundled)
+ }finally{
+  installingLibrary=''
+  renderAbout()
  }
 }
 
@@ -257,10 +278,7 @@ function showLibraries(depth=null){
    Object.assign(i,{id:crypto.randomUUID(),count:0,stage:'',error:'',status:'',done:0,started:false,finishing:false})
    render()
    try{
-    if(i.name==='nodes'){
-     await applyNodes(nodeUpdate,true)
-     i.row.querySelector('.setup-info small').textContent=Object.keys(nodeDefs).length+' 个节点，版本 '+activeNodes.version
-    }else await downloadLibrary(i.name,i.id,e=>{
+    await installLibrary(i.name,i.id,e=>{
      if(e.started)i.started=true
      else{
       i.done=e.done
@@ -272,19 +290,10 @@ function showLibraries(depth=null){
      }
      render()
     })
-    if(i.name==='catalog'||i.name==='workflows'){
-     const {catalog,missing,bundled}=await api(i.name)
-     if(!catalog)throw Error('未找到已下载的缓存')
-     if(i.name==='catalog'){
-      if(missing)throw Error('仍有 '+missing+' 张预览图未缓存')
-      useCatalog(catalog)
-      refreshCatalogNodes()
-      i.row.querySelector('.setup-info small').textContent=presets.length+' 项预设与案例'
-     }else{
-      useWorkflows(catalog,bundled)
-      i.row.querySelector('.setup-info small').textContent=templates.length+' 个工作流模板'
-     }
-    }
+    const label=i.row.querySelector('.setup-info small')
+    if(i.name==='nodes')label.textContent=Object.keys(nodeDefs).length+' 个节点，版本 '+activeNodes.version
+    if(i.name==='catalog')label.textContent=presets.length+' 项预设与案例'
+    if(i.name==='workflows')label.textContent=templates.length+' 个工作流模板'
     i.complete=true
     i.bytes=i.done||i.bytes
     i.done=i.bytes

@@ -52,13 +52,40 @@ const studio=fs.readFileSync(frontend+'/studio.js','utf8')
 const analysisRules=JSON.parse(require('node:child_process').execFileSync('python3',
  ['-B','-c','import json,os,tempfile;d=tempfile.TemporaryDirectory();os.environ["FLOW_DATA"]=d.name;import server;print(json.dumps(server.ANALYSIS_RULES))'],
  {cwd:root}))
+const settings=fs.readFileSync(frontend+'/settings.js','utf8')
+const {prefs,readPreferences,preferenceTips}=eval('"use strict";'+settings+'\n;({prefs,readPreferences,preferenceTips})')
+assert.deepEqual(Object.keys(preferenceTips).sort(),Object.keys(prefs).sort())
+assert.ok(Object.values(preferenceTips).every(text=>text.trim()))
+assert.equal(prefs.limit,2000)
+assert.equal(prefs.sound,true)
+assert.equal(readPreferences({sound:false}).sound,false)
+assert.deepEqual(readPreferences({webp:false,quality:60,dateFolders:true,naming:'任务编号',limit:1536}),{...prefs,limit:1536})
+assert.equal(readPreferences({success:false,failure:true}).notify,false)
+assert.equal(readPreferences({success:true,failure:false}).notify,false)
+assert.equal(readPreferences({notify:true,success:false}).notify,true)
+assert.deepEqual(readPreferences({confirmBatch:false}),prefs)
+assert.throws(()=>readPreferences({limit:0}),/设置值无效/)
 let config={},jobs=[]
-eval(studio+'\n'+library+'\n'+js.slice(js.indexOf('let {kinds,'),js.indexOf('let g=blankFlow'))+
+{
+ const calls=[]
+ const document={createElement:()=>({getContext:()=>({drawImage:(...args)=>calls.push(args)})})}
+ const cropBitmap=eval('"use strict";'+studio+'\n;cropBitmap')
+ const image={naturalWidth:1800,naturalHeight:2400}
+ const edit={crop:{x:200,y:64},box:{w:1100,h:2200}}
+ cropBitmap(image,edit,1024)
+ cropBitmap(image,edit)
+ assert.deepEqual(calls,[[image,200,64,1100,2200,0,0,512,1024],[image,200,64,1100,2200,0,0,1100,2200]])
+ assert.throws(()=>cropBitmap(image,{...edit,crop:{x:800,y:0}}),/裁剪范围/)
+}
+eval(studio+'\n'+library+'\n'+js.slice(js.indexOf('const originalPreviews='),js.indexOf('function previewFile('))+
+ js.slice(js.indexOf('let {kinds,'),js.indexOf('let g=blankFlow'))+
  js.slice(js.indexOf('const genInputTips='),js.indexOf('const nodeTip='))+
  js.slice(js.indexOf('function valid('),js.indexOf('function connect('))+
  js.slice(js.indexOf('function restore(graph)'),js.indexOf('const tabBar='))+
  js.slice(js.indexOf('function compile('),js.indexOf('async function run('))+`
 let g=template()
+const migrationNotices=[]
+const toast=message=>migrationNotices.push(message)
 const active={feedback:new Map()}
 for(const term of ['成人题材','裸露','性 暗 示','衣着暴露','Ｒ－１８','ヌード','n u d i t y','ＮＳＦＷ','成人寫真','情欲','不包含色情','色\u200b情']){
  assert.throws(()=>checkAnalysis(term),/已拦截/)
@@ -206,7 +233,7 @@ const N=id=>g.ns.find(n=>n.id===id)
   for(const [to,[,,,,,inputs]] of Object.entries(kinds)){
    for(const [port,type] of inputs.entries()){
     const graph={ns:[source,node(to,0,0,2)],links:[[1,2,port]]}
-    if(out===(type==='r'?'i':type))valid(graph)
+    if(type==='r'?['ref','process','view'].includes(from):out===type)valid(graph)
     else assert.throws(()=>valid(graph),/同类型/,from+' → '+to+'/'+port)
    }
   }
@@ -237,7 +264,7 @@ const N=id=>g.ns.find(n=>n.id===id)
  assert.equal(task().ratioSource,other)
  graph.links.splice(2,2,[5,4,3])
  gen.batch='2'
- assert.deepEqual(compile(graph).map(t=>[t.ratioSource,t.sources]),[[image,[]],[other,[]]])
+ assert.throws(task,/同类型/)
  const up={...node('gen',0,0,7),batch:'2'}
  const slot=node('view',0,0,8)
  graph.ns.push(up,slot,node('view',0,0,9))
@@ -248,11 +275,22 @@ const N=id=>g.ns.find(n=>n.id===id)
  slot.src=other
  assert.deepEqual(compile(graph,4).map(t=>t.id),[4,4])
  assert.deepEqual(compile(graph).at(-1).ratioSource,{id:7,index:0})
- graph.links.push([4,7,3])
+ graph.links.push([4,7,2])
  assert.throws(task,/循环/)
  graph.links.splice(-2,2,[7,4,3])
- assert.equal(task().ratioSource,7)
- assert.deepEqual(task().sources,[])
+ assert.throws(task,/同类型/)
+}
+{
+ for(const key of ['gen','restoreImage','recent','album']){
+  const ns=[node(key,0,0,1),node('gen',0,0,2),node('series',0,0,3),node('view',0,0,4),node('gen',0,0,5)]
+  ns[2].prompts=['一','二','三','四']
+  const keep=[[1,2,2],[1,3,3],[1,4,0],[4,5,3]]
+  const graph=restore({ns,links:[...keep,[1,2,3]]})
+  assert.deepEqual(graph.links,keep,key)
+  assert.match(migrationNotices.pop(),/断开旧版比例/)
+  valid(restore(graph))
+  assert.equal(migrationNotices.length,0)
+ }
 }
 {
  const gen=node('gen',0,0,3)
@@ -335,6 +373,7 @@ const N=id=>g.ns.find(n=>n.id===id)
  assert.deepEqual(compile(graph,4)[0].depthLevels,{blur:2,outline:9})
  for(const blur of [0,11,2.5,'3'])assert.throws(()=>valid({...graph,ns:[{...b,depthLevels:{blur,outline:4}}]}),/强度无效/)
  assert.match(depth.prompt,/图 1.*模糊彩色原图.*配色.*图 2.*深度.*图 3.*描边/)
+ assert.match(depth.prompt,/锐化光晕。不要假细节与压缩伪影。保留真实纹理/)
  assert.equal(previewIds(graph,b.id).length,1)
  for(const mode of ['本地去脏','语义重建','请选择']){
   const old={...a,rebuildMode:mode}
@@ -619,11 +658,40 @@ const originalImage='data:image/png;base64,AAAA'
 const marks=[{kind:'brush',size:10,note:'杯子',points:[[10,12],[12,14]]},{kind:'arrow',size:0,note:'花朵',points:[[1,2],[40,50]]}]
 const edit={w:180,h:120,box:{x:10,y:15,w:160,h:90},items:transformMarks(marks,10,15),fill:'延伸窗台',note:'保留日光'}
 assert.deepEqual(edit.items[1].points.at(-1),[50,65])
-assert.deepEqual(transformMarks(marks,0,0,2,2)[0].points[0],[20,24])
+assert.deepEqual(centeredBounds(160,90,180,120),{width:180,height:120,dx:10,dy:15})
+assert.deepEqual(centeredBounds(160,90,119,80),{width:119,height:80,dx:-21,dy:-5})
+assert.throws(()=>centeredBounds(160,90,8000,5000),/画布限/)
+assert.throws(()=>centeredBounds(160,90,10.5,90),/画布限/)
 assert.equal(marks[0].size,10)
+const frame=editRegion(80,90,{x:-50,y:10,w:160,h:90})
+assert.deepEqual(frame,{box:{x:0,y:10,w:80,h:80},crop:{x:50,y:0}})
+assert.deepEqual(editRegion(160,90,{x:0,y:0,w:160,h:90}),{box:{x:0,y:0,w:160,h:90}})
+assert.throws(()=>editRegion(160,90,{x:-200,y:0,w:160,h:90}),/包含原图/)
+assert.equal(centeredBounds(160,90,121,91).dx+centeredBounds(121,91,160,90).dx,0)
+assert.throws(()=>checkEdit({...edit,crop:{x:-1,y:0}}),/裁剪位置/)
 const editGraphTest={ns:[{...node('ref',0,0,1),src:originalImage,edit},node('gen',0,0,2)],links:[[1,2,2]]}
 const edited=compile(editGraphTest)[0]
 assert.deepEqual(edited.sources,[originalImage])
+{
+ const graph=structuredClone(editGraphTest)
+ const ref=graph.ns[0]
+ ref.edit={...edit,w:80,h:90,items:[],...frame}
+ const [source]=compile(graph)[0].sources
+ assert.equal(source.src,originalImage)
+ assert.deepEqual(source.edit.crop,{x:50,y:0})
+ const analysis={...node('describe',0,0,4)}
+ graph.ns.push(analysis)
+ graph.links.push([1,4,0])
+ assert.equal(nodeSources(graph,analysis)[0],source)
+ assert.equal(ref.src,originalImage)
+ const g=graph
+ assert.equal(displayedPreview(ref),source)
+ originalPreviews.set(ref,ref.edit)
+ assert.equal(displayedPreview(ref),originalImage)
+ assert.equal(compile(graph)[0].sources[0],source)
+ ref.edit={...ref.edit,crop:{x:12,y:2}}
+ assert.equal(displayedPreview(ref),referenceSource(ref))
+}
 for(const part of ['延伸窗台','保留日光','[50,65]','[20,27]','180×120','花朵','杯子'])assert.ok(edited.prompt.includes(part),part)
 assert.ok(!edited.prompt.includes('1:1'))
 assert.throws(()=>checkEdit({...edit,items:[{...marks[0],note:' '}]}),/第 1 条/)
@@ -1156,11 +1224,20 @@ const done=jobMarkup({...job,state:'done',image:'a.png'})
 assert.match(done,/Token 未返回/)
 assert.match(done,/job-meter.*GPT Image 2.*参考单价/s)
 assert.match(jobMarkup({...job,state:'done',reviewedPrompt:'<new>'}),/&lt;prompt>.*内容检查改写稿.*&lt;new>/s)
+assert.match(jobMarkup({...job,state:'done',rebuildStyle:'<tone>'}),/滤镜与明亮度.*&lt;tone>/)
+assert.doesNotMatch(jobMarkup({...job,state:'done'}),/滤镜与明亮度/)
 assert.match(jobMarkup({...job,state:'done',originalText:'<title>'}),/原图文字.*&lt;title>/)
 assert.match(jobMarkup({...job,state:'done',contentReviewed:true}),/内容检查通过，沿用原稿/)
 const usage={input_tokens:1000,output_tokens:123}
 const pricing={usd:0.008,at:1,parts:[{model:'model-a',default:true,context:'Short',rates:{input:2,output:4}}]}
 assert.equal(jobTokens({state:'done',localClean:true}),'')
+prefs.tokens=false
+assert.doesNotMatch(jobTokens({state:'done',usage,pricing}),/用量|1123 Token/)
+prefs.prices=false
+assert.equal(jobTokens({state:'done',usage,pricing}),'')
+prefs.tokens=true
+assert.doesNotMatch(jobTokens({state:'done',usage,pricing}),/估价|参考单价/)
+prefs.prices=true
 const charged=jobTokens({state:'done',usage,pricing})
 const onDemand=jobTokens({state:'done',usage,usageSteps:[{stage:'生图',usage,tokens:1123}]})
 assert.match(onDemand,/codex-rates.*点击估算/)
@@ -1328,8 +1405,9 @@ for(const [key,[title,symbol,,,out,ins]] of Object.entries(kinds)){
   assert.ok(html.includes('aria-expanded="'+expanded+'">'+icon(symbol)+'</button><span class="node-title">'),key)
  }
  assert.deepEqual(compact.match(/data-p="[-0-9]+"/g),markup.match(/data-p="[-0-9]+"/g))
- assert.equal(markup.match(/data-p="/g)?.length||0,ins.length+Number(!!out)+Number(out==='i'),key)
- assert.equal(markup.includes('data-p="-2" title="比例'),out==='i',key)
+ const hasRatio=['ref','process','view'].includes(key)
+ assert.equal(markup.match(/data-p="/g)?.length||0,ins.length+Number(!!out)+Number(hasRatio),key)
+ assert.equal(markup.includes('data-p="-2" title="比例'),hasRatio,key)
  for(const p of ins.keys())assert.ok(markup.includes('data-p="'+p+'" title="'+labels[key][p+1]),key)
  assert.equal(markup.match(/class="portSide"/g)?.length||0,markup.match(/data-p="/g)?.length||0,key)
  assert.ok(!markup.includes('undefined'),key)
@@ -1381,6 +1459,13 @@ const targets=[[350,-300,100,100],[-100,200,50,80]]
 const aligned=snapMove(group,targets,237,145,1)
 assert.deepEqual([aligned.dx,aligned.dy],[240,140])
 assert.ok(aligned.guides.includes('M450 -300 V280')&&aligned.guides.includes('M-100 280 H450'))
+prefs.snap=false
+assert.equal(snapMove(group,targets,237,145,1).dx,237)
+assert.ok(snapMove(group,targets,237,145,1).guides)
+prefs.snap=true
+prefs.guides=false
+assert.equal(snapMove(group,targets,237,145,1).guides,'')
+prefs.guides=true
 assert.equal(snapMove(group,targets,237,145,2.1).guides,'')
 assert.deepEqual(snapMove(group,[],237,145,1),{dx:237,dy:145,guides:''})
 assert.equal(snapMove(group,targets,294,0,1).dx,290)
@@ -1454,8 +1539,12 @@ assert.notEqual(g.ns[0].x,g.ns[2].x)
 `)
 
 eval(js.slice(js.indexOf('function workflowTab('),js.indexOf('let active=workflowTab'))+
+ js.slice(js.indexOf('function readActiveTab('),js.indexOf("window.addEventListener('focus',readActiveTab)"))+
+ js.slice(js.indexOf('function taskFinished('),js.indexOf('function renderTabs('))+
  js.slice(js.indexOf('function activate(tab,'),js.indexOf('async function closeTab('))+`
 const crypto=require('node:crypto')
+const events=[],window={mygo:{call(...args){events.push(args);return Promise.resolve()}}}
+const document={hidden:false,hasFocus:()=>!document.hidden},showTabCount=()=>{}
 const main={clientWidth:1000,clientHeight:600},panel='',valid=()=>{},closeSelect=()=>{},clearFocus=()=>{}
 const save=()=>{},persistTabs=()=>{},draw=()=>{},renderTabs=()=>{},markActiveTab=()=>{},transform=()=>{},layout=()=>{}
 let g={name:'新工作流',ns:[{id:1,text:'原稿'}]},active=workflowTab(g),tabs=[active]
@@ -1468,8 +1557,33 @@ assert.notEqual(tabs[0].id,tabs[1].id)
 assert.equal(g.name,'新工作流 2')
 assert.equal(active.undo.length,0)
 assert.equal(active.feedback.size,0)
+const done={state:'done',image:'file.png'}
+taskFinished(active,done)
+assert.ok(!active.unread)
+taskFinished(tabs[0],done)
+taskFinished(tabs[0],done)
+taskFinished(tabs[0],{state:'error'})
+taskFinished(tabs[0],{state:'cancel'})
+assert.equal(tabs[0].unread,2)
+assert.equal(events.length,4)
+assert.deepEqual(events.at(-1),['TaskAlerts.Finished',false,true,true])
+document.hidden=true
+prefs.notify=false
+taskFinished(active,done)
+assert.equal(active.unread,1)
+assert.deepEqual(events.at(-1),['TaskAlerts.Finished',true,false,true])
+prefs.notify=true
+prefs.sound=false
+taskFinished(active,{state:'error'})
+assert.deepEqual(events.at(-1),['TaskAlerts.Finished',false,true,false])
+prefs.sound=true
+document.hidden=false
+readActiveTab()
+assert.equal(active.unread,0)
+assert.equal(tabs[0].unread,2)
 x=100
 switchTab(tabs[0])
+assert.equal(active.unread,0)
 assert.equal(g.ns[0].text,'原稿')
 assert.equal(x,20)
 assert.equal(active.feedback.get(1),'busy')
@@ -1493,7 +1607,7 @@ assert.ok(active.failed)
 assert.match(messages.at(-1),/保存失败/)
 `)
 
-eval(js.slice(js.indexOf('function moveTab('),js.indexOf('function renderTabs('))+`
+eval(js.slice(js.indexOf('function moveTab('),js.indexOf('function showTabCount('))+`
 const [a,b,c]=[{id:1},{id:2},{id:3}],tabs=[a,b,c]
 let saved=0
 const renderTabs=()=>{},persistTabs=()=>saved++
@@ -1560,14 +1674,22 @@ for(const url of ['20261213+1800000000001.png','202612131800000000001.png']){
 `)
 
 eval(studio+'\n'+library+`
+const box={x:0,y:0,w:160,h:90}
 for(const edge of ['n','s','e','w','ne','nw','se','sw']){
  const mx=edge.includes('w')?-12:12,my=edge.includes('n')?-8:8
  const x=/[ew]/.test(edge)?12:0,y=/[ns]/.test(edge)?8:0
- assert.deepEqual(dragBounds(160,90,edge,mx,my,false),{width:160+x,height:90+y,dx:edge.includes('w')?12:0,dy:edge.includes('n')?8:0})
- assert.deepEqual(dragBounds(160,90,edge,mx,my,true),{width:160+2*x,height:90+2*y,dx:x,dy:y})
+ assert.deepEqual(dragBounds(160,90,box,edge,mx,my,false,6),{width:160+x,height:90+y,dx:edge.includes('w')?12:0,dy:edge.includes('n')?8:0})
+ assert.deepEqual(dragBounds(160,90,box,edge,mx,my,true,6),{width:160+2*x,height:90+2*y,dx:x,dy:y})
 }
-assert.deepEqual(dragBounds(160,90,'nw',10,5,true),{width:140,height:80,dx:-10,dy:-5})
-const box={x:0,y:0,w:160,h:90}
+assert.deepEqual(dragBounds(160,90,box,'nw',10,5,true,3),{width:140,height:80,dx:-10,dy:-5})
+const crop={x:-40,y:-20,w:160,h:90}
+const drag=(edge,x,y,alt=false)=>dragBounds(80,50,crop,edge,x,y,alt,6)
+assert.deepEqual(drag('move',16,-9),{width:80,height:50,dx:-16,dy:9})
+assert.deepEqual(drag('move',-36,-24),{width:80,height:50,dx:40,dy:20})
+assert.deepEqual(drag('move',45,16),{width:80,height:50,dx:-40,dy:-20})
+assert.deepEqual(drag('move',47,0),{width:80,height:50,dx:-47,dy:0})
+assert.deepEqual(drag('se',39,21),{width:120,height:70,dx:0,dy:0})
+assert.deepEqual(drag('nw',-37,-18,true),{width:160,height:90,dx:40,dy:20})
 assert.equal(expansionPlan(160,90,box),'')
 assert.match(expansionPlan(160,120,box),/下侧 30 px.*160×120/)
 assert.match(expansionPlan(181,90,{...box,x:10}),/左侧 10 px、右侧 11 px/)
@@ -1646,6 +1768,21 @@ async function testPreviewURLs(){
  assert.equal(previewURL(src),src)
  await assert.rejects(fetch(url),TypeError)
 }
+{
+ const main={getBoundingClientRect:()=>({left:400,top:50})},x=-50,y=20,z=.5
+ const added=[],add=(kind,at)=>added.push([kind,at]),kinds={ref:[]}
+ const bind=eval(js.slice(js.indexOf('function pos(e)'),js.indexOf('\n',js.indexOf('function pos(e)')))+
+  js.slice(js.indexOf('let draggedNode'),js.indexOf('// WebKit can expose'))+'\n;bindNodeDrag')
+ const entry={},e={dataTransfer:{setData(){}},clientX:600,clientY:170,target:{closest:()=>null},preventDefault(){},stopPropagation(){}}
+ bind(entry,'ref')
+ main.ondrop(e)
+ entry.ondragstart(e);entry.ondragend();main.ondrop(e)
+ entry.ondragstart(e);main.ondrop({...e,target:{closest:()=>true}})
+ assert.deepEqual(added,[])
+ entry.ondragstart(e);main.ondragover(e);main.ondrop(e)
+ assert.equal(e.dataTransfer.dropEffect,'copy')
+ assert.deepEqual(added,[['ref',[500,200]]])
+}
 async function testPaste(){
  const location={href:'http://localhost/',origin:'http://localhost'}
  const fetch=async(url,options)=>{
@@ -1662,8 +1799,10 @@ async function testPaste(){
  const read=async f=>f.data??await f.text(),add=(k,at,props)=>g.ns.push({k,...props,at}),toast=message=>warnings.push(message)
  const get=el=>el.id==null?undefined:N(el.id),pos=e=>e.at
  main.contains=()=>true
+ const imports=[],saveImport=async(file,src)=>imports.push(src)
  const warnings=[],syncs=[],syncLists=(n,opts)=>syncs.push([n.images.length,opts.previousCount])
  eval(studio.slice(studio.indexOf('async function fileImage('),studio.indexOf('function reuseGraph('))+
+  studio.slice(studio.indexOf('async function saveCanvasImports('),studio.indexOf('function studioNumber('))+
   js.slice(js.indexOf('function log()'),js.indexOf('function buttons()'))+
   'function buttons(){}'+js.slice(js.indexOf('function back('),js.indexOf("$('#undo').onclick"))+
   js.slice(js.indexOf('async function upload('),js.indexOf('function download('))+
@@ -1677,6 +1816,7 @@ async function testPaste(){
  assert.deepEqual(g,before)
  await document.onpaste({...event,clipboardData:{files:[{type:'image/png',data:'invalid'}]}})
  assert.equal(warnings.pop(),'转换失败')
+ assert.deepEqual(imports,['webp:new'])
  assert.deepEqual(g,before)
  delete g.ns[0].src
  await document.onpaste(event)
@@ -1734,7 +1874,8 @@ async function testPaste(){
   document.ondragend()
  }
  g.links.pop()
- const beforeDrag=g.ns.length
+ assert.deepEqual(imports.slice(-3),['new','a','b'])
+ const beforeDrag=g.ns.length,imported=imports.length
  await drag(1)
  await drag(3)
  await drag(4)
@@ -1747,6 +1888,7 @@ async function testPaste(){
  N(1).src='data:image/png,original'
  await drag(3,'blob:preview-only')
  assert.equal(N(3).src,'original')
+ assert.equal(imports.length,imported)
  assert.deepEqual(warnings,[])
 }
 async function testDescribe(){
@@ -1938,10 +2080,10 @@ async function testAssetSelection(){
   querySelectorAll(){return this.children}
  }
  const elements={'.assetTabs':{children:[]},'.assetGrid':grid,'.assetBatch':batch,'[type=search]':search,'[data-do=zip]':zip,'[data-do=pickAll]':all}
- const page={addEventListener(){},querySelector:s=>elements[s]||{}}
+ const menu={},page={append(){},addEventListener(){},querySelector:s=>elements[s]||{}}
  let handlers,warning,confirm=false,fail=false
  const icon=()=>'',esc=s=>s,isGif=()=>false,action=()=>'',refresh=async()=>{}
- const studioPage=()=>({page}),dispatchStudio=(_,h)=>{handlers=h}
+ const studioPage=()=>({page,signal:new AbortController().signal}),dispatchStudio=(_,h)=>{handlers=h}
  const ask=async message=>{warning=message;return confirm}
  const assetStore=async(key,value)=>{
   if(!key)return [...saved]
@@ -1984,6 +2126,12 @@ async function testAssetSelection(){
  handlers.tab({dataset:{kind:'提示词'}});handlers.pickAll();await handlers.deletePicked()
  assert.match(warning,/不会删除历史原图/)
  assert.equal(saved.length,0)
+ saved.push({type:'导入',key:'asset:import:a',name:'photo',src:'photo.png'},{type:'素材',key:'asset:b',name:'other'})
+ await openLibrary()
+ handlers.tab({dataset:{kind:'导入'}})
+ assert.equal(grid.children.length,1)
+ handlers.pickAll();await handlers.deletePicked()
+ assert.deepEqual(saved.map(a=>a.name),['other'])
 }
 async function testStyleProgress(){
  'use strict'
@@ -2080,21 +2228,24 @@ async function testGenerationCache(){
   this.naturalWidth=width
   this.naturalHeight=height
  }}
- const {cachedPlan,generationKey,sha256,resolveRatios,resolveTaskRatio,imageTargetRatio}=eval(studio+'\n'+js.slice(js.indexOf('function previewIds('),js.indexOf('function promptCount('))+
-  js.slice(js.indexOf('function resolveSource('),js.indexOf('async function run('))+'\n;({cachedPlan,generationKey,sha256,resolveRatios,resolveTaskRatio,imageTargetRatio})')
+ const {cachedPlan,generationKey,sha256,prepareTaskSources,resolveTaskRatio,imageTargetRatio}=eval(studio+'\n'+js.slice(js.indexOf('function previewIds('),js.indexOf('function promptCount('))+
+  js.slice(js.indexOf('function resolveSource('),js.indexOf('async function run('))+'\n;({cachedPlan,generationKey,sha256,prepareTaskSources,resolveTaskRatio,imageTargetRatio})')
  const dynamic={ratioFrom:8,ratioSource:{id:7,index:1},sources:[]}
  const pending={ns:[{id:8,src:'one.png'}]}
- await resolveRatios(pending,[dynamic])
+ await prepareTaskSources(pending,[dynamic])
  assert.equal(dynamic.targetRatio,undefined)
  assert.equal(await resolveTaskRatio(pending,dynamic,{7:['one.png','two.png']},new Map()),true)
  assert.deepEqual(dynamic,{targetRatio:[6,13],sources:[]})
- const linked=[{ratioFrom:1,sources:[]},{ratioFrom:1,prompt:'动图',gif:{}}]
- await resolveRatios({ns:[{id:1,src:'one.png'}]},linked)
+ const linked=[{ratioFrom:1,sources:[]},{ratioFrom:1,prompt:'动图',gif:{},sources:[]}]
+ await prepareTaskSources({ns:[{id:1,src:'one.png'}]},linked)
  assert.deepEqual(linked[0],{targetRatio:[9,21],sources:[]})
  assert.deepEqual(await imageTargetRatio('one.png'),linked[0].targetRatio)
  assert.deepEqual(await imageTargetRatio('two.png'),[6,13])
  assert.match(linked[1].prompt,/每帧画面宽高比 9:21/)
  assert.equal(linked[1].targetRatio,undefined)
+ const cropRatio={ratioFrom:1,sources:[]}
+ await prepareTaskSources({ns:[{id:1,src:'one.png',edit:{crop:{x:30,y:0},box:{w:300,h:400}}}]},[cropRatio])
+ assert.deepEqual(cropRatio,{targetRatio:[3,4],sources:[]})
  const settings={model:'m',effort:'high',imageModel:'i'}
  const uiTask={prompt:'UI',uiSource:'A'}
  assert.notEqual(await generationKey({...uiTask,targetRatio:[9,16]},settings,[]),
@@ -2139,7 +2290,51 @@ async function testGenerationCache(){
  files.delete('two.png')
  await hits([true,false,false])
 }
-Promise.all([testPreviewURLs(),testStyleProgress(),testStyleInputs(),testGenerationCache(),testPaste(),testDescribe(),testCollections(),testAssetSelection()]).then(()=>console.log('Graph tests passed'))
+async function testAgentActions(){
+ const window={},document={body:{},querySelector:()=>null}
+ const crypto=require('node:crypto').webcrypto
+ const selected=new Set(),appVersion='test',db={},drag=null,runningTab=null,assisting=0
+ const active={id:'A',graph:{name:'A',ns:[],links:[]},feedback:new Map(),undo:[],redo:[]}
+ const other={...active,id:'B',graph:structuredClone(active.graph),feedback:new Map(),undo:[],redo:[]}
+ const tabs=[active,other],clone=structuredClone
+ const persistTabs=()=>({addEventListener:(name,fn)=>{if(name==='complete')fn()}})
+ const {call,addType}=eval(studio+'\n'+library+'\n'+
+  js.slice(js.indexOf('let {kinds,'),js.indexOf('let g=blankFlow'))+
+  js.slice(js.indexOf('function valid('),js.indexOf('function connect('))+
+  js.slice(js.indexOf('function syncPreviewImages('),js.indexOf('function draw(persist=true)'))+
+  js.slice(js.indexOf('function remember('),js.indexOf('function buttons()'))+
+  js.slice(js.indexOf('function setNodeField('),js.indexOf('main.oninput='))+
+  fs.readFileSync(frontend+'/actions.js','utf8')+`
+  ;({call:(action,params)=>dispatchAction({action,params}),addType(){
+   const extra={...nodeDefs.note,title:'新节点',fields:()=>({caption:'string'})}
+   swapNodes({...activeNodes,version:'2.0.0',nodes:{...nodeDefs,extra},groups:[...nodeGroups,['新分组','plus',['extra']]]},activeNodes)
+  }})`)
+ const schema=await call('schema')
+ assert.equal(schema.nodes.length,16)
+ for(const n of schema.nodes)assert.equal(n.outputs.some(o=>o.type==='r'),['ref','process','view'].includes(n.k))
+ assert.deepEqual((await call('tabs')).map(t=>t.active),[true,false])
+ const args={tabId:'B',baseRev:(await call('inspect',{tabId:'B'})).rev,ops:schema.example}
+ assert.equal((await call('apply',{...args,dryRun:true})).links,2)
+ assert.equal(other.undo.length,0)
+ await assert.rejects(call('apply',{...args,ops:[...args.ops,{op:'node.update',id:'image',data:{quality:'invalid'}}]}),/字段/)
+ await assert.rejects(call('apply',{...args,ops:[...args.ops,{op:'link.connect',from:'prompt',to:'image',port:2}]}),/同类型/)
+ assert.equal(other.graph.ns.length,0)
+ const {ids}=await call('apply',args)
+ assert.equal(other.undo.length,1)
+ assert.equal(active.graph.ns.length,0)
+ await assert.rejects(call('apply',args),/版本/)
+ const rev=(await call('inspect',{tabId:'B'})).rev
+ const edit={op:'node.update',id:ids.prompt,data:{text:'修改后的提示词'}}
+ await assert.rejects(call('apply',{...args,baseRev:rev,ops:[{...edit,data:{k:'gen'}}]}),/不可写/)
+ await call('apply',{...args,baseRev:rev,ops:[edit]})
+ assert.equal(other.graph.ns[0].text,edit.data.text)
+ addType()
+ assert.equal((await call('schema')).nodes.at(-1).fields.caption,'string')
+ await call('apply',{...args,baseRev:(await call('inspect',{tabId:'B'})).rev,ops:[{op:'node.add',k:'extra',data:{caption:'热更新'}}]})
+ assert.equal(other.graph.ns.at(-1).caption,'热更新')
+ await assert.rejects(call('constructor'),/未知操作/)
+}
+Promise.all([testAgentActions(),testPreviewURLs(),testStyleProgress(),testStyleInputs(),testGenerationCache(),testPaste(),testDescribe(),testCollections(),testAssetSelection()]).then(()=>console.log('Graph tests passed'))
 
 const psdSource=fs.readFileSync(frontend+'/psd.js','utf8')
 eval(psdSource.slice(0,psdSource.indexOf('export async function psdAction'))+`

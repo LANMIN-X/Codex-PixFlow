@@ -1,5 +1,5 @@
 """Local WebView and browser service for ImageFlow."""
-from backend import studio, pricing, catalog, generation, depth_model, library_update, node_library
+from backend import studio, pricing, catalog, generation, depth_model, library_update, node_library, pixflow_mcp
 import json,os,plistlib,re,subprocess,sys,threading,time,webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -86,6 +86,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(pricing.quote(job.get('usageSteps',[])))
             except ValueError as ex:return self.reply(dict(error=str(ex)),code=503)
             except OSError:return self.reply(dict(error='无法获取 OpenAI 实时价格'),code=503)
+        if path=='agent/status':
+            try:return self.reply(dict(installed=pixflow_mcp.installed()))
+            except (OSError,RuntimeError) as exc:return self.reply(dict(error=str(exc)),code=500)
         if path=='status':return self.reply(dict(status(),appVersion=APP_VERSION))
         if path=='models':
             try:return self.reply(model_list())
@@ -102,7 +105,7 @@ class Handler(BaseHTTPRequestHandler):
         if path=='jobs':
             with lock:data=list(jobs.values())[::-1]
             return self.reply(data)
-        if path in ('index.html','app.js','style.css','catalog.js','templates.js','libraries.js','node-library.js','studio.js','studio.css','psd.js','sample.png',
+        if path in ('index.html','app.js','actions.js','settings.js','style.css','catalog.js','templates.js','libraries.js','node-library.js','studio.js','studio.css','psd.js','sample.png',
                     'vendor/basecoat.min.css','vendor/basecoat.min.js','vendor/basecoat-select.min.js','vendor/psd-writer.js'):
             f=ROOT/'frontend'/path
         elif path in ('native/brand/mark.svg','native/brand/wordmark.svg'):
@@ -146,7 +149,8 @@ class Handler(BaseHTTPRequestHandler):
                         source.write(chunk)
                         size-=len(chunk)
                     source.seek(0)
-                    return self.reply(studio.reference_webp(source),'image/webp')
+                    limit=int(self.headers.get('X-Image-Limit','2000'))
+                    return self.reply(studio.reference_webp(source,limit),'image/webp')
             if not 0<size<=64000000:raise ValueError('请求过大，请减少参考图')
             r=json.loads(self.rfile.read(size))
             if self.path=='/nodes/check':return self.reply(node_library.remote())

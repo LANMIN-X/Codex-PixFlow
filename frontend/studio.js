@@ -227,7 +227,7 @@ async function fileImage(file,asReference=false){
  if(!supportedImageType(file.type,asReference))
   throw Error(asReference?'请选择 PNG、JPEG、WebP 或 GIF':'请选择 PNG、JPEG 或 WebP')
  if(asReference&&file.type!=='image/gif'){
-  const response=await fetch('/reference-image',{method:'POST',body:file})
+  const response=await fetch('/reference-image',{method:'POST',body:file,headers:{'X-Image-Limit':String(prefs.limit)}})
   if(!response.ok)throw Error((await response.json()).error||'图片转换失败')
   file=await response.blob()
   if(file.type!=='image/webp'||!file.size)throw Error('未收到有效的 WebP 图片')
@@ -291,12 +291,19 @@ async function updateCollection(button){
 function refreshCollections(root=$('#cards')){
  for(const button of root.querySelectorAll('[data-act=collect]'))updateCollection(button).catch(err=>toast(err.message))
 }
-function assetStore(key,value){
+function assetStore(key,value,onlyNew=false){
  return new Promise((resolve,reject)=>{
   if(!db)return reject(Error('本地素材库不可用'))
   if(value!==undefined&&!key?.startsWith('asset:'))return reject(Error('无效的素材标识'))
   const tx=db.transaction('flows',value===undefined?'readonly':'readwrite'),store=tx.objectStore('flows')
-  const req=value===undefined?store.getAll(IDBKeyRange.bound('asset:','asset:\uffff')):value===null?store.delete(key):store.put(value,key)
+  let req
+  if(value===undefined)req=store.getAll(IDBKeyRange.bound('asset:','asset:\uffff'))
+  else if(value===null)req=store.delete(key)
+  else if(onlyNew){
+   // 同一事务内去重，重复导入保留用户改过的名称和标签。
+   req=store.getKey(key)
+   req.onsuccess=()=>{if(req.result===undefined)store.add(value,key)}
+  }else req=store.put(value,key)
   tx.oncomplete=()=>{
    if(key?.startsWith(collectionPrefix)){
     if(value===null)collectionKeys.delete(key)
@@ -308,11 +315,22 @@ function assetStore(key,value){
   tx.onabort=()=>reject(tx.error||Error('素材保存失败'))
  })
 }
-async function remember(type,name,src,text,key='asset:'+crypto.randomUUID()){
- await assetStore(key,{key,type,name:name.trim()||type,src,text,tags:'',time:Date.now()})
+async function saveAsset(type,name,src,text,key='asset:'+crypto.randomUUID(),onlyNew=false){
+ await assetStore(key,{key,type,name:name.trim()||type,src,text,tags:'',time:Date.now()},onlyNew)
+}
+async function saveImport(file,src){
+ const key='asset:import:'+await sha256(src)
+ await saveAsset('导入',file.name||'粘贴图片',src,'',key,true)
+}
+async function saveCanvasImports(files,images){
+ try{
+  for(const [i,file] of files.entries()){
+   if(typeof file!=='string')await saveImport(file,images[i])
+  }
+ }catch(err){toast('图片已添加到画布，素材库收录失败：'+err.message)}
 }
 function studioNumber(key,label,value,min,max,step=1){
- return `<label>${label}<input class="input" type="number" data-num="${key}" value="${value}" min="${min}" max="${max}" step="${step}"></label>`
+ return `<label>${label}<input class="input" type="number" required data-num="${key}" value="${value}" min="${min}" max="${max}" step="${step}"></label>`
 }
 function expansionPlan(w,h,box,index=1){
  const edges=[['左',box.x],['右',w-box.x-box.w],['上',box.y],['下',h-box.y-box.h]]
@@ -347,13 +365,27 @@ function drawMark(ctx,mark,i){
  ctx.fillStyle='white';ctx.font='bold '+r*1.25+'px sans-serif'
  ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(i+1,cx,cy,r*1.7)
 }
-function transformMarks(items,dx,dy,sx=1,sy=1){
- return items.map(m=>({...m,size:m.size*Math.sqrt(sx*sy),points:m.points.map(([x,y])=>[x*sx+dx,y*sy+dy])}))
+function transformMarks(items,dx,dy){
+ return items.map(m=>({...m,points:m.points.map(([x,y])=>[x+dx,y+dy])}))
+}
+function centeredBounds(w,h,width,height){
+ checkSize(width,height)
+ return {width,height,dx:Math.floor(width/2)-Math.floor(w/2),dy:Math.floor(height/2)-Math.floor(h/2)}
+}
+// Keep the full image origin in the editor. Only the intersection is sent downstream.
+function editRegion(width,height,original){
+ const x=Math.max(0,original.x),y=Math.max(0,original.y)
+ const w=Math.min(width,original.x+original.w)-x,h=Math.min(height,original.y+original.h)-y
+ if(w<=0||h<=0)throw Error('选区必须包含原图')
+ const region={box:{x,y,w,h}}
+ if(w!==original.w||h!==original.h)region.crop={x:x-original.x,y:y-original.y}
+ return region
 }
 function checkEdit(edit){
  const {w,h,box,items,fill,note}=edit
  checkSize(w,h)
  checkSize(box.w,box.h)
+ if(edit.crop!==undefined&&(!edit.crop||![edit.crop.x,edit.crop.y].every(v=>Number.isInteger(v)&&v>=0&&v<12000)))throw Error('裁剪位置无效')
  if(!Number.isInteger(box.x)||!Number.isInteger(box.y)||box.x<0||box.y<0||box.x+box.w>w||box.y+box.h>h||
     typeof fill!=='string'||typeof note!=='string'||!Array.isArray(items))throw Error('画布数据无效')
  for(const [i,m] of items.entries()){
@@ -363,6 +395,9 @@ function checkEdit(edit){
   const targets=m.kind==='arrow'?m.points.slice(-1):m.points
   if(targets.some(([x,y])=>x<0||x>w||y<0||y>h))throw Error('第 '+(i+1)+' 条标注落在画布外，请扩大画布或撤销裁剪')
  }
+}
+function cropOnly(edit){
+ return edit?.crop&&!edit.items.length&&!edit.note&&!edit.fill&&edit.w===edit.box.w&&edit.h===edit.box.h
 }
 function editPrompt(edit,index){
  const {w,h,box,items,fill,note}=edit
@@ -376,7 +411,18 @@ function editPrompt(edit,index){
  }
  return [...lines,note&&'整体要求：'+note,'保留其他区域原有细节，不绘制标记、编号或坐标。'].filter(Boolean).join('\n')
 }
-function dragBounds(w,h,edge,mx,my,alt){
+function dragBounds(w,h,box,edge,mx,my,alt,tolerance){
+ // Snap the moving frame edges in image coordinates, with a screen-space tolerance.
+ const moving=edge==='move'
+ function snap(delta,start,end,near,far){
+  if(!delta)return 0
+  const target=moving?(Math.abs(delta-start)<Math.abs(delta-end)?start:end):
+   edge.includes(near)?start:edge.includes(far)?end:0
+  return Math.abs(delta-target)<=tolerance?target:Math.round(delta)
+ }
+ mx=snap(mx,box.x,box.x+box.w-w,'w','e')
+ my=snap(my,box.y,box.y+box.h-h,'n','s')
+ if(moving)return {width:w,height:h,dx:0-mx,dy:0-my}
  const dx=edge.includes('w')?-mx:edge.includes('e')?mx:0
  const dy=edge.includes('n')?-my:edge.includes('s')?my:0
  const factor=alt?2:1
@@ -385,19 +431,23 @@ function dragBounds(w,h,edge,mx,my,alt){
 async function editor(src,nodeToEdit,library,saved=nodeToEdit?.edit){
  if(isGif(src))throw Error('请选用静态图片')
  const original=await raster(src)
- if(saved)checkEdit(saved)
+ if(saved){
+  checkEdit(saved)
+  if(saved.crop)checkCrop(saved,original.width,original.height)
+ }
  const {page,exit,signal}=studioPage('图像编辑器',action('undo','撤销','undo')+action('apply','应用','check'),`
  <div class="studioGrid">
- <div class="workArea"><div class="paper"><div class="paperClip"><div class="pixels"><canvas></canvas><canvas class="marks"></canvas></div></div>
+ <div class="workArea"><div class="paper"><div class="paperClip"><canvas class="marks"></canvas></div>
  ${['nw','n','ne','e','se','s','sw','w'].map(edge=>`<i data-edge="${edge}" style="cursor:${edge}-resize"></i>`).join('')}</div><output></output></div>
  <div class="inspector">
  <div class="toolRail">${action('layout','画布')+action('paint','重绘')+action('notes','注释')}</div>
  <section data-pane="layout">
- <h2>画布尺寸</h2>
- <div class="pairs">${studioNumber('w','宽度 (px)',original.width,1,12000)+studioNumber('h','高度 (px)',original.height,1,12000)}</div>
- <div class="pairs">${action('resize','居中调整')+action('stretch','缩放图像')}</div>
- <p>拖动四角或四边调整画布。按住 Alt / Option 可对称调整。扩图内容可在「注释」中填写。</p>
- <h2>裁剪</h2><p>在画布上拖出矩形，保留选中区域。</p>${action('crop','裁剪选区')}</section>
+ <div class="editorGroup">
+ <h2>画布尺寸 <small>px</small></h2>
+ <div class="dimensions">${studioNumber('w','宽度',original.width,1,12000)}<span aria-hidden="true">×</span>${studioNumber('h','高度',original.height,1,12000)}</div>
+ <p class="sizeError" role="alert" hidden></p>
+ <p>拖动框内移动，拖动边缘调整大小。按住 Option 可对称调整。</p>
+ </div></section>
  <section data-pane="paint"><h2>局部重绘</h2>
  <div class="pairs">${action('brush','画笔')+action('arrow','箭头')}</div>
  ${studioNumber('size','画笔直径 (px)',Math.max(8,Math.round(original.width/25)),1,1200)}
@@ -406,69 +456,86 @@ async function editor(src,nodeToEdit,library,saved=nodeToEdit?.edit){
  <label>填充画布<textarea class="textarea" rows="3" id="fillNote" placeholder="描述新增区域，留空则自然延伸"></textarea></label>
  <label>整体要求<textarea class="textarea" rows="2" id="editNote" placeholder="整张图的调整方向（选填）"></textarea></label></section>
  <div class="markGroup"><div class="markHeading"><h2>局部标注</h2><button data-do="clear">清除全部</button></div><div class="editList"></div></div>
- <p class="editorHint">应用后保存在节点中，生成时随参考图提交。</p></div></div>`,library?.page)
+ </div></div>`,library?.page)
  const q=s=>page.querySelector(s),field=k=>q('[data-num="'+k+'"]')
  const number=k=>{const el=field(k);if(!el.value||!el.checkValidity())throw Error('请检查'+el.parentNode.textContent);return +el.value}
- const canvas=q('canvas'),marks=q('.marks'),ctx=canvas.getContext('2d'),pen=marks.getContext('2d')
- let w=original.width,h=original.height,box={x:0,y:0,w,h},image=original
- let pane='layout',tool='brush',selection,gesture,items=[]
+ const marks=q('.marks'),pen=marks.getContext('2d')
+ let w=original.width,h=original.height,box={x:0,y:0,w,h}
+ let pane='layout',tool='brush',gesture,draft,items=[]
  if(saved){
-  ;({w,h,box,items}=structuredClone(saved))
+  ;({w,h,items}=structuredClone(saved))
+  box.x=saved.box.x-(saved.crop?.x||0)
+  box.y=saved.box.y-(saved.crop?.y||0)
   q('#fillNote').value=saved.fill
   q('#editNote').value=saved.note
  }
  const undo=[]
  function snapshot(){
-  undo.push({w,h,box,image,items:items.map(m=>({...m}))})
+  undo.push({w,h,box,items:items.map(m=>({...m}))})
   if(undo.length>12)undo.shift()
  }
- const paper=q('.paper'),pixels=q('.pixels'),area=q('.workArea')
- function fitPaper(bounds={width:w,height:h,dx:0,dy:0}){
-  const {width,height,dx,dy}=bounds
-  const availableW=area.clientWidth,availableH=area.clientHeight-24
-  const scale=Math.max(.001,Math.min((availableW-100)/w,(availableH-92)/h,(availableW-32)/width,(availableH-32)/height))
-  // Follow the pointer until the frame reaches the workspace boundary.
-  const offset=(size,limit,delta)=>{
-   const room=Math.max(0,(limit-size*scale)/2-16)
-   return Math.max(-room,Math.min(room,delta*scale))
+ const paper=q('.paper'),area=q('.workArea')
+ paper.prepend(original)
+ function fitPaper({width=w,height=h,dx=0,dy=0}={}){
+  const x=box.x+dx,y=box.y+dy
+  // Fit both the original and the frame, including the dimmed pixels outside it.
+  const left=Math.min(0,x),top=Math.min(0,y)
+  const fullWidth=Math.max(width,x+box.w)-left,fullHeight=Math.max(height,y+box.h)-top
+  const roomW=area.clientWidth,roomH=area.clientHeight-24
+  const baseWidth=Math.max(w,box.x+box.w)-Math.min(0,box.x)
+  const baseHeight=Math.max(h,box.y+box.h)-Math.min(0,box.y)
+  const scale=Math.max(.001,Math.min((roomW-100)/baseWidth,(roomH-92)/baseHeight,(roomW-32)/fullWidth,(roomH-32)/fullHeight))
+  // Anchor the opposite edge while dragging until the workspace runs out of space.
+  function offset(size,start,full,baseCenter,limit){
+   const centered=(size/2-start-full/2)*scale
+   const room=Math.max(0,(limit-full*scale)/2-16)
+   return centered+Math.max(-room,Math.min(room,(start+full/2-baseCenter)*scale))
   }
-  const left=offset(width,availableW,(width-w)/2-dx),top=offset(height,availableH,(height-h)/2-dy)
-  paper.style.cssText='width:'+width*scale+'px;height:'+height*scale+'px;transform:translate('+left+'px,'+top+'px)'
-  pixels.style.cssText='width:'+w*scale+'px;height:'+h*scale+'px;left:'+dx*scale+'px;top:'+dy*scale+'px'
+  const offsetX=offset(width,left,fullWidth,Math.min(0,box.x)+baseWidth/2+dx,roomW)
+  const offsetY=offset(height,top,fullHeight,Math.min(0,box.y)+baseHeight/2+dy,roomH)
+  paper.style.cssText='width:'+width*scale+'px;height:'+height*scale+'px;transform:translate('+offsetX+'px,'+offsetY+'px)'
+  function place(el,w,h,x,y){
+   el.style.cssText='width:'+w*scale+'px;height:'+h*scale+'px;left:'+x*scale+'px;top:'+y*scale+'px'
+  }
+  place(original,box.w,box.h,x,y)
+  place(marks,w,h,dx,dy)
  }
- const observer=new ResizeObserver(()=>fitPaper(gesture?.bounds))
+ const observer=new ResizeObserver(()=>fitPaper(gesture?.bounds||draft))
  observer.observe(q('.workArea'))
  signal.addEventListener('abort',()=>observer.disconnect())
+ const dimensions=q('.dimensions'),sizeError=q('.sizeError'),undoButton=q('[data-do=undo]')
+ undoButton.title='撤销 ⌘Z'
+ undoButton.setAttribute('aria-keyshortcuts','Meta+Z Control+Z')
  function render(){
+  undoButton.disabled=!undo.length
   pen.clearRect(0,0,w,h)
   items.forEach((m,i)=>drawMark(pen,m,i))
-  if(pane==='layout'&&selection){
-   pen.strokeStyle='#66ffda';pen.lineWidth=Math.max(2,w/350)
-   pen.strokeRect(...selection)
-  }
  }
  function refresh(){
-  if(canvas.width!==w||canvas.height!==h){canvas.width=marks.width=w;canvas.height=marks.height=h}
-  ctx.clearRect(0,0,w,h)
-  ctx.drawImage(image,box.x,box.y,box.w,box.h)
+  draft=undefined
+  sizeError.hidden=true
+  if(marks.width!==w||marks.height!==h){marks.width=w;marks.height=h}
   field('w').value=w;field('h').value=h
   fitPaper()
-  const pending=!!expansionPlan(w,h,box)
-  q('output').textContent=w+' × '+h+' px'+(pending?' · 待扩图':'')+(items.length?' · '+items.length+' 条修改':'')
-  q('[data-do="undo"]').disabled=!undo.length
+  const region=editRegion(w,h,box)
+  const pending=!!expansionPlan(w,h,region.box)
+  q('output').textContent=w+' × '+h+' px'+(region.crop?' · 已设裁剪范围':'')+(pending?' · 待扩图':'')+(items.length?' · '+items.length+' 条修改':'')
   q('.markHeading').hidden=!items.length
   q('.editList').innerHTML=items.map((m,i)=>`<div class="editItem"><div><strong>${markLabel(m,i)}</strong><button data-do="deleteMark" data-index="${i}" aria-label="删除第 ${i+1} 条">删除</button></div><textarea class="textarea" rows="2" data-index="${i}" aria-label="第 ${i+1} 条修改要求" placeholder="填写这一处的修改要求" required>${esc(m.note)}</textarea></div>`).join('')
   render()
  }
- q('.editList').oninput=e=>{items[+e.target.dataset.index].note=e.target.value}
+ q('.editList').oninput=e=>{
+  delete e.target.dataset.fresh
+  items[+e.target.dataset.index].note=e.target.value
+ }
  function selectPane(key){
   if(pane==='layout'&&key!=='layout')centerResize()
   pane=key
   q('.markGroup').hidden=key==='layout'
-  marks.style.cursor=key==='notes'?'default':'crosshair'
+  paper.classList.toggle('painting',pane==='paint')
   for(const el of page.querySelectorAll('[data-pane]'))el.hidden=el.dataset.pane!==pane
   for(const b of page.querySelectorAll('.toolRail button'))b.setAttribute('aria-pressed',b.dataset.do===pane)
-  q('.paper').classList.toggle('sizable',pane==='layout')
+  paper.classList.toggle('sizable',pane==='layout')
   render()
  }
  function chooseTool(key){
@@ -477,30 +544,27 @@ async function editor(src,nodeToEdit,library,saved=nodeToEdit?.edit){
  }
  function changeSize(width,height,dx,dy){
   checkSize(width,height)
-  const x=Math.max(0,box.x+dx),y=Math.max(0,box.y+dy)
-  const cw=Math.min(width,box.x+dx+box.w)-x,ch=Math.min(height,box.y+dy+box.h)-y
-  if(cw<=0||ch<=0)throw Error('选区必须包含原图')
-  // Keep the actual pixels separate from the unpainted margins, even after multiple resizes.
-  let next=image
-  if(cw!==box.w||ch!==box.h){
-   next=surface(cw,ch)
-   next.getContext('2d').drawImage(canvas,dx-x,dy-y)
-  }
-  snapshot();items=transformMarks(items,dx,dy);image=next;box={x,y,w:cw,h:ch};w=width;h=height;selection=null;refresh()
+  const next={...box,x:box.x+dx,y:box.y+dy}
+  editRegion(width,height,next)
+  snapshot()
+  items=transformMarks(items,dx,dy)
+  box=next;w=width;h=height;refresh()
  }
+ paper.addEventListener('pointerdown',e=>{
+  if(dimensions.contains(document.activeElement))document.activeElement.blur()
+  if(!sizeError.hidden)e.stopPropagation()
+ },true)
  paper.onpointerdown=e=>{
-  const edge=e.target.dataset.edge
-  if(!edge||gesture||e.button!==0)return
+  if(pane!=='layout'||gesture||e.button!==0)return
+  const edge=e.target.dataset.edge||'move'
   e.preventDefault()
   paper.setPointerCapture(e.pointerId)
-  selection=null
-  render()
   gesture={edge,id:e.pointerId,x:e.clientX,y:e.clientY,scale:w/paper.getBoundingClientRect().width}
  }
  function previewResize(alt){
   const a=gesture
   if(!a?.edge||a.mx==null)return
-  const bounds=dragBounds(w,h,a.edge,a.mx,a.my,alt)
+  const bounds=dragBounds(w,h,box,a.edge,a.mx,a.my,alt,6*a.scale)
   const {width,height}=bounds
   try{checkSize(width,height)}
   catch(err){a.bounds=null;q('[role=status]').textContent=err.message;return}
@@ -513,8 +577,8 @@ async function editor(src,nodeToEdit,library,saved=nodeToEdit?.edit){
  paper.onpointermove=e=>{
   const a=gesture
   if(!a?.edge||a.id!==e.pointerId)return
-  a.mx=Math.round((e.clientX-a.x)*a.scale)
-  a.my=Math.round((e.clientY-a.y)*a.scale)
+  a.mx=(e.clientX-a.x)*a.scale
+  a.my=(e.clientY-a.y)*a.scale
   previewResize(e.altKey)
  }
  for(const type of ['keydown','keyup'])window.addEventListener(type,e=>{
@@ -524,7 +588,7 @@ async function editor(src,nodeToEdit,library,saved=nodeToEdit?.edit){
   if(!gesture?.edge||gesture.id!==e.pointerId)return
   const bounds=gesture.bounds
   gesture=null
-  if(!bounds||e.type!=='pointerup'||(bounds.width===w&&bounds.height===h))return refresh()
+  if(!bounds||e.type!=='pointerup'||(bounds.width===w&&bounds.height===h&&!bounds.dx&&!bounds.dy))return refresh()
   try{changeSize(bounds.width,bounds.height,bounds.dx,bounds.dy)}
   catch(err){refresh();q('[role=status]').textContent=err.message}
  }
@@ -533,27 +597,20 @@ async function editor(src,nodeToEdit,library,saved=nodeToEdit?.edit){
   return [Math.round((e.clientX-r.left)*w/r.width),Math.round((e.clientY-r.top)*h/r.height)]
  }
  marks.onpointerdown=e=>{
-  if(pane==='notes'||gesture||e.button!==0)return
+  if(pane!=='paint'||gesture||e.button!==0)return
   const [x,y]=point(e)
-  if(tool==='brush'&&pane==='paint'&&!field('size').reportValidity())return
+  if(tool==='brush'&&!field('size').reportValidity())return
   marks.setPointerCapture(e.pointerId)
-  gesture={x,y,id:e.pointerId}
-  if(pane==='paint'){
-   snapshot()
-   items.push({kind:tool,size:tool==='brush'?number('size'):0,points:[[x,y]],note:''})
-  }
+  gesture={id:e.pointerId}
+  snapshot()
+  items.push({kind:tool,size:tool==='brush'?number('size'):0,points:[[x,y]],note:''})
   render()
  }
  marks.onpointermove=e=>{
-  if(gesture?.id!==e.pointerId)return
+  if(gesture?.id!==e.pointerId||gesture.edge)return
   let [x,y]=point(e)
-  const a=gesture
   x=Math.max(0,Math.min(w,x));y=Math.max(0,Math.min(h,y))
-  if(pane==='layout'){
-   selection=[Math.min(x,a.x),Math.min(y,a.y),Math.abs(x-a.x),Math.abs(y-a.y)]
-   q('output').textContent='选区 '+selection[2]+' × '+selection[3]+' px'
-  }
-  else if(tool==='brush')items.at(-1).points.push([x,y])
+  if(tool==='brush')items.at(-1).points.push([x,y])
   else items.at(-1).points[1]=[x,y]
   render()
  }
@@ -563,15 +620,48 @@ async function editor(src,nodeToEdit,library,saved=nodeToEdit?.edit){
   q('[role=status]').textContent=''
   if(pane==='paint'){
    refresh()
-   q('.editItem:last-child textarea').focus()
+   const note=q('.editItem:last-child textarea')
+   note.dataset.fresh=''
+   note.focus()
   }
  }
+ const inputBounds=()=>centeredBounds(w,h,number('w'),number('h'))
  function centerResize(){
-  const a=number('w'),b=number('h')
-  if(a!==w||b!==h)changeSize(a,b,Math.floor((a-w)/2),Math.floor((b-h)/2))
+  const {width,height,dx,dy}=inputBounds()
+  if(width!==w||height!==h)changeSize(width,height,dx,dy)
+  else if(draft)refresh()
+ }
+ // Preview the frame only. Intermediate digits must never crop the source pixels.
+ dimensions.oninput=()=>{
+  try{
+   draft=inputBounds()
+   sizeError.hidden=true
+   fitPaper(draft)
+   q('output').textContent=draft.width+' × '+draft.height+' px'
+  }catch(err){
+   draft=undefined
+   fitPaper()
+   q('output').textContent=w+' × '+h+' px'
+   sizeError.textContent=err.message
+   sizeError.hidden=false
+  }
+ }
+ dimensions.addEventListener('focusout',e=>{
+  if(dimensions.contains(e.relatedTarget))return
+  try{centerResize()}
+  catch(err){
+   sizeError.textContent=err.message
+   sizeError.hidden=false
+  }
+ })
+ dimensions.onkeydown=e=>{
+  if(e.isComposing||!['Enter','Escape'].includes(e.key))return
+  e.preventDefault()
+  if(e.key==='Escape')refresh()
+  if(sizeError.hidden)e.target.blur()
  }
  async function confirmExit(){
-  const dirty=undo.length||selection||+field('w').value!==w||+field('h').value!==h||
+  const dirty=undo.length||+field('w').value!==w||+field('h').value!==h||
    q('#fillNote').value!==(saved?.fill||'')||q('#editNote').value!==(saved?.note||'')||
    items.some((m,i)=>m.note!==saved?.items[i]?.note)
   if(!dirty||await ask('还有未应用的修改，确定丢弃？','丢弃修改'))exit()
@@ -579,14 +669,15 @@ async function editor(src,nodeToEdit,library,saved=nodeToEdit?.edit){
  function apply(){
   centerResize()
   const fill=q('#fillNote').value.trim(),note=q('#editNote').value.trim()
-  const expanded=!!expansionPlan(w,h,box)
+  const region=editRegion(w,h,box)
+  const expanded=!!expansionPlan(w,h,region.box)
   if(fill&&!expanded){selectPane('layout');throw Error('已填写填充要求，请先扩大画布')}
-  const edit=expanded||items.length||note?{w,h,box,items,fill,note}:null
+  const edit=region.crop||expanded||items.length||note?{w,h,...region,items,fill,note}:null
   if(edit){
    selectPane('notes')
    checkEdit(edit)
   }
-  const output=image===original&&src!=='sample.png'?src:image.toDataURL()
+  const output=src==='sample.png'?original.toDataURL():src
   if(nodeToEdit){
    if(nodeToEdit.k==='view'&&runningTab===active)throw Error('请等待当前生成结束再应用预览修改')
    if(N(nodeToEdit.id)!==nodeToEdit)throw Error('节点已切换，请重新打开编辑器')
@@ -597,39 +688,24 @@ async function editor(src,nodeToEdit,library,saved=nodeToEdit?.edit){
   }else add('ref',null,{src:output,edit,title:'编辑结果'})
   exit()
   library?.exit()
-  if(edit)toast('编辑要求已保存，生成时随原图发送')
+  if(edit)toast(edit.crop?'已保存裁剪范围，原图已保留':'编辑要求已保存，生成时随原图发送')
  }
- refresh();selectPane(saved?'notes':'layout');chooseTool('brush')
+ refresh();selectPane(saved&&!cropOnly(saved)?'notes':'layout');chooseTool('brush')
  dispatchStudio(page,{
   apply,exit:confirmExit,
   layout(){selectPane('layout')},paint(){selectPane('paint')},notes(){selectPane('notes')},
   brush(){chooseTool('brush')},arrow(){chooseTool('arrow')},
   undo(){
+   if(gesture)return
    if(!undo.length)return
-   ;({w,h,box,image,items}=undo.pop())
-   selection=null;refresh()
-  },
-  crop(){
-   if(!selection||!selection[2]||!selection[3])throw Error('请拖出裁剪框')
-   const [x,y,width,height]=selection
-   changeSize(width,height,-x,-y)
-  },
-  resize:centerResize,
-  stretch(){
-   const a=number('w'),b=number('h')
-   checkSize(a,b)
-   const sx=a/w,sy=b/h,x=Math.round(box.x*sx),y=Math.round(box.y*sy)
-   const width=Math.round((box.x+box.w)*sx)-x,height=Math.round((box.y+box.h)*sy)-y
-   const next=surface(width,height)
-   next.getContext('2d').drawImage(image,0,0,width,height)
-   snapshot();items=transformMarks(items,0,0,sx,sy)
-   w=a;h=b;box={x,y,w:width,h:height};image=next;selection=null;refresh()
+   ;({w,h,box,items}=undo.pop())
+   refresh()
   },
   clear(){if(items.length){snapshot();items=[];refresh()}},
   deleteMark(b){snapshot();items.splice(+b.dataset.index,1);refresh()}
  })
 }
-const assetKinds=[['全部','nodes'],['生成历史','clock'],['收藏','bookmark'],['素材','image'],['角色','person'],['风格','style'],['提示词','text']]
+const assetKinds=[['全部','nodes'],['生成历史','clock'],['导入','upload'],['收藏','bookmark'],['素材','image'],['角色','person'],['风格','style'],['提示词','text']]
 
 function assetTile({type,name,text='',tags,src,job},index,checked){
  const title=esc(name)
@@ -637,7 +713,7 @@ function assetTile({type,name,text='',tags,src,job},index,checked){
  const colors=type==='风格'?palette(text):[]
  const strip=colors.map(c=>`<i style="background:${c.hex}" title="${esc(c.name)} ${c.hex}"></i>`).join('')
  const preview=src?
-  `<button data-do="preview" aria-label="预览 ${title}"><img loading="lazy" src="${esc(src)}" alt=""></button>`:
+  `<button data-do="preview" aria-label="预览 ${title}"><img draggable="false" loading="lazy" src="${esc(src)}" alt=""></button>`:
   `<div class="assetText"><p class="copyable" title="${esc(text)}">${esc(text)}</p>${strip?'<div>'+strip+'</div>':''}</div>`
  const caption=[type,tags,src&&text].filter(Boolean).join(' · ')
  const edit=src&&!isGif(src)?
@@ -654,6 +730,89 @@ function assetTile({type,name,text='',tags,src,job},index,checked){
    <details name="assetOptions"><summary title="更多操作" aria-label="${title} 的更多操作">${icon('more')}</summary><div>${more}</div></details>
   </div></article>`
 }
+function bindAssetMarquee({page,signal},grid,pick,updateBatch,selectAll){
+ let drag,frame,suppressClick=false
+ function check(input,value){
+  if(input.checked===value)return
+  input.checked=value
+  pick(input)
+ }
+ function paint(){
+  const {x,y,ax,ay,bounds,box,cards,add}=drag
+  const left=Math.min(x,ax),right=Math.max(x,ax)
+  const top=Math.min(y,ay-grid.scrollTop),bottom=Math.max(y,ay-grid.scrollTop)
+  const visibleTop=Math.max(top,bounds.top)
+  Object.assign(box.style,{left:left+'px',top:visibleTop+'px',width:right-left+'px',height:Math.min(bottom,bounds.bottom)-visibleTop+'px'})
+  for(const {input,checked,r} of cards){
+   const hit=r.left<=right&&r.right>=left&&r.top<=bottom+grid.scrollTop&&r.bottom>=top+grid.scrollTop
+   check(input,hit||add&&checked)
+  }
+ }
+ function scroll(){
+  if(!drag?.box)return
+  const {bounds,y}=drag
+  const speed=Math.max(0,y-bounds.bottom+30)-Math.max(0,bounds.top+30-y)
+  const before=grid.scrollTop
+  grid.scrollTop+=speed/2
+  if(grid.scrollTop!==before){
+   paint()
+   frame=requestAnimationFrame(scroll)
+  }
+ }
+ function finish(cancel){
+  if(!drag)return
+  const {box,cards,blank,add}=drag
+  drag=null
+  cancelAnimationFrame(frame)
+  if(!box){
+   if(!cancel&&blank&&!add)selectAll(false)
+   return
+  }
+  box.remove()
+  if(cancel)for(const {input,checked} of cards)check(input,checked)
+  updateBatch()
+ }
+ grid.onpointerdown=e=>{
+  suppressClick=false
+  if(drag||e.button!==0||e.ctrlKey||e.pointerType==='touch'||e.target.closest('input,.assetActions,.copyable'))return
+  const bounds=grid.getBoundingClientRect()
+  if(e.clientX>=bounds.left+grid.clientWidth)return
+  e.target.setPointerCapture(e.pointerId)
+  drag={id:e.pointerId,ax:e.clientX,ay:e.clientY+grid.scrollTop,bounds,add:e.shiftKey||e.metaKey,blank:e.target===grid}
+ }
+ grid.onpointermove=e=>{
+  if(e.pointerId!==drag?.id)return
+  const {bounds,ax,ay}=drag
+  if(!drag.box){
+   if(Math.hypot(e.clientX-ax,e.clientY+grid.scrollTop-ay)<4)return
+   suppressClick=true
+   page.focus({preventScroll:true})
+   drag.cards=Array.from(grid.querySelectorAll('.assetTile'),tile=>{
+    const input=tile.querySelector('input'),r=tile.getBoundingClientRect()
+    r.y+=grid.scrollTop
+    return {input,checked:input.checked,r}
+   })
+   drag.box=document.createElement('div')
+   drag.box.className='assetMarquee'
+   page.append(drag.box)
+  }
+  drag.x=Math.max(bounds.left,Math.min(e.clientX,bounds.right))
+  drag.y=Math.max(bounds.top,Math.min(e.clientY,bounds.bottom))
+  paint()
+  cancelAnimationFrame(frame)
+  frame=requestAnimationFrame(scroll)
+ }
+ grid.onpointerup=grid.onlostpointercapture=grid.onpointercancel=e=>{
+  if(e.pointerId===drag?.id)finish(e.type!=='pointerup')
+ }
+ page.addEventListener('click',e=>{
+  if(suppressClick&&e.detail&&grid.contains(e.target)){e.preventDefault();e.stopPropagation()}
+ },true)
+ page.addEventListener('keydown',e=>{
+  if(e.key==='Escape'&&drag){e.preventDefault();finish(true)}
+ })
+ signal.addEventListener('abort',()=>finish(true))
+}
 async function assetLibrary(){
  await refresh()
  const library=studioPage('素材库',action('import','导入素材','upload'),`
@@ -669,6 +828,7 @@ async function assetLibrary(){
    <div class="assetBatch" hidden>
     <strong aria-live="polite"></strong>
     <div class="toolRow">
+     <button data-do="usePicked" hidden>${icon('plus')}加到画布</button>
      <button data-do="pickAll" title="全选当前筛选结果">${icon('check')}全选</button>
      <button data-do="unpick">${icon('close')}取消选择</button>
      <button data-do="deletePicked">${icon('trash')}删除</button>
@@ -714,6 +874,7 @@ async function assetLibrary(){
  function updateBatch(){
   batch.hidden=!picked.size
   batch.querySelector('strong').textContent='已选 '+picked.size+' 项'
+  q('[data-do=usePicked]').hidden=picked.size<2||![...picked.values()].every(a=>a.src)
   q('[data-do=pickAll]').disabled=picked.size===grid.children.length
   q('#zipPrefix').hidden=q('[data-do=zip]').hidden=!canZip()
  }
@@ -729,6 +890,51 @@ async function assetLibrary(){
   updateBatch()
  }
  grid.onchange=e=>{pick(e.target);updateBatch()}
+ bindAssetMarquee(library,grid,pick,updateBatch,selectAll)
+ // The workbench is inert while the drawer owns its shared popup.
+ const home=menu.parentElement
+ menu.hidden=true
+ page.append(menu)
+ library.signal.addEventListener('abort',()=>{
+  menu.hidden=true
+  menu.replaceChildren()
+  home.append(menu)
+ })
+ grid.onscroll=()=>{menu.hidden=true}
+ grid.oncontextmenu=e=>{
+  e.preventDefault()
+  const tile=e.target.closest('.assetTile')
+  const more=q('.assetActions details[open]')
+  if(more)more.open=false
+  if(tile&&!picked.has(item(tile).key)){
+   selectAll(false)
+   const input=tile.querySelector('input')
+   input.checked=true
+   pick(input);updateBatch()
+  }
+  const buttons=[]
+  function include(button,label,symbol){
+   if(!button||button.disabled||button.hidden)return
+   const entry=menuButton([label||button.textContent,()=>button.click(),symbol])
+   if(!symbol)entry.prepend(button.querySelector('svg').cloneNode(true))
+   if(button.dataset.do==='deletePicked')entry.className='assetDelete'
+   buttons.push(entry)
+  }
+  if(tile&&picked.size===1){
+   include(tile.querySelector('[data-do=preview]'),'预览','image')
+   for(const button of tile.querySelectorAll('.assetActions button:not([data-do=delete])'))include(button)
+  }
+  if(!tile)include(q('[data-do=import]'))
+  if(picked.size>1)include(q('[data-do=usePicked]'))
+  if(picked.size&&canZip())include(q('[data-do=zip]'))
+  if(grid.querySelector('.assetTile'))include(q('[data-do=pickAll]'))
+  if(picked.size){
+   include(q('[data-do=unpick]'))
+   include(q('[data-do=deletePicked]'),'删除'+(picked.size>1?' '+picked.size+' 项':''),'trash')
+  }
+  showMenu(e,buttons)
+  buttons[0].focus({preventScroll:true})
+ }
  async function deleteAssets(assets){
   if(!assets.length)return
   const histories=assets.filter(a=>a.job).length
@@ -752,6 +958,11 @@ async function assetLibrary(){
   const menu=q('.assetActions details[open]')
   if(menu&&!menu.querySelector('summary').contains(e.target))menu.open=false
  },true)
+ async function reference(a,owner){
+  const src=await fileImage(a.src,true)
+  if(owner!==active)throw Error('已切换标签，请在原画布重新添加图片')
+  return {src,title:a.name,role:a.type==='角色'?'角色':defaultRole}
+ }
  dispatchStudio(page,{
   exit,
   tab(b){category=b.dataset.kind;display(true)},
@@ -761,12 +972,15 @@ async function assetLibrary(){
   async import(){
    const files=await fileInput(true)
    if(!files.length)return
-   for(const file of files)await remember('素材',file.name,await fileImage(file),'')
-   category='素材';search.value='';await reload(true)
+   try{
+    for(const file of files)await saveImport(file,await fileImage(file,true))
+   }finally{
+    category='导入';search.value='';await reload(true)
+   }
   },
   async favorite(b){
    const a=item(b)
-   await remember('收藏',a.name,await imageData(a.src),a.text)
+   await saveAsset('收藏',a.name,await imageData(a.src),a.text)
    await reload();return '已收藏原图副本'
   },
   async rename(b){
@@ -780,13 +994,20 @@ async function assetLibrary(){
   preview(b){openImageList(b,grid.querySelectorAll('[data-do="preview"]'))},
   edit(b){return editor(item(b).src,null,library)},
   style(b){openStyleNode(item(b).src);exit()},
-  async use(b){
-   const a=item(b),owner=active
-   if(a.src){
-    const src=await fileImage(a.src,true)
-    if(owner!==active)throw Error('已切换标签，请在原画布重新添加图片')
-    add('ref',null,{src,title:a.name,role:a.type==='角色'?'角色':defaultRole})
+  async usePicked(){
+   const owner=active,assets=[...picked.values()]
+   const ns=[],columns=Math.ceil(Math.sqrt(assets.length))
+   for(const [i,a] of assets.entries()){
+    const n=node('ref',i%columns*(kinds.ref[3]+60),Math.floor(i/columns)*540,i+1)
+    ns.push(Object.assign(n,await reference(a,owner)))
    }
+   const [left,top,width]=bounds()
+   insertNodes({ns,links:[],groups:[]},g.ns.length?left+width+70:0,g.ns.length?top:0)
+   exit();fit()
+  },
+  async use(b){
+   const a=item(b)
+   if(a.src)add('ref',null,await reference(a,active))
    else if(a.type==='风格')openStyleNode('',a.text)
    else add('text',null,{text:a.text,title:a.name})
    exit()
@@ -807,7 +1028,29 @@ async function assetLibrary(){
  })
  try{await reload()}catch(err){q('[role=status]').textContent=err.message}
 }
+// Keep the original in the graph. Consumers share the same crop descriptor.
+const cropSources=new WeakMap()
+function referenceSource(n){
+ if(!n?.edit?.crop)return n?.src
+ const previous=cropSources.get(n.edit)
+ if(previous?.src===n.src)return previous
+ const source={src:n.src,edit:n.edit}
+ cropSources.set(n.edit,source)
+ return source
+}
+function checkCrop({crop,box},width,height){
+ if(crop.x+box.w>width||crop.y+box.h>height)throw Error('裁剪范围超出原图，请重新编辑')
+}
+function cropBitmap(image,edit,limit=Infinity){
+ checkCrop(edit,image.naturalWidth,image.naturalHeight)
+ const {crop:{x,y},box:{w,h}}=edit
+ const scale=Math.min(1,limit/Math.max(w,h))
+ const cropped=surface(Math.max(1,Math.round(w*scale)),Math.max(1,Math.round(h*scale)))
+ cropped.getContext('2d').drawImage(image,x,y,w,h,0,0,cropped.width,cropped.height)
+ return cropped
+}
 async function imageData(src){
+ if(src?.edit?.crop)return cropBitmap(await loadBitmap(src.src),src.edit).toDataURL()
  if(src.startsWith('data:'))return src
  const r=await fetch(src)
  if(!r.ok)throw Error('原图不可用')
@@ -826,7 +1069,7 @@ function nodeSources(graph,n){
   const parent=graph.ns.find(m=>m.id===from)
   if(isGenerator(parent)){
    const last=previewIds(graph,parent.id)[+parent.batch-1]
-   return [graph.ns.find(m=>m.id===last&&!m.sample)?.src]
+   return [referenceSource(graph.ns.find(m=>m.id===last&&!m.sample))]
   }
   if(parent.k==='recent'){
    const count=multiInput(n.k,0)?Number(parent.last??1):1
@@ -834,7 +1077,9 @@ function nodeSources(graph,n){
    return images.length===count?images:['']
   }
   if(parent.k==='album')return parent.images?.length?parent.images:['']
-  return [parent.sample?'':parent.src]
+  if(parent.sample)return ['']
+  const origin=parent.k==='view'?previewSource(graph,parent):parent
+  return [origin.edit?.crop?referenceSource(origin):parent.src]
  })
 }
 function nodeSource(graph,n){return nodeSources(graph,n)[0]}
@@ -847,10 +1092,10 @@ function styleHash(n,sources){
  styleHashes.set(n,{sources,hash})
  return hash
 }
-function manualStyle(n){
+function manualStyle(n,feedback=active.feedback){
  delete n.styleSourceKey
  delete n.preparationIds
- active.feedback.delete(n.id)
+ feedback.delete(n.id)
 }
 async function styleWarning(graph,n){
  if(!n.styleSourceKey)return ''
@@ -1061,7 +1306,7 @@ async function nodeAction(n,a,button){
  const src=sourceImage()
  if(a==='processInput'){
   if(!src)throw Error('请连接已加载的图片或已有结果的预览')
-  return editor(src,n,null,null)
+  return src.edit?.crop?editor(src.src,n,null,src.edit):editor(src,n,null,null)
  }
  if(a==='process')return editor(n.src,n)
  if(a==='studio')return editor(src,n)
@@ -1082,7 +1327,7 @@ async function nodeAction(n,a,button){
   const [file]=await fileInput()
   if(!file)return
   const image=await fileImage(file,true)
-  live();connectMigration(n,image);return
+  live();connectMigration(n,image);return saveCanvasImports([file],[image])
  }
  if(a==='collect'){
   const {type,value,image,key}=collectionItem(n)
@@ -1091,7 +1336,7 @@ async function nodeAction(n,a,button){
   if(collectionKeys.has(id))return
   const name=await ask('收藏到'+type+'库','保存',n.title||n.text.slice(0,14)||type)
   if(!name)return
-  await remember(type,name,image?await imageData(value):'',image?n.text:value,id)
+  await saveAsset(type,name,image?await imageData(value):'',image?n.text:value,id)
   toast('已收藏',1500);return
  }
  if(a==='extract')return extractStyle(owner,n)

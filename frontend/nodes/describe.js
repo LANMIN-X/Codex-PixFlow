@@ -2,6 +2,9 @@
  title:"反推提示词", icon:"text", color:"#80c8ff", width:314,
  output:"t", inputs:["i"], labels:["提示词","图片"],
  tip:"从连接的图片反推文字。点击「反推提示词」后可编辑结果，下游只会收到文字。",
+ fields(){return {
+   text:'string',describeField:descriptionOutputs,describeRole:referenceRoles,useGlobalModel:'boolean',model:'string',effort:'string'
+  }},
  init(n){
   n.describeField='全部'
   n.describeRole=null
