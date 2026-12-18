@@ -79,22 +79,22 @@
 
 | 节点 | 用法 |
 | :--- | :--- |
-| <img src="docs/images/nodes/image.svg" width="22" align="absmiddle" alt=""> **加载图片** | 导入图片，查看尺寸。「图片」传画面，「比例」只传宽高比。 |
-| <img src="docs/images/nodes/image.svg" width="22" align="absmiddle" alt=""> **批量图片** | 最多载入 8 张图。直连 ImageGen 的「参考图」，每轮按顺序使用一张。 |
-| <img src="docs/images/nodes/clock.svg" width="22" align="absmiddle" alt=""> **最近生成** | 复用最近 1–5 张图。按时间顺序反推，预览显示最新一张。 |
-| <img src="docs/images/nodes/text.svg" width="22" align="absmiddle" alt=""> **提示词** | 写下主体、动作和场景，可补充正向和反向提示词。 |
-| <img src="docs/images/nodes/text.svg" width="22" align="absmiddle" alt=""> **提示词列表** | 最多 8 条。每行可单独接参考图，共用图接到 ImageGen。 |
-| <img src="docs/images/nodes/text.svg" width="22" align="absmiddle" alt=""> **反推提示词** | 从图片提取角色、构图或风格描述，输出可编辑的文字。 |
-| <img src="docs/images/nodes/plus.svg" width="22" align="absmiddle" alt=""> **合并文本** | 按 A、B 的顺序拼接多段文字，可用换行、逗号或空格分隔。 |
-| <img src="docs/images/nodes/style.svg" width="22" align="absmiddle" alt=""> **风格预设** | 选好画风后接到 ImageGen 的「风格」。示例图仅供预览。 |
-| <img src="docs/images/nodes/style.svg" width="22" align="absmiddle" alt=""> **风格迁移与提取** | 选择要提取的风格特征。勾选「配色」后可编辑七色色卡。 |
-| <img src="docs/images/nodes/gen.svg" width="22" align="absmiddle" alt=""> **ImageGen** | 根据提示词生成图片或 GIF，接入「参考图」可编辑原图。 |
-| <img src="docs/images/nodes/image.svg" width="22" align="absmiddle" alt=""> **图片处理** | 用箭头或画笔标注修改位置，点「应用」后接到「参考图」。 |
-| <img src="docs/images/nodes/refresh.svg" width="22" align="absmiddle" alt=""> **画质重建** | 参考原图的滤镜、明暗和轮廓重建细节。比例不符时保留模型输出并提示，工作流继续运行。 |
-| <img src="docs/images/nodes/image.svg" width="22" align="absmiddle" alt=""> **预览与保存** | 点击图片放大查看。导出时可另选格式和尺寸，原图保持不变。 |
-| <img src="docs/images/nodes/download.svg" width="22" align="absmiddle" alt=""> **PSD 拆层** | 分析静态图中的文字、形状和图像图层，补齐素材后导出分层 PSD。 |
-| <img src="docs/images/nodes/plus.svg" width="22" align="absmiddle" alt=""> **条件分支** | 从两组文本中选一组，或在 A 为空时自动使用 B。 |
-| <img src="docs/images/nodes/note.svg" width="22" align="absmiddle" alt=""> **便签** | 在画布上记录思路或操作说明。无需连线，内容不参与生成。 |
+| **加载图片** | 导入图片，查看尺寸。「图片」传画面，「比例」只传宽高比。 |
+| **批量图片** | 最多载入 8 张图。直连 ImageGen 的「参考图」，每轮按顺序使用一张。 |
+| **最近生成** | 复用最近 1–5 张图。按时间顺序反推，预览显示最新一张。 |
+| **提示词** | 写下主体、动作和场景，可补充正向和反向提示词。 |
+| **提示词列表** | 最多 8 条。每行可单独接参考图，共用图接到 ImageGen。 |
+| **反推提示词** | 从图片提取角色、构图或风格描述，输出可编辑的文字。 |
+| **合并文本** | 按 A、B 的顺序拼接多段文字，可用换行、逗号或空格分隔。 |
+| **风格预设** | 选好画风后接到 ImageGen 的「风格」。示例图仅供预览。 |
+| **风格迁移与提取** | 选择要提取的风格特征。勾选「配色」后可编辑七色色卡。 |
+| **ImageGen** | 根据提示词生成图片或 GIF，接入「参考图」可编辑原图。 |
+| **图片处理** | 用箭头或画笔标注修改位置，点「应用」后接到「参考图」。 |
+| **画质重建** | 参考原图的滤镜、明暗和轮廓重建细节。比例不符时保留模型输出并提示，工作流继续运行。 |
+| **预览与保存** | 点击图片放大查看。导出时可另选格式和尺寸，原图保持不变。 |
+| **PSD 拆层** | 分析静态图中的文字、形状和图像图层，补齐素材后导出分层 PSD。 |
+| **条件分支** | 从两组文本中选一组，或在 A 为空时自动使用 B。 |
+| **便签** | 在画布上记录思路或操作说明。无需连线，内容不参与生成。 |
 
 ## 接入 AI 智能体
 
