@@ -19,28 +19,18 @@
   <a href="https://github.com/LANMIN-X/Codex-PixFlow/releases/download/v0.6.0/Codex-PixFlow-0.6.0-darwin-arm64.tar.gz"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD_Mac_%E7%89%88-v0.6.0-137F70?style=for-the-badge&logo=apple&logoColor=white&labelColor=181B20" width="254" alt="下载 Mac 版 v0.6.0（Apple 芯片）" /></a>
 </p>
 
-[🚀 快速开始](#快速开始) · [🖼️ 示例工作流](#示例工作流) · [🧩 节点介绍](#节点介绍) · [🤖 接入智能体](#接入-ai-智能体) · [📖 使用手册](docs/GUIDE.md) · [💬 问题反馈](https://github.com/LANMIN-X/Codex-PixFlow/issues)
+[🖼️ 示例工作流](#示例工作流) · [🧩 节点介绍](#节点介绍) · [🤖 接入智能体](#接入-ai-智能体) · [📖 使用手册](docs/GUIDE.md) · [💬 问题反馈](https://github.com/LANMIN-X/Codex-PixFlow/issues)
 
 <img src="docs/images/flow.webp" width="820" alt="旅行海报工作流，画面要求与复古风格连接到 ImageGen，右侧预览雪山湖畔的日落海报" />
 
 </div>
 
-## 快速开始
-
-1. **安装 Mac 版**　从[最新发布页](https://github.com/LANMIN-X/Codex-PixFlow/releases/latest)下载以 `darwin-arm64.tar.gz` 结尾的安装包，解压后把 `Codex PixFlow.app` 拖入「应用程序」。当前发行包适用于 Apple 芯片 Mac。
-2. **准备生图环境**　安装 [Python 3.9+](https://www.python.org/downloads/macos/) 和 [Codex CLI](https://developers.openai.com/codex/cli/)。在终端运行以下两条命令，登录时选择 ChatGPT。
-
-   ```bash
-   python3 -m pip install Pillow
-   codex login
-   ```
-
-3. **生成第一张海报**　打开「工作流 → 静态生成 → 旅行海报」，把「画面要求」改成下面这段话，保留「复古旅行海报」风格。点击「运行工作流」或按 <kbd>⌘</kbd> + <kbd>Enter</kbd>，在右侧查看结果。
-
-   > 傍晚的海边灯塔刚刚亮起。画面下方是深蓝色礁石，一艘白帆船驶过橙红色的落日。天空留出大片空白，不加文字。
+<a name="快速开始"></a>
 
 > [!IMPORTANT]
-> 请使用有生图权限和可用额度的 ChatGPT 账号登录，不支持仅用 API Key。
+> 将应用拖入「应用程序」，按[启动说明](docs/GUIDE.md#启动)配置环境，并运行 `python3 -m pip install Pillow`。
+>
+> 用 `codex login` 登录有生图权限和可用额度的 ChatGPT 账号，不支持仅用 API Key。
 >
 > 首次打开若提示 **「已损坏，无法打开」**，确认安装包的 SHA-256 与[发布页](https://github.com/LANMIN-X/Codex-PixFlow/releases)一致后，在终端运行以下命令。
 >
