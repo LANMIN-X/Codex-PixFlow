@@ -40,18 +40,14 @@
    > 傍晚的海边灯塔刚刚亮起。画面下方是深蓝色礁石，一艘白帆船驶过橙红色的落日。天空留出大片空白，不加文字。
 
 > [!IMPORTANT]
-> 生图需要有图像生成权限和可用额度的 ChatGPT 账号。PixFlow 通过 Codex CLI 调用生图工具，不支持单独填写 API Key。
-
-<details>
-<summary><strong>首次打开提示「Codex PixFlow 已损坏，无法打开」</strong></summary>
-
-请先确认安装包来自[本项目发布页](https://github.com/LANMIN-X/Codex-PixFlow/releases)。在下载目录运行 `shasum -a 256 文件名`，将文件名换成实际下载的压缩包名。仅在结果与该版本发布页上的 SHA-256 一致时，才运行以下命令移除隔离标记。
-
-```bash
-xattr -d com.apple.quarantine "/Applications/Codex PixFlow.app" && open "/Applications/Codex PixFlow.app"
-```
-
-</details>
+> 请使用有生图权限和可用额度的 ChatGPT 账号登录，不支持仅用 API Key。
+>
+> 首次打开若提示 **「已损坏，无法打开」**，确认安装包的 SHA-256 与[发布页](https://github.com/LANMIN-X/Codex-PixFlow/releases)一致后，在终端运行以下命令。
+>
+> ```bash
+> xattr -d com.apple.quarantine "/Applications/Codex PixFlow.app" &&
+>   open "/Applications/Codex PixFlow.app"
+> ```
 
 ## 界面一览
 
