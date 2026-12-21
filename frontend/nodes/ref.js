@@ -12,9 +12,10 @@
   if(n.describeFields!==undefined)validateScopes(n.describeFields,descriptionFields,'反推范围')
  },
  render(n,f){
+  const {role,shortcut}=refAnalysisControls(g,n)
   return n.src?
     '<div class="reference">'+previewButton(n.src,'放大参考图')+editSummary(n)+studioButtons(n.src,true)+
-    f('role','参考用途',referenceRoles)+(isGif(n.src)?'':analysisControls(n))+'</div>':
+    (role?f('role','参考用途',referenceRoles):'')+(shortcut&&!isGif(n.src)?analysisControls(n):'')+'</div>':
     '<button class="full empty-upload" data-act="upload">'+icon('upload')+'选择图片或拖入画布</button>'
  }
 })

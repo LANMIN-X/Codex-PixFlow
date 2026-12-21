@@ -1,0 +1,539 @@
+"""Offline tests of the bundled tile renderer and its actual generation entry point."""
+import base64
+import io
+import json
+import math
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from urllib.error import HTTPError
+from urllib.request import Request,urlopen
+
+from PIL import Image,ImageChops,ImageDraw,ImageStat
+
+from backend import resolution
+
+ROOT=Path(__file__).resolve().parents[1]
+
+
+def scene():
+    size=(640,384)
+    image=Image.frombytes('RGB',size,bytes(v for y in range(size[1]) for x in range(size[0])
+        for v in (107+round(x/24+8*math.sin(x*.23)*math.cos(y*.13)),
+                  126+round(x/24+8*math.sin(x*.23)*math.cos(y*.13)),
+                   95+round(x/24+8*math.sin(x*.23)*math.cos(y*.13)))))
+    draw=ImageDraw.Draw(image)
+    # Several anchors on each side of each typical seam.
+    draw.rectangle((35,25,118,124),fill=(56,77,68))
+    draw.ellipse((165,31,229,88),fill=(180,104,82))
+    draw.polygon([(274,24),(385,82),(317,136)],fill=(163,123,66))
+    draw.rounded_rectangle((467,20,566,103),radius=17,fill=(165,113,90))
+    draw.polygon([(37,349),(130,230),(111,355)],fill=(71,133,151))
+    draw.ellipse((167,246,223,348),fill=(73,109,151))
+    draw.rectangle((295,233,390,356),fill=(177,99,82))
+    draw.rounded_rectangle((468,255,592,349),radius=19,fill=(76,115,152))
+    # Double high-contrast lines cross vertical and horizontal seams near the four-way center.
+    draw.line([(0,111),(639,259)],fill=(30,37,43),width=5)
+    draw.line([(0,125),(639,273)],fill=(200,214,210),width=3)
+    draw.line([(328,0),(302,383)],fill=(66,57,61),width=4)
+    return image
+
+
+def draw_edit(frame, exposure=0, rate=2, shift=(0,0)):
+    changed=frame.point([max(0,min(255,int(v*1.06)+12+exposure)) for v in range(256)]*3)
+    changed=changed.resize((frame.width*rate,frame.height*rate),Image.Resampling.LANCZOS)
+    return ImageChops.offset(changed,*shift)
+
+
+def data_url(image):
+    return 'data:image/png;base64,'+base64.b64encode(resolution.png(image)).decode()
+
+
+class Composition(unittest.TestCase):
+    def test_grid_and_no_stretch(self):
+        for shape in ((1920,1080),(720,1280),(1800,1800),(2400,650)):
+            for n in resolution.TILE_COUNTS:
+                (cols,rows),boxes=resolution.split_boxes(shape,n)
+                self.assertEqual(cols*rows,n)
+                self.assertEqual(boxes[-1][2:],shape)
+                for other,i in ((cols,1),(rows,0)):
+                    if other==1:continue
+                    next_tile=1 if i==1 else cols
+                    start=1-i
+                    overlap=boxes[0][start+2]-boxes[next_tile][start]
+                    self.assertAlmostEqual(overlap/boxes[0][start+2],.25,delta=.015)
+        source=scene()
+        (_,boxes)=resolution.split_boxes((source.height,source.width),2)
+        rotated=source.transpose(Image.Transpose.ROTATE_90)
+        frame,crop=resolution.edit_frame(rotated,boxes[0])
+        actual=draw_edit(frame).transpose(Image.Transpose.ROTATE_90)
+        tile=resolution.align_tile(frame,actual,crop,boxes[0])
+        self.assertEqual(tile.image.size,tuple(v*2 for v in frame.size))
+        self.assertAlmostEqual(tile.density,2)
+        bogus=Image.new('RGB',(1500,301))
+        with self.assertRaisesRegex(ValueError,'画幅'):
+            resolution.align_tile(frame,bogus,crop,boxes[0])
+        with self.assertRaisesRegex(ValueError,'不支持透明'):
+            resolution.read_image(resolution.png(Image.new('RGBA',(100,100),(0,0,0,1))))
+
+    def test_join_2_4_8_preserves_rail_and_uses_generated_cores(self):
+        source=scene()
+        for count in (2,4,8):
+            with self.subTest(count=count):
+                grid,boxes=resolution.split_boxes(source.size,count)
+                tiles=[]
+                joins=[]
+                for i,box in enumerate(boxes):
+                    frame,crop=resolution.edit_frame(source,box)
+                    edit=draw_edit(frame,exposure=(i%3-1)*8,shift=(4,-3) if i%2 else (-3,2))
+                    tile=resolution.align_tile(frame,edit,crop,box)
+                    self.assertAlmostEqual(tile.shift[0],(4 if i%2 else -3)/2,delta=.85)
+                    self.assertAlmostEqual(tile.shift[1],(-3 if i%2 else 2)/2,delta=.85)
+                    self.assertEqual(tile.density,2)
+                    tiles.append(tile)
+                    joins.extend(resolution.neighbors(i,tiles,grid))
+                result,info=resolution.compose(tiles,source.size,grid,joins)
+                self.assertGreater(result.width,1255)
+                self.assertLessEqual(result.width,1280)
+                self.assertGreater(result.height,745)
+                self.assertLessEqual(result.height,768)
+                self.assertFalse(info['resourceLimited'])
+                l,t,_,_=info['borderTrim']
+                ground=draw_edit(source)
+                baseline=ground.transform(result.size,Image.Transform.AFFINE,(1,0,l*2,0,1,t*2),Image.Resampling.BICUBIC)
+                unedited=source.resize((1280,768),Image.Resampling.LANCZOS).transform(result.size,Image.Transform.AFFINE,
+                    (1,0,l*2,0,1,t*2),Image.Resampling.BICUBIC)
+                self.assertGreater(min(ImageStat.Stat(ImageChops.difference(result,unedited)).mean),8)
+                self.assertLess(max(ImageStat.Stat(ImageChops.difference(result,baseline)).mean),5.5)
+                # Check near tile/corner boundaries that a railing stays one line, not a double edge.
+                for x in range(140,result.width-120,21):
+                    src_x=x/2+l
+                    if 301<src_x<332:continue  # The intentional vertical crossing.
+                    y=round((111+src_x*148/639-t)*2)
+                    def rail(image):
+                        dark={j for j in range(y-14,y+15) if sum(image.getpixel((x,j)))<210}
+                        return sorted(j for j in dark if j-1 in dark or j+1 in dark)
+                    actual,expected=rail(result),rail(baseline)
+                    self.assertGreaterEqual(len(actual),len(expected)-4)
+                    self.assertLessEqual(len(actual),len(expected)+4)
+                    if actual and expected:
+                        if max(expected)-min(expected)+1==len(expected):
+                            self.assertEqual(max(actual)-min(actual)+1,len(actual),'crossing line gained a second dark edge')
+                        self.assertLessEqual(abs((min(actual)+max(actual))-(min(expected)+max(expected))),4)
+
+    def test_blended_bands_use_final_cropped_pixel_coordinates(self):
+        from unittest.mock import patch
+        size=(360,240)
+        bounds=[(4,3,211,239),(148,5,356,237)]
+        tile=lambda box:resolution.Tile(Image.new('RGB',(720,480),(45,65,85)),box,2,(0,0),(0,0))
+        tiles=[tile(box) for box in bounds]
+        image,details=resolution.compose(tiles,size,(2,1),[])
+        self.assertEqual(image.size,(704,464))
+        self.assertEqual(details['borderTrim'],(4,5,4,3))
+        self.assertEqual(details['seamBands'],[(0,288,0,414,464)])
+        self.assertEqual(image.getpixel((330,57)),(45,65,85))
+        with patch.object(resolution,'MAX_PIXELS',352*232):
+            image,details=resolution.compose(tiles,size,(2,1),[])
+        self.assertEqual(image.size,(352,232))
+        self.assertTrue(details['resourceLimited'])
+        self.assertEqual(details['seamBands'],[(0,144,0,207,232)])
+
+    def test_bad_overlap_is_rejected_and_corners_are_normalized(self):
+        size=(200,200)
+        (cols,rows),boxes=resolution.split_boxes(size,4)
+        tiles=[]
+        joins=[]
+        for i,box in enumerate(boxes):
+            l,t,r,b=box
+            tile=resolution.Tile(Image.new('RGB',(r-l,b-t),(156+i*12,155+i*10,150+i*9)),box,1,(-l,-t),(0,0))
+            tiles.append(tile)
+            joins.extend(resolution.neighbors(i,tiles,(cols,rows)))
+        output,_=resolution.compose(tiles,size,(cols,rows),joins)
+        self.assertEqual(output.getextrema(),((174,174),(170,170),(163,164)))
+        (left,right)=resolution.split_boxes((320,200),2)[1]
+        a=Image.new('RGB',(left[2],200),'white')
+        b=Image.new('RGB',(right[2]-right[0],200),'white')
+        ImageDraw.Draw(a).line((0,92,a.width,92),fill='black',width=7)
+        ImageDraw.Draw(b).line((0,114,b.width,114),fill='black',width=7)
+        with self.assertRaisesRegex(resolution.JoinError,'高反差'):
+            list(resolution.neighbors(1,[resolution.Tile(a,left,1,(0,0),(0,0)),
+                resolution.Tile(b,right,1,(-right[0],0),(0,0))],(2,1)))
+
+
+    def test_only_registered_side_neighbors_can_trigger_a_retry(self):
+        from unittest.mock import patch
+        size=(240,240)
+        grid,boxes=resolution.split_boxes(size,4)
+        colors=[(70,80,90),(112,99,80),(110,110,60),(140,93,112)]
+        tiles=[]
+        for (l,t,r,b),color in zip(boxes,colors):
+            photo=Image.new('RGB',(r-l,b-t),color)
+            tiles.append(resolution.Tile(photo,(l,t,r,b),1,(-l,-t),(0,0)))
+        checked=[]
+        def compare(a,b,region):
+            checked.append(a)
+            bad=(a is tiles[1] and b is tiles[2]) or (a is tiles[2] and b is tiles[1])
+            return (0,0,0),'对角线未对齐' if bad else None,0.
+        with patch.object(resolution,'measure_seam',side_effect=compare):
+            self.assertEqual(resolution.assess_sides(2,tiles[2],tiles[:2],[True,True],grid)[0],[])
+            self.assertEqual(checked,[tiles[0]])
+            self.assertEqual(resolution.assess_sides(2,tiles[2],tiles[:2],[False,True],grid)[0],[])
+            output,info,restored,issues=resolution.stitch(tiles,tiles,size,grid)
+        self.assertEqual(info['outputSize'],size)
+        self.assertFalse(restored)
+        self.assertEqual(issues,{(1,2):'对角线未对齐'})
+        self.assertEqual(output.getpixel((2,2)),colors[0])
+
+    def test_best_effort_coverage_and_color_with_no_source_fill(self):
+        size=(360,200)
+        grid,boxes=resolution.split_boxes(size,2)
+        colors=[(22,44,66),(190,165,140)]
+        safe=[resolution.grid_tile((240,160),Image.new('RGB',shape,color),(5,0,235,160),box)
+              for shape,color,box in zip(((320,680),(780,300)),colors,boxes)]
+        left=safe[0]
+        clipped=resolution.Tile(left.image,(60,*left.bounds[1:]),left.density,left.origin,left.shift)
+        result,info,restored,issues=resolution.stitch([clipped,safe[1]],safe,size,grid)
+        self.assertEqual(set(restored),{0})
+        self.assertEqual(set(issues),{(0,1)})
+        self.assertIn('颜色',issues[0,1])
+        self.assertEqual(info['borderTrim'],(0,0,0,0))
+        self.assertAlmostEqual(result.width/result.height,size[0]/size[1],delta=.02)
+        self.assertEqual(result.getpixel((1,result.height//2)),colors[0])
+        self.assertEqual(result.getpixel((result.width-2,result.height//2)),colors[1])
+        self.assertTrue(all(low>=min(a,b)-1 and high<=max(a,b)+1 for (low,high),a,b in zip(result.getextrema(),*colors)))
+        self.assertTrue(all(abs(result.getpixel((x+1,result.height//2))[0]-result.getpixel((x,result.height//2))[0])<12
+                            for x in range(result.width-1)))
+
+
+    def test_neighbor_guide_exact_coordinates_and_untrusted_corner(self):
+        boxes=[(0,0,180,136),(140,0,320,136),(0,104,180,240),(140,104,320,240)]
+        crop=(17,10,197,146)
+        grid=(2,2)
+        frame_size=(200,160)
+        world=Image.new('RGB',(320,240))
+        world.putdata([(25+x//2,50+y//2,75+(x+y)//4) for y in range(240) for x in range(320)])
+        earlier=[resolution.Tile(world.crop(b),b,1,(-b[0],-b[1]),(0,0),score)
+                 for b,score in zip(boxes,(.88,.97,.92))]
+        fn=resolution.neighbor_guide
+        self.assertEqual(fn(0,boxes[0],crop,frame_size,frame_size,boxes,[],[],grid),(None,[]))
+        data,bands=fn(3,boxes[-1],crop,frame_size,frame_size,boxes,earlier,[True]*3,grid)
+        guide=Image.open(io.BytesIO(data))
+        self.assertEqual(guide.mode,'RGBA')
+        self.assertEqual(guide.size,frame_size)
+        self.assertEqual(bands,[dict(side='左侧',fromIndex=2,rect=(17,10,57,146)),
+                                dict(side='上侧',fromIndex=1,rect=(17,10,197,42))])
+        self.assertEqual(guide.getpixel((30,87)),(*world.getpixel((153,181)),255))
+        self.assertEqual(guide.getpixel((130,22)),(*world.getpixel((253,116)),255))
+        self.assertEqual(guide.getpixel((30,22)),(*world.getpixel((153,116)),255))
+        self.assertEqual(guide.getpixel((120,90)),(0,0,0,0))
+        self.assertEqual(guide.getpixel((13,24)),(0,0,0,0))
+        self.assertEqual(guide.getchannel('A').getbbox(),(17,10,197,146))
+
+        # Retrying only the left failure never receives the upper piece. Fractions
+        # round toward the intersection even when frame PNG was downsampled.
+        d,b=fn(3,boxes[-1],crop,frame_size,(100,80),boxes,earlier,[True]*3,grid,{2})
+        self.assertEqual(b,[dict(side='左侧',fromIndex=2,rect=(9,5,28,73))])
+        self.assertEqual(Image.open(io.BytesIO(d)).getchannel('A').getbbox(),(9,5,28,73))
+        self.assertEqual(fn(3,boxes[-1],crop,frame_size,frame_size,boxes,earlier,[True,True,False],grid,{2}),(None,[]))
+
+        # Incompatible corner colors: only the higher-confidence top edge survives.
+        earlier[2].image=Image.new('RGB',earlier[2].image.size,(4,240,30))
+        d,b=fn(3,boxes[-1],crop,frame_size,frame_size,boxes,earlier,[True]*3,grid)
+        self.assertEqual(b,[dict(side='上侧',fromIndex=1,rect=(17,10,197,42))])
+        self.assertEqual(Image.open(io.BytesIO(d)).getchannel('A').getbbox(),(17,10,197,42))
+
+
+
+FAKE_CLI = '''#!{python}
+import hashlib,importlib.util,json,os,pathlib,sys,time,uuid
+from PIL import Image
+fixture=importlib.util.spec_from_file_location('resolution_fixture',{fixture!r})
+f=importlib.util.module_from_spec(fixture)
+fixture.loader.exec_module(f)
+root=pathlib.Path(__file__).parent
+if 'features' in sys.argv:print('image_generation_animation   under development   true')
+elif '--help' in sys.argv:print('--ignore-user-config')
+elif 'login' in sys.argv:print('Logged in using ChatGPT')
+elif '--version' in sys.argv:print('isolated fixture')
+elif sys.argv[1]=='app-server':
+    for line in sys.stdin:
+        obj=json.loads(line)
+        if 'id' not in obj:continue
+        method=obj['method']
+        if method=='account/read':body=dict(account=dict(type='chatgpt',planType='plus'))
+        elif method=='account/rateLimits/read':body=dict(rateLimits=dict())
+        elif method=='model/list':body=dict(data=[dict(model='fixture-model',displayName='Fixture',isDefault=True,supportedReasoningEfforts=[])])
+        else:body=dict()
+        print(json.dumps(dict(id=obj['id'],result=body)),flush=True)
+elif sys.argv[1]=='exec':
+    assert sys.argv.count('-i') in (2,3) and '--enable' in sys.argv and '--ephemeral' in sys.argv
+    prompt=json.loads(sys.stdin.read().splitlines()[-1])
+    assert '高清重绘图 1' in prompt['prompt'] and '低分全景' in prompt['prompt']
+    assert '只输出图 1 对应的裁片' in prompt['prompt']
+    assert prompt['referenced_image_paths']==[sys.argv[i+1] for i,v in enumerate(sys.argv) if v=='-i']
+    assert not prompt['transparent_background'] and 'gif' not in prompt
+    refs=[pathlib.Path(p) for p in prompt['referenced_image_paths']]
+    sheet=Image.open(refs[0])
+    info=dict(main=hashlib.sha256(refs[0].read_bytes()).hexdigest(),overview=hashlib.sha256(refs[1].read_bytes()).hexdigest(),refs=len(refs))
+    if len(refs)==3:
+        guide=Image.open(refs[2]);alpha=guide.getchannel('A')
+        assert guide.mode=='RGBA' and guide.size==sheet.size and alpha.getbbox() and guide.getpixel((guide.width//2,guide.height//2))[3]==0
+        assert '图 3 不是重绘目标' in prompt['prompt'] and '块中心正常高清重绘' in prompt['prompt']
+        info['guideSize']=guide.size
+    else:
+        assert '图 3' not in prompt['prompt']
+    with (root/'inputs.jsonl').open('a') as log:print(json.dumps(info),file=log)
+    counter=root/'calls'
+    i=len(counter.read_text()) if counter.exists() else 0
+    with counter.open('a') as file:file.write('x')
+    thread=uuid.uuid4().hex
+    place=pathlib.Path(os.environ['CODEX_HOME'])/'generated_images'/thread
+    place.mkdir(parents=True)
+    path=place/'fixture.png'
+    source=Image.open(prompt['referenced_image_paths'][0]).convert('RGB')
+    overview=Image.open(prompt['referenced_image_paths'][1]);assert overview.width<=640 and overview.height<=640
+    print(json.dumps(dict(type='thread.started',thread_id=thread)),flush=True)
+    def marked(name):
+        flag=root/name
+        return flag.exists() and str(i) in flag.read_text().split(',')
+    if marked('missing'):
+        print(json.dumps(dict(type='turn.failed',error=dict(message='No fixture image returned'))),flush=True)
+        sys.exit(1)
+    if (root/'same-framing').exists():f.draw_edit(source,rate=2).save(path)
+    elif marked('misalign'):Image.new('RGB',(500,1100),(1,7,20)).save(path)
+    elif marked('weak'):Image.new('RGB',(500,1100),(74,91,70)).save(path)
+    else:
+        rate=root/'pixel-ratio'
+        f.draw_edit(source,exposure=(i%3-1)*6,rate=int(rate.read_text()) if rate.exists() else 2,shift=(3,-2)).save(path)
+    print(json.dumps(dict(type='item.completed',item=dict(type='image_generation',saved_path=str(path)))),flush=True)
+    gate=root/'gate'
+    if gate.is_dir() and (not (root/'hold-only').exists() or marked('hold-only')):
+        (gate/('ready-'+str(i))).touch()
+        deadline=time.monotonic()+11
+        while not (gate/('release-'+str(i))).exists():
+            assert time.monotonic()<deadline,'mock call kept open too long'
+            time.sleep(.025)
+    print(json.dumps(dict(type='turn.completed',usage=dict(input_tokens=21,output_tokens=3))),flush=True)
+else:sys.exit(1)
+'''
+
+
+class RoundTrip(unittest.TestCase):
+    def test_real_queue_with_mock_2_4_8_and_refusals(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            cli=root/'codex-fixture'
+            cli.write_text(FAKE_CLI.format(python=sys.executable,fixture=str(Path(__file__).resolve())),encoding='utf8')
+            cli.chmod(0o700)
+            env=dict(os.environ,FLOW_DATA=str(root/'data'),FLOW_CODEX=str(cli),
+                     CODEX_HOME=str(root/'codex'),NO_BROWSER='1',PORT='0',PYTHONPATH=str(ROOT),PYTHONDONTWRITEBYTECODE='1')
+            with subprocess.Popen([sys.executable,'-B','server.py','--desktop'],cwd=ROOT,env=env,
+                                  stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL) as server:
+                try:
+                    self.run_server_checks(server.stdout.readline().decode().strip(),root)
+                finally:
+                    server.stdin.close()
+                    server.wait(timeout=10)
+
+    def run_server_checks(self,url,root):
+        self.assertRegex(url,r'^http://127\.0\.0\.1:\d+$')
+
+        def api(path,payload=None):
+            body=None if payload is None else json.dumps(payload).encode()
+            with urlopen(Request(url+'/'+path,data=body,headers={'Origin':url,'Content-Type':'application/json'}),timeout=5) as reply:
+                return json.load(reply)
+
+        def wait(job,expected):
+            deadline=time.monotonic()+25
+            while time.monotonic()<deadline:
+                record=next(j for j in api('jobs/'+job['id'])['items'] if j['id']==job['id'])
+                if record['state'] not in ('waiting','running'):
+                    self.assertEqual(record['state'],expected,record.get('msg'))
+                    return record
+                if record.get('image'):
+                    self.assertEqual(len(record['resolution']['blocks']),record['resolution']['tiles'])
+                time.sleep(.07)
+            self.fail('Timed out waiting for isolated job')
+
+        original=scene()
+        req=dict(resolution=dict(tiles=2),prompt='分块重绘',refs=[data_url(original)],alpha=False)
+        for patch,keyword in ((dict(provider='api'),'仅支持 Codex'),(dict(resolution=dict(mode='local',target='2x')),'旧版工作流'),
+                              (dict(resolution=dict(tiles=3)),'2、4、8'),(dict(refs=req['refs']*2),'支持一张')):
+            with self.assertRaises(HTTPError) as caught:
+                api('run',dict(req,**patch))
+            self.assertIn(keyword,json.loads(caught.exception.read())['error'])
+        with self.assertRaises(HTTPError) as caught:api('run',dict(req,resolution=dict(tiles=2,neighborGuide='true')))
+        self.assertIn('静态原图',json.loads(caught.exception.read())['error'])
+        self.assertFalse((root/'calls').exists())
+
+        def inputs():return [json.loads(line) for line in (root/'inputs.jsonl').read_text().splitlines()]
+
+        total=0
+        for count in (2,4,8):
+            record=wait(api('run',dict(req,resolution=dict(tiles=count))),'done')
+            total+=count
+            self.assertEqual(len((root/'calls').read_text()),total)
+            self.assertEqual(len(record['usageSteps']),count)
+            self.assertTrue(all(b['accepted'] and b['returnedSize'] for b in record['resolution']['blocks']))
+            self.assertEqual(record['resolution']['stats'],dict(firstPass=count,tiles=count,retries=0,guidedCalls=0))
+            self.assertEqual(record['usage'],dict(input_tokens=21*count,output_tokens=3*count))
+            with urlopen(url+'/'+record['image'],timeout=5) as image:
+                result=Image.open(io.BytesIO(image.read()))
+                self.assertEqual(list(result.size),record['resolution']['outputSize'])
+                self.assertGreater(result.width,1255)
+
+        disabled=inputs()[2:6]
+        assert all(i['refs']==2 for i in disabled)
+        gate=root/'gate'
+        gate.mkdir()
+        started=api('run',dict(req,resolution=dict(tiles=4,neighborGuide=True)))
+        watched='jobs/'+started['id']
+
+        def draft_after(index,ordinal):
+            deadline=time.monotonic()+8
+            while time.monotonic()<deadline:
+                j=next(j for j in api(watched)['items'] if j['id']==started['id'])
+                draft=j.get('resolutionPreview')
+                if draft and draft['received']==ordinal:
+                    self.assertEqual(draft['slots'],list(range(ordinal)))
+                    self.assertNotIn('image',j)
+                    self.assertNotIn('usageSteps',j)
+                    self.assertFalse(j['resolution']['blocks'][-1]['accepted'])
+                    self.assertTrue((gate/('ready-'+str(index))).exists())
+                    self.assertFalse((gate/('release-'+str(index))).exists())
+                    self.assertEqual(len((root/'calls').read_text()),index+1)
+                    self.assertNotIn('resolutionPreview',json.loads((root/'data'/(start_id+'.json')).read_text()))
+                    thumbnail=url+'/resolution-preview/'+start_id+'/'+str(ordinal-1)+'.jpg'
+                    with urlopen(thumbnail,timeout=5) as response:
+                        self.assertEqual(response.headers['Content-Type'],'image/jpeg')
+                        self.assertEqual(response.headers['Cache-Control'],'no-store')
+                        picture=Image.open(io.BytesIO(response.read()))
+                        self.assertLessEqual(max(picture.size),512)
+                    return thumbnail
+                time.sleep(.05)
+            self.fail('Draft was not published before usage')
+
+        start_id=started['id']
+        previews=[]
+        for index in range(total,total+4):
+            previews.append(draft_after(index,index-total+1))
+            (gate/('release-'+str(index))).touch()
+        done=wait(started,'done')
+        self.assertNotIn('resolutionPreview',done)
+        self.assertIn('image',done)
+        self.assertEqual(len(done['usageSteps']),4)
+        enabled=inputs()[total:total+4]
+        self.assertEqual([(a['main'],a['overview']) for a in enabled],[(a['main'],a['overview']) for a in disabled])
+        self.assertEqual([a['refs'] for a in enabled],[2,3,3,3])
+        self.assertEqual(done['resolution']['stats'],dict(firstPass=4,tiles=4,retries=0,guidedCalls=3))
+        self.assertEqual([b['side'] for b in done['resolution']['blocks'][3]['attempts'][0]['neighborBands']],['左侧','上侧'])
+        for address in previews:
+            with self.assertRaises(HTTPError) as gone:urlopen(address,timeout=5)
+            self.assertEqual(gone.exception.code,404)
+        total+=4
+
+        gate.rename(root/'held-gate')
+        # The second cell requires two additional calls, then passes and no other
+        # cells are restarted. Observe the bound via real CLI invocations.
+        (root/'misalign').write_text(f'{total+1},{total+2}')
+        done=wait(api('run',dict(req,resolution=dict(tiles=8,neighborGuide=True))),'done')
+        blocks=done['resolution']['blocks']
+        self.assertEqual([len(b['attempts']) for b in blocks],[1,3,1,1,1,1,1,1])
+        self.assertFalse(blocks[0]['attempts'][0].get('neighborBands'))
+        self.assertEqual([a['neighborBands'] for a in blocks[1]['attempts']],[blocks[1]['attempts'][0]['neighborBands']]*3)
+        self.assertEqual(done['resolution']['stats']['retries'],2)
+        self.assertEqual(done['resolution']['stats']['firstPass'],7)
+        self.assertEqual(blocks[1]['selectedAttempt'],3)
+        self.assertFalse(done['resolution']['degraded'])
+        self.assertEqual(len(done['usageSteps']),10)
+        total+=10
+        self.assertEqual(len((root/'calls').read_text()),total)
+        # Three incompatible returns. Use the better first image (not the last
+        # reply), keep the first cell, and still finish the remaining cells.
+        (root/'weak').write_text(str(total+1))
+        (root/'misalign').write_text(f'{total+2},{total+3}')
+        degraded=wait(api('run',dict(req,resolution=dict(tiles=4,neighborGuide=True))),'done')
+        self.assertNotIn('warning',degraded)
+        self.assertTrue(degraded['resolution']['degraded'])
+        self.assertTrue(any(i['kind']=='side' for i in degraded['resolution']['issues']))
+        self.assertEqual(degraded['resolution']['blocks'][1]['placement'],'grid')
+        self.assertEqual(degraded['resolution']['blocks'][1]['selectedAttempt'],1)
+        self.assertEqual(len(degraded['resolution']['blocks'][-1]['attempts']),1)
+        self.assertEqual([a['fromIndex'] for a in degraded['resolution']['blocks'][3]['attempts'][0]['neighborBands']],[2])
+        self.assertTrue(all(b['accepted'] for b in degraded['resolution']['blocks']))
+        self.assertIn('image',degraded)
+        self.assertEqual(len(degraded['usageSteps']),6)
+        total+=6
+        self.assertEqual(len((root/'calls').read_text()),total)
+
+        # When the base request fails, do not retry a transport failure or
+        # produce a complete-looking composition without real pixels.
+        (root/'missing').write_text(str(total))
+        failed=wait(api('run',dict(req,resolution=dict(tiles=8))),'error')
+        self.assertNotIn('image',failed)
+        self.assertNotIn('resolutionPreview',failed)
+        self.assertIn('1 行 1 列',failed['msg'])
+        self.assertIn('未提交剩余分块',failed['msg'])
+        self.assertEqual(len(list((root/'data').glob('*.png'))),6)
+        self.assertFalse(list((root/'data').glob('*.jpg')))
+        total+=1
+        self.assertEqual(len((root/'calls').read_text()),total)
+
+        (root/'held-gate').rename(gate)
+        started=api('run',dict(req,resolution=dict(tiles=2)))
+        start_id=started['id']
+        watched='jobs/'+start_id
+        canceled_preview=draft_after(total,1)
+        api('cancel',dict(id=start_id))
+        canceled=wait(started,'cancel')
+        self.assertNotIn('image',canceled)
+        self.assertNotIn('resolutionPreview',canceled)
+        with self.assertRaises(HTTPError) as gone:urlopen(canceled_preview,timeout=5)
+        self.assertEqual(gone.exception.code,404)
+
+        # Larger tiers exercise all actual queue steps and the two-digit thumbnail route.
+        (root/'same-framing').touch()
+        total+=1
+        portrait=scene().resize((720,960))
+        for count,expected_grid in ((16,[4,4]),(24,[4,6]),(32,[4,8])):
+            with self.subTest(count=count):
+                target=total+count-1
+                (root/'hold-only').write_text(str(target))
+                started=api('run',dict(req,refs=[data_url(portrait)],resolution=dict(tiles=count)))
+                start_id=started['id']
+                watched='jobs/'+start_id
+                # Existing fixture files can add timing variation; no partial final during the held last tile.
+                deadline=time.monotonic()+40
+                while not (gate/('ready-'+str(target))).exists() and time.monotonic()<deadline:
+                    time.sleep(.06)
+                thumbnail=draft_after(target,count)
+                for invalid_index in (32,99):
+                    with self.assertRaises(HTTPError) as wrong_slot:
+                        urlopen(url+'/resolution-preview/'+start_id+'/'+str(invalid_index)+'.jpg',timeout=5)
+                    self.assertEqual(wrong_slot.exception.code,404)
+                (gate/('release-'+str(target))).touch()
+                final=wait(started,'done')
+                result=final['resolution']
+                self.assertEqual(result['grid'],expected_grid)
+                self.assertEqual(len(final['usageSteps']),count)
+                self.assertEqual(len(result['blocks']),count)
+                self.assertTrue(all(len(b['attempts'])==1 and b['accepted'] for b in result['blocks']))
+                self.assertEqual(result['stats']['retries'],0)
+                w,h=result['outputSize']
+                self.assertLessEqual(w*h,resolution.MAX_PIXELS)
+                self.assertTrue(result['seamBands'])
+                self.assertTrue(all(0<=x<X<=w and 0<=y<Y<=h for _,x,y,X,Y in result['seamBands']))
+                saved=json.loads((root/'data'/(start_id+'.json')).read_text())
+                self.assertEqual(saved['resolution']['seamBands'],result['seamBands'])
+                with self.assertRaises(HTTPError) as gone:urlopen(thumbnail,timeout=5)
+                self.assertEqual(gone.exception.code,404)
+                total+=count
+                self.assertEqual(len((root/'calls').read_text()),total)
+
+
+if __name__=='__main__':
+    unittest.main()

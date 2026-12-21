@@ -2,13 +2,15 @@ const fs=require('fs'),assert=require('node:assert/strict')
 const root=require('node:path').resolve(__dirname,'..')
 const frontend=root+'/frontend'
 const js=fs.readFileSync(frontend+'/app.js','utf8')
+const htmlEscape=eval(js.match(/^const esc=(.+)$/m)[1])
 const nodeLibrary=require('node:child_process').execFileSync('python3',
  ['-B','-c','from backend.node_library import builtin_script;print(builtin_script().decode())'],{cwd:root,encoding:'utf8'})+
  fs.readFileSync(frontend+'/node-library.js','utf8')
 {
  const {nodeRegistry,bundledNodes:pack,newerNodes}=eval('"use strict";'+nodeLibrary+'\n;({nodeRegistry,bundledNodes,newerNodes})')
  const {kinds}=nodeRegistry(pack)
- assert.equal(Object.keys(kinds).length,16)
+ assert.equal(Object.keys(kinds).length,17)
+ assert.deepEqual(kinds.resolution.slice(4),['i',['i']])
  assert.equal(newerNodes(pack.version),false)
  assert.throws(()=>newerNodes('1.2'),/版本无效/)
  const changeGen=change=>({...pack,nodes:{...pack.nodes,gen:{...pack.nodes.gen,...change}}})
@@ -82,8 +84,141 @@ eval(studio+'\n'+library+'\n'+js.slice(js.indexOf('const originalPreviews='),js.
  js.slice(js.indexOf('const genInputTips='),js.indexOf('const nodeTip='))+
  js.slice(js.indexOf('function valid('),js.indexOf('function connect('))+
  js.slice(js.indexOf('function restore(graph)'),js.indexOf('const tabBar='))+
+ js.match(/^function isGif\(.+$/m)[0]+'\n'+
  js.slice(js.indexOf('function compile('),js.indexOf('async function run('))+`
+const esc=htmlEscape,icon=()=>'<svg></svg>'
 let g=template()
+{
+ const ref=node('ref',0,0,1),scale=node('resolution',350,0,2),view=node('view',760,0,3)
+ const graph={name:'分辨率',ns:[ref,scale,view],links:[[1,2,0],[2,3,0]]}
+ ref.src='data:image/png;base64,eA=='
+ for(const count of [2,4,8,16,24,32]){
+  scale.resolutionTiles=count+' 张'
+  const [task]=compile(graph,scale.id)
+  assert.deepEqual(task.resolution,{tiles:count,neighborGuide:true})
+  assert.deepEqual(task.sources,[ref.src])
+  assert.equal(task.alpha,false)
+ }
+ assert.equal(nodeDefs.resolution.icon,'stitch')
+ assert.match(nodeDefs.resolution.render(scale,()=>''),/邻边参考/)
+ scale.resolutionGuide=false
+ assert.equal(compile(graph,scale.id)[0].resolution.neighborGuide,false)
+ assert.doesNotMatch(nodeDefs.resolution.render(scale,()=>''),/每块|各调用|最多重试/)
+ assert.doesNotMatch(nodeDefs.resolution.render(scale,()=>''),/本地保真|4K|输出尺寸/)
+ const legacy=structuredClone(graph),old=legacy.ns[1]
+ delete old.resolutionTiles
+ old.resolutionMode='本地保真'
+ old.resolutionTarget='长边 4K'
+ restore(legacy)
+ assert.equal(old.resolutionTiles,'请选择')
+ assert.equal(old.resolutionMode,undefined)
+ assert.equal(old.resolutionTarget,undefined)
+ assert.throws(()=>compile(legacy,old.id),/请先选择分块数量/)
+ ref.src='data:image/gif;base64,eA=='
+ assert.throws(()=>compile(graph,scale.id),/仅支持静态图/)
+ graph.links.shift()
+ assert.throws(()=>compile(graph,scale.id),/连接一张静态原图/)
+ graph.ns.push(node('view',760,290,4));graph.links.push([2,4,0])
+ assert.throws(()=>valid(graph),/只直接连接一个预览/)
+}
+for(const [name,inputs] of Object.entries(exampleInputs)){
+ const t=templates.find(item=>item.name===name)
+ assert.ok(t,'示例工作流不存在：'+name)
+ const graph=template(t)
+ const targets=graph.ns.filter(n=>n.k==='ref'||n.k==='album'||(n.k==='extract'&&!graph.links.some(([,to])=>to===n.id)))
+ assert.equal(targets.length,inputs.length,name+' 的素材数量不匹配')
+ inputs.flat().forEach(file=>assert.ok(fs.existsSync(frontend+'/example-inputs/'+file),name+' 缺少素材 '+file))
+}
+require('node:test').test('album renders every thumbnail in input order',()=>{
+ const previewURL=src=>'blob:'+src,esc=s=>s,icon=()=>'<svg></svg>'
+ const render=eval(js.slice(js.indexOf('function albumThumbnails('),js.indexOf('function content('))+';albumThumbnails')
+ assert.equal(render([]),'')
+ const markup=render(['first','second','third','fourth'])
+ assert.deepEqual(Array.from(markup.matchAll(/data-index="([0-9])"[^>]*><img[^>]*src="blob:([^"]+)"/g),m=>m.slice(1)),
+  [['0','first'],['1','second'],['2','third'],['3','fourth']])
+ assert.deepEqual(Array.from(markup.matchAll(/data-act="albumRemove" data-index="([0-9])"/g),m=>m[1]),['0','1','2','3'])
+ const gaps=render(['first',undefined,'third','fourth'],3)
+ assert.match(gaps,/data-act="albumFill" data-index="1"/)
+ assert.doesNotMatch(gaps,/fourth/)
+})
+require('node:test').test('all built-in demos fit their input/step/output cards and never seed generated results',async()=>{
+ const mockImage=path=>'data:image/'+(path.endsWith('.gif')?'gif':path.endsWith('.png')?'png':'jpeg')+';base64,'+Buffer.from(path).toString('base64')
+ const size=n=>[nodeWidth(n),({ref:n.src?460:122,extract:n.src?530:215,album:n.images?.length?380:160,gen:440,view:245,series:450,psd:340})[n.k]||220]
+ let withAssets=0
+ for(const t of templates){
+  const graph=await exampleGraph(t,async path=>{
+   assert.ok(fs.existsSync(frontend+'/'+path),t.name+' 缺少 '+path)
+   return mockImage(path)
+  })
+  checkDemo(graph)
+  for(const [a,b] of graph.links)assert.ok(graph.ns.some(n=>n.id===a)&&graph.ns.some(n=>n.id===b))
+  for(const n of graph.ns.filter(n=>n.k==='view'))assert.ok(!n.sample&&!n.src,t.name+' 的预览被误用为输入')
+  if(exampleInputs[t.name]||t.exampleAsset)withAssets++
+  if(t.format==='PSD'){
+   assert.ok(graph.ns.find(n=>n.k==='ref').src)
+   assert.deepEqual(graph.links,[[1,2,0]])
+  }else{
+   const plan=compile(graph)
+   await checkStyleInputs(graph,plan)
+   assert.ok(plan.every(task=>task.prompt.trim()),t.name+' 缺少可运行提示词')
+   if(t.recipe==='ui-recreate'){
+    assert.equal(plan[0].uiTask.spec,'original')
+    assert.deepEqual(plan[0].sources,t.uiReference?[mockImage('example-inputs/ui-demo.png')]:[])
+    assert.equal(plan[0].ratioFrom,graph.ns.find(n=>n.k==='ref').id)
+    assert.match(plan[0].prompt,/原图设计规范/)
+    assert.doesNotMatch(plan[0].prompt,/移动浏览器|Windows Fluent/)
+    const stale=structuredClone(graph)
+    stale.ns.find(n=>n.k==='ref').src='data:image/png;base64,AAAA'
+    await assert.rejects(checkStyleInputs(stale,compile(stale)),/原图已变化/)
+   }
+   if(t.recipe==='repaint'){
+    assert.match(plan[0].prompt,/涂抹.*细白釉线/)
+    assert.strictEqual(graph.ns.find(n=>n.k==='ref').edit.items.length,1)
+   }
+   if(t.recipe==='expand')assert.match(plan[0].prompt,/右侧 555 px.*1200×800/)
+   if(t.name==='同场景四季变换')assert.equal(plan.length,4)
+  }
+  if(t.recipe==='album'){
+   const album=graph.ns.find(n=>n.k==='album'),gen=graph.ns.find(isGenerator)
+   assert.deepEqual(album.images,['landscape.jpg','cup.jpg','scene.jpg'].map(n=>mockImage('example-inputs/'+n)))
+   const styleRef=graph.ns.find(n=>n.k==='ref')
+   const extract=graph.ns.find(n=>n.k==='extract')
+   assert.equal(styleRef.src,mockImage('example-inputs/watercolor.jpg'))
+   assert.deepEqual(graph.links.filter(([,to])=>to===extract.id),[[styleRef.id,extract.id,0]])
+   assert.deepEqual(graph.links.filter(([from])=>from===extract.id),[[extract.id,gen.id,1]])
+   assert.equal(Number(gen.batch),3)
+   assert.deepEqual(previewIds(graph,gen.id).map(id=>graph.ns.find(n=>n.id===id).title),['第 1 张预览','第 2 张预览','第 3 张预览'])
+  }
+  if(t.name==='静图转 GIF')assert.equal(graph.ns.find(n=>n.k==='ref').src,mockImage('example-inputs/seaside-flag.jpg'))
+  if(t.recent)assert.ok(graph.ns.some(n=>n.k==='recent')&&!graph.ns.some(n=>n.k==='ref'))
+  const oldLinks=JSON.stringify(graph.links)
+  arrangeExample(graph,size)
+  const byId=new Map(graph.ns.map(n=>[n.id,n]))
+  assert.equal(JSON.stringify(graph.links),oldLinks,'排版不得改变连线和输出顺序')
+  for(const [a,b] of graph.links){
+   const from=byId.get(a),to=byId.get(b)
+   assert.ok(from.x+size(from)[0]<to.x,t.name+' 反向连线 '+a+' → '+b)
+  }
+  for(let i=0;i<graph.ns.length;i++)for(const b of graph.ns.slice(i+1)){
+   const a=graph.ns[i],[aw,ah]=size(a),[bw,bh]=size(b)
+   assert.ok(a.x+aw<=b.x||b.x+bw<=a.x||a.y+ah<=b.y||b.y+bh<=a.y,t.name+' 节点重叠 '+a.id+' / '+b.id)
+  }
+  if(t.recipe==='prompt-series'){
+   const views=graph.ns.filter(n=>n.k==='view')
+   for(const a of views)for(const b of views.filter(n=>n.id>a.id)){
+    const [aw]=size(a),[bw]=size(b)
+    assert.ok(a.x+aw<=b.x||b.x+bw<=a.x||a.y+aw+220<=b.y||b.y+bw+220<=a.y,
+              t.name+' 出图后预览不得重叠')
+   }
+  }
+  for(const k of ['text','keep','avoid','extra','next'])
+   if(t[k])assert.ok(t[k].length<=(t.sourceUrl?200:72),t.name+' 的 '+k+' 过长')
+ }
+ assert.equal(withAssets,17)
+ const changed={...templates.find(t=>t.name==='参考图编辑'),refs:['第一张图','第二张图']}
+ const graph=await exampleGraph(changed,()=>{throw Error('不应套用旧模板素材')})
+ assert.equal(graph.ns.filter(n=>n.k==='ref').length,2)
+})
 const migrationNotices=[]
 const toast=message=>migrationNotices.push(message)
 const active={feedback:new Map()}
@@ -139,7 +274,7 @@ checkAnalysis('成年女性交叉双臂，肤色自然，裸粉色背景，蓝�
  assert.equal(task().targetRatio,undefined)
  assert.deepEqual(task().sources,[ref.src])
  assert.match(task().prompt,/逻辑画布宽 390/)
- assert.match(task().prompt,/优先于.*参考图/)
+ assert.match(task().prompt,/平台值仅补未指定项/)
  graph.links.pop()
  gen.uiRatio='自定义'
  gen.uiPixels='9:21'
@@ -187,12 +322,116 @@ checkAnalysis('成年女性交叉双臂，肤色自然，裸粉色背景，蓝�
    assert.equal(task.uiSource,description.text)
    assert.doesNotMatch(task.prompt,/480×1040|20px/)
    assert.ok(task.prompt.includes('逻辑画布宽 '+width)&&task.prompt.includes('实际画面宽度 ÷ '+width))
-   assert.ok(task.prompt.includes('页面标题和主名称 '+title+'，分区标题 '+heading+'，正文、对话和按钮文字 '+body+'，属性标签和辅助文字 '+caption))
-   assert.match(task.prompt,/优先于原稿、反推描述/)
+   assert.match(task.prompt,/采用原稿指定的字级、字重及行高/)
+   assert.doesNotMatch(task.prompt,/页面标题和主名称 \d/)
+   assert.match(task.prompt,/字号、字重、颜色与可见文案优先/)
+   assert.doesNotMatch(task.prompt,/优先于原稿/)
    assert.match(task.prompt,/主体插画和界面组件.*只作用于对应组件.*保留 2D/)
    if(smart)assert.deepEqual(task.uiLayout.sizes,[title,heading,body,caption])
    else assert.equal(task.uiLayout,undefined)
   }
+ }
+}
+{
+ const ref={...node('ref',0,0,1),src:'data:image/png;base64,AAAA',role:'UI 布局'}
+ const description={...node('describe',0,0,2),describeMode:'UI 复刻'}
+ const gen={...node('gen',0,0,3),uiType:'电脑 UI',uiSmart:true}
+ const graph={ns:[ref,description,gen],links:[[1,2,0],[2,3,0],[1,3,3]]}
+ const compileRecreation=()=>compile(graph,3)[0]
+ assert.throws(compileRecreation,/请先在「UI 复刻」节点点「反推提示词」/)
+ description.text='应用区 2 行 × 2 列。原文：Claude、ChatGPT'
+ const plain=compileRecreation()
+ assert.match(plain.prompt,/UI 复刻：.*不重新排版/)
+ assert.match(plain.prompt,/应用区 2 行 × 2 列。原文：Claude、ChatGPT/)
+ assert.deepEqual(plain.sources,[])
+ assert.equal(plain.ratioFrom,1)
+ assert.equal(plain.uiSource,undefined)
+ assert.equal(plain.uiLayout,undefined)
+ assert.equal(plain.uiPreserve,undefined)
+ description.text+='\\n【原图设计规范】\\n字级｜说明：12px、单行不换行\\n图标｜应用：框约 40×40px'
+ const specified=compileRecreation()
+ assert.match(specified.prompt,/按下文【原图设计规范】优先锁定字号/)
+ assert.match(specified.prompt,/字级｜说明：12px、单行不换行/)
+ assert.match(specified.prompt,/图标｜应用：框约 40×40px/)
+ assert.match(specified.prompt,/图标等比置入原框/)
+ assert.deepEqual(specified.sources,[])
+ assert.equal(specified.outputSize,undefined)
+ assert.equal(specified.uiLayout,undefined)
+ assert.deepEqual(specified.uiTask,{kind:'recreate',spec:'legacy',version:null})
+ for(const type of Object.keys(uiPlatforms)){
+  gen.uiType=type
+  assert.equal(compileRecreation().uiSource,undefined)
+  assert.equal(compileRecreation().uiLayout,undefined)
+ }
+ gen.uiExact=true
+ assert.throws(compileRecreation,/没有可完整绘制的平面排版/)
+ description.uiDraft={version:2,sourceSize:[1920,1032],sourceKey:'A'.repeat(43)+'=',updatedAt:1,hasDesign:true,flatPlan:{supported:true}}
+ const exact=compileRecreation()
+ assert.equal(exact.uiExact,true)
+ assert.deepEqual(exact.uiPlan.sourceSize,[1920,1032])
+ assert.deepEqual(exact.uiChecks,[description.id])
+ graph.links.push([1,3,2])
+ assert.throws(compileRecreation,/不使用参考图/)
+ graph.links.pop()
+ gen.uiExact=false
+ graph.links.push([1,3,2])
+ const image=compileRecreation()
+ assert.deepEqual(image.sources,[ref.src])
+ assert.doesNotMatch(image.prompt,/不复制原图文案/)
+ assert.match(image.prompt,/核对与原稿对应的布局和可辨原文/)
+ for(const legacy of ['手机 App · iOS','手机 App · Android']){
+  const prior=structuredClone(graph),d=prior.ns[1]
+  d.describeUiType=legacy
+  d.uiDraft.uiType=legacy
+  const saved=restore(prior),migrated=saved.ns[1]
+  assert.equal(migrated.describeMode,'UI 复刻')
+  assert.equal(migrated.describeUiType,'手机 App')
+  assert.equal(migrated.uiDraft.uiType,'手机 App')
+  assert.equal(migrated.text,description.text)
+  assert.equal(uiDraftTypeChanged(migrated),false)
+  assert.equal(compile(saved,3)[0].prompt,image.prompt)
+ }
+ description.describeUiType='手机 App'
+ assert.equal(compileRecreation().uiSource,undefined)
+ assert.equal(compileRecreation().prompt,image.prompt)
+ const saved=restore(structuredClone(graph))
+ assert.throws(()=>valid({...saved,ns:saved.ns.map(n=>n.k==='describe'?{...n,describeUiType:'其他'}:n)}),/UI 类型无效/)
+ delete description.describeMode
+ assert.equal(restore(structuredClone(graph)).ns[1].describeMode,'通用反推')
+ assert.match(compileRecreation().prompt,/尊重原稿已指定的排版/)
+}
+{
+ assert.deepEqual(Object.keys(uiPlatforms),['手机 App','桌面 App','手机网页','桌面网页'])
+ const text={...node('text',0,0,1),text:'音乐播放器'}
+ const cases=[
+  ['电脑 UI',undefined,'桌面网页','桌面 Web',1440,900,12,/桌面浏览器网页内容区/],
+  ['电脑 UI','Web','桌面网页','桌面 Web',1440,900,12,/桌面浏览器网页内容区/],
+  ['电脑 UI','macOS','桌面 App','macOS',1440,900,11,/原生 macOS 工具栏/],
+  ['电脑 UI','Windows','桌面 App','Windows',1440,900,12,/Windows Fluent/],
+  ['手机 UI',undefined,'手机 App','iOS',390,844,13,/iOS 导航与安全区/],
+  ['手机 UI','Android','手机 App','Android',360,800,12,/Material 3/],
+  ['手机 UI','微信小程序','手机 App','微信小程序',375,812,12,/微信右上角胶囊/],
+  ['手机 UI','Web','手机网页','移动 Web',390,844,12,/4 栏响应式网格/]
+ ]
+ for(const [prior,uiPlatform,type,platform,width,height,caption,phrase] of cases){
+  const gen={...node('gen',0,0,2),uiType:prior,uiPlatform,uiSmart:true,uiCopy:'智能精简'}
+  const graph={ns:[text,gen],links:[[1,2,0]]}
+  const original=compile(graph)[0]
+  const saved=restore(structuredClone(graph))
+  assert.equal(saved.ns[1].uiType,type)
+  assert.equal(uiSpec(saved.ns[1]).platform,platform)
+  const replay=compile(saved)[0]
+  assert.equal(replay.prompt,original.prompt)
+  assert.deepEqual([replay.uiLayout.width,replay.uiLayout.height,replay.uiLayout.sizes[3]],[width,height,caption])
+  assert.equal(replay.uiLayout.limit,type.startsWith('手机')?16:28)
+  assert.match(replay.prompt,phrase)
+  saved.ns[1].uiExact=true
+  saved.ns[1].uiSmart=false
+  const exact=compile(saved)[0]
+  assert.equal(exact.uiExact,true)
+  assert.ok(exact.uiLayout)
+  assert.equal(exact.uiPlan,undefined)
+  assert.deepEqual(exact.sources,[])
  }
 }
 {
@@ -369,6 +608,11 @@ const N=id=>g.ns.find(n=>n.id===id)
  assert.equal(depth.rebuild,'depthImage')
  assert.deepEqual(depth.depthLevels,{blur:5,outline:5})
  assert.deepEqual(direct.depthLevels,depth.depthLevels)
+ assert.equal(depth.preserveDetail,undefined)
+ b.preserveDetail=true
+ assert.equal(compile(graph,4)[0].preserveDetail,true)
+ assert.throws(()=>valid({...graph,ns:[{...b,preserveDetail:'yes'}]}),/保留细节选项无效/)
+ b.preserveDetail=false
  b.depthLevels={blur:2,outline:9}
  assert.deepEqual(compile(graph,4)[0].depthLevels,{blur:2,outline:9})
  for(const blur of [0,11,2.5,'3'])assert.throws(()=>valid({...graph,ns:[{...b,depthLevels:{blur,outline:4}}]}),/强度无效/)
@@ -521,7 +765,11 @@ function checkDemo(graph){
 function demo(name){
  const graph=JSON.parse(fs.readFileSync(root+'/演示/'+name+'.json','utf8'))
  assert.equal(graph.name,name)
- graph.ns=graph.ns.map(n=>Object.assign(node(n.k,n.x,n.y,n.id),n))
+ graph.ns=graph.ns.map(n=>{
+  const imported=Object.assign(node(n.k,n.x,n.y,n.id),n)
+  if(n.k==='style'&&!n.presetPending&&Object.hasOwn(n,'text'))imported.presetPending=false
+  return imported
+ })
  checkDemo(graph)
  return graph
 }
@@ -759,6 +1007,34 @@ g=template()
 g.ns[2].batch='2'
 g.ns[2].alpha='透明'
 assert.equal(compile(g)[1].alpha,true)
+{
+ const batch=template(templates.find(t=>t.name==='连续分镜生成'))
+ const previews=batch.ns.filter(n=>n.k==='view')
+ assert.deepEqual(previews.map(n=>n.title),Array.from({length:9},(_,i)=>'第 '+(i+1)+' 张预览'))
+ assert.deepEqual(previews.slice(0,5).map(n=>n.y),[0,740,0,740,0])
+ assert.equal(new Set(previews.map(n=>n.x)).size,3)
+ const gen=node('gen',100,200,1),graph={ns:[gen],links:[]}
+ for(let count=1;count<=8;count++){
+  const placed=structuredClone(graph.ns.slice(1))
+  gen.batch=String(count)
+  syncPreviews(graph,gen)
+  assert.deepEqual(graph.ns.slice(1,count),placed)
+  assert.deepEqual(previewIds(graph,1),graph.ns.slice(1).map(n=>n.id))
+  const view=graph.ns.at(-1)
+  assert.equal(new Set(graph.ns.slice(1).map(n=>n.x)).size,Math.ceil(count/2))
+  for(const other of placed)assert.ok(Math.abs(view.x-other.x)>=nodeWidth(other)||Math.abs(view.y-other.y)>=664)
+ }
+ const saved=restore(structuredClone(batch))
+ assert.deepEqual(saved.ns.map(n=>[n.x,n.y]),batch.ns.map(n=>[n.x,n.y]))
+ const moved=saved.ns.find(n=>n.k==='view')
+ moved.x+=73
+ moved.y+=82
+ const custom=structuredClone(saved.ns)
+ const generator=saved.ns.find(n=>n.k==='gen')
+ generator.batch='6'
+ syncPreviews(saved,generator)
+ assert.deepEqual(saved.ns.filter(n=>n.k==='view').slice(0,9),custom.filter(n=>n.k==='view'))
+}
 let n=node('gen',0,0,6)
 g.ns.unshift(n);g.links.push([1,6,0],[3,6,2])
 assert.deepEqual(compile(g).map(t=>t.id),[3,3,6])
@@ -784,7 +1060,7 @@ g=template()
 g.ns.push(node('view',0,0,7))
 g.links.push([7,3,2])
 assert.throws(()=>compile(g,3),{nodeId:3,sourceId:7})
-g=template(templates.find(t=>t.name=='背景替换'));assert.throws(()=>compile(g),{message:/选择参考图/,nodeId:3,sourceId:2})
+g=template(templates.find(t=>t.name=='参考图编辑'));assert.throws(()=>compile(g),{message:/选择参考图/,nodeId:3,sourceId:2})
 g.ns[1].src='data:image/png;base64,AAAA'
 assert.equal(compile(g)[0].sources.length,1)
 g.links.push([2,3,0]);assert.throws(()=>compile(g),/同类型/)
@@ -821,21 +1097,147 @@ for(const p of presets){
  const pending=template()
  assert.throws(()=>compile(pending),{nodeId:2,message:/尚未加载/})
  const manual={...pending.ns[1],text:'新输入的手写风格',presetPending:false}
- useCatalog(fixture)
+ const oldGallery=presets
+ useCatalog({...fixture,presets:[]},0,[{...fixture.presets[0],text:'伪造的旧版同名风格'}])
+ assert.ok(styleByName.has('贴纸风')&&styleByName.has('瑞士平面')&&styleByName.has('图标集'),'旧画布仍可解析旧风格')
+ const saved=template({name:'旧模板示例',text:'旧图',style:'复古旅行海报'})
+ assert.match(compile(saved)[0].prompt,/复古旅行海报/)
+ for(const t of templates.filter(t=>t.style)){
+  const offline=template(t)
+  for(const ref of offline.ns.filter(n=>n.k==='ref'))ref.src=originalImage
+  const plan=compile(offline)
+  for(const [i,field] of ['style','compare'].filter(key=>t[key]).entries()){
+   const text=t[field+'Fallback']
+   const n=offline.ns.filter(n=>n.k==='style')[i]
+   assert.equal(n.style,'自定义',t.name)
+   assert.ok(text?.trim()&&plan[i].prompt.includes('风格：'+text),t.name)
+   assert.doesNotMatch(plan[i].prompt,/伪造的旧版同名风格/)
+   if(t.recipe==='prompt-series')assert.ok(plan.every(task=>task.prompt.includes(text)))
+  }
+ }
+ const firstRun=template()
+ const offlineText=firstRun.ns[1].text
+ const unknown=template({name:'远程案例',text:'场景示例',style:'案例测试'})
+ assert.throws(()=>compile(unknown),{nodeId:2,message:/尚未加载/})
+ useCatalog(fixture,0,[])
  assert.equal(resolvePreset(manual),false)
  assert.equal(resolvePreset(existing),false)
  assert.equal(resolvePreset(pending.ns[1]),true)
  assert.equal(pending.ns[1].text,styleByName.get(pending.ns[1].style).text)
+ assert.equal(resolvePreset(unknown.ns[1]),true)
+ assert.ok(compile(unknown)[0].prompt.includes('风格：远程案例描述'))
+ assert.equal(resolvePreset(firstRun.ns[1]),false)
+ assert.equal(firstRun.ns[1].text,offlineText)
+ assert.equal(template().ns[1].text,'测试描述 '+pending.ns[1].style)
+ assert.equal(presets.length,oldGallery.length)
+}
+{
+ const markup=eval(js.slice(js.indexOf('function resolutionSeamMarkup('),js.indexOf('function openImg('))+';resolutionSeamMarkup')
+ const detail={outputSize:[500,400],seamBands:[[0,110,0,150,400],[1,150,240,500,270]]}
+ assert.match(markup(detail,500,400),/viewBox="0 0 500 400".*hidden/)
+ assert.match(markup(detail,500,400),/M130 0V400M150 255H500/)
+ assert.equal(markup(detail,499,400),'')
+ assert.equal(markup({outputSize:[500,400]},500,400),'')
+ assert.equal(markup({...detail,seamBands:[[0,110,0,501,400]]},500,400),'')
+ assert.equal(markup({...detail,seamBands:[[0,'unsafe',0,200,400]]},500,400),'')
 }
 assert.equal(new Set(templates.map(t=>t.name)).size,templates.length)
-assert.equal(new Set(templates.filter(t=>t.recipe).map(t=>t.recipe)).size,7)
-for(const t of templates){
+assert.equal(templates.length,26)
+assert.equal(new Set(templates.filter(t=>t.recipe).map(t=>t.recipe)).size,8)
+assert.ok(templates.every(t=>!t.sourceUrl&&!t.group.startsWith('Vane ')))
+assert.deepEqual(templates.filter(t=>t.group==='UI 界面设计').map(t=>t.name),[
+ 'UI 复刻 (仅用提示词)','UI 复刻 (保留参考图)','桌面设计图','移动端设计图'])
+{
+ const collection=JSON.parse(fs.readFileSync(frontend+'/style-catalog.json','utf8'))
+ const prior={name:'旧预设',text:'旧笔触与保留的提示词',kind:'旧库',group:'测试',image:'a'.repeat(64)}
+ const cover='f'.repeat(64)
+ useCatalog(collection,0,[...fixture.presets,prior],{[collection.presets[0].image]:cover})
+ assert.equal(node('style',0,0,1).style,'01 雪山留白')
+ assert.equal(presets.length,250)
+ const defaults=new Map(collection.presets.map(p=>[p.name,p]))
+ let demoLinks=0
+ for(const t of templates.filter(t=>t.style)){
+  const graph=template(t)
+  for(const n of graph.ns.filter(n=>n.k==='ref'))n.src=originalImage
+  const plans=compile(graph)
+  for(const [i,field] of ['style','compare'].filter(key=>t[key]).entries()){
+   const p=defaults.get(t[field])
+   const n=graph.ns.filter(n=>n.k==='style')[i]
+   assert.ok(p?.url&&p.image.length===64,t.name+' 引用已离开当前图库')
+   assert.equal(n.style,p.name)
+   assert.equal(n.text,p.text)
+   assert.equal(t[field+'Fallback'],p.text)
+   assert.equal(n.presetSource,true)
+   assert.equal(n.presetPending,false)
+   assert.ok(plans[i].prompt.includes('风格：'+p.text))
+   assert.ok(!plans[i].prompt.includes(p.name)&&!plans[i].prompt.includes(p.image))
+   if(t.recipe==='prompt-series')assert.ok(plans.every(task=>task.prompt.includes(p.text)))
+   demoLinks++
+  }
+ }
+ assert.equal(demoLinks,10)
+ assert.ok(!templates.find(t=>t.name==='模块化提示词生图').style)
+
+ assert.deepEqual(styleCategories,collection.categories)
+ for(const kind of styleCategories)assert.ok(galleryItems(kind,[],[]).every(p=>p.kind===kind))
+ assert.equal(presets[0].originalImage,'local-previews/'+cover+'.webp')
+ assert.match(styleButton({style:presets[0].name}),/original-cover/)
+ assert.match(styleThumbnail(presets[0],true),/data-original-only/)
+ assert.doesNotMatch(styleThumbnail(presets[0],true),/data-fallback/)
+ assert.ok(!styleThumbnail(presets[0],true).includes('styles/'))
+ assert.match(styleThumbnail(presets[1],true),/暂无原图/)
+ assert.doesNotMatch(styleThumbnail(presets[1],true),/<img/)
+ assert.equal(localPreviewURL('../style.webp'),'')
+ assert.equal(styleByName.get(prior.name).text,prior.text)
+ const nameOnly=restore({ns:[{k:'style',style:prior.name}]}).ns[0]
+ assert.equal(nameOnly.presetPending,true)
+ assert.equal(resolvePreset(nameOnly),true)
+ assert.equal(nameOnly.text,prior.text)
+ assert.ok(!galleryItems('全部',[],[]).some(p=>p.name===prior.name))
+ assert.equal(galleryItems('最近使用',[],[prior.name])[0].text,prior.text)
+ assert.equal(galleryItems('收藏',[{key:'test',name:'旧收藏',text:prior.text}],[])[0].text,prior.text)
+ const graph=template(templates.find(t=>t.name==='文生图'))
+ setStyle(graph.ns.find(n=>n.k==='style'),presets[0].name)
+ const [task]=compile(graph)
+ assert.deepEqual(task.sources,[])
+ assert.ok(task.prompt.includes(presets[0].text)&&!task.prompt.includes(presets[0].url)&&!task.prompt.includes(cover))
+ for(const repo of ['xianyu110/','ai-boost/']){
+  const p=presets.find(item=>item.caseSource?.startsWith(repo))
+  setStyle(graph.ns.find(n=>n.k==='style'),p.name)
+  const [chosen]=compile(graph)
+  assert.deepEqual(chosen.sources,[])
+  assert.ok(chosen.prompt.includes(p.text)&&!chosen.prompt.includes(p.url)&&!chosen.prompt.includes(p.image))
+ }
+ useCatalog(fixture,0,[])
+}
+for(const t of templates.filter(t=>!t.sourceUrl)){
  const graph=template(t)
  checkDemo(graph)
  if(t.format==='PSD'){
   assert.deepEqual(graph.ns.map(n=>n.k),['ref','psd'])
   assert.deepEqual(graph.links,[[1,2,0]])
   assert.throws(()=>compile(graph),/PSD 拆层/)
+  continue
+ }
+ if(t.recipe==='prompt-series'){
+  const refs=graph.ns.filter(n=>n.k==='ref')
+  const generators=graph.ns.filter(isGenerator)
+  if(refs.length)assert.throws(()=>compile(graph),/选择参考图/)
+  refs.forEach(n=>n.src=originalImage)
+  const plan=compile(graph)
+  assert.deepEqual(generators.map(n=>Number(n.batch)),[5,4])
+  assert.equal(plan.length,9)
+  assert.ok(plan.every((task,i)=>task.prompt.includes(t.text)&&task.prompt.includes(t.lines[i])&&
+                               task.prompt.includes(styleByName.get(t.style).text)))
+  assert.ok(plan.every(task=>task.sources.length===refs.length&&task.sources.every(src=>src===originalImage)))
+  assert.ok(plan.every(task=>!task.gif))
+  assert.deepEqual(generators.map(n=>compile(graph,n.id).length),[5,4])
+  const labels=generators.flatMap(n=>previewIds(graph,n.id)).map(id=>graph.ns.find(n=>n.id===id).title)
+  assert.deepEqual(labels,Array.from({length:9},(_,i)=>'第 '+(i+1)+' 张预览'))
+  if(refs.length){
+   for(const n of generators)Object.assign(n,{outputType:'GIF 动图',gifMethod:'本地合成'})
+   assert.ok(compile(graph).every(task=>task.localGif&&task.gif&&task.sources.length===1))
+  }
   continue
  }
  if(t.recipe){
@@ -851,9 +1253,20 @@ for(const t of templates){
    assert.throws(()=>compile(g),/反推提示词/)
    describe.text='海边灯塔'
   }
+  if(t.recipe==='ui-recreate'){
+   const describe=find('describe')
+   assert.equal(describe.describeMode,'UI 复刻')
+   assert.throws(()=>compile(g),/反推提示词/)
+   describe.text='应用中心'
+   assert.equal(compile(g)[0].uiTask.kind,'recreate')
+   assert.equal(compile(g)[0].ratioFrom,ref.id)
+  }
   if(album){
    album.images=[originalImage,'data:image/png;base64,BBBB']
    syncLists(album)
+   assert.equal(albumCapacity(g,album),1)
+   gen.batch='2'
+   syncPreviews(g,gen)
    assert.equal(previews(),2)
   }
   if(look){
@@ -874,7 +1287,7 @@ for(const t of templates){
   assert.equal(plan.length,t.lines?.length||album?.images.length||1,t.name)
   assert.equal(previews(),plan.length)
   for(const [i,task] of plan.entries()){
-   assert.deepEqual(task.sources,t.recipe==='remake'?[]:[album?album.images[i]:originalImage])
+   assert.deepEqual(task.sources,t.recipe==='remake'||t.recipe==='ui-recreate'&&!t.uiReference?[]:[album?album.images[i]:originalImage])
    if(look)assert.match(task.prompt,/风格：纸雕/)
    if(t.recipe==='remake')assert.match(task.prompt,/海边灯塔/)
    if(t.recipe==='repaint')assert.match(task.prompt,/涂抹.*杯子[\\s\\S]*箭头.*花朵/)
@@ -883,9 +1296,17 @@ for(const t of templates){
    if(t.lines)assert.ok(task.prompt.includes((t.recipe==='styles'?'风格：':'')+t.lines[i]))
   }
   if(album){
-   album.images.pop()
-   syncLists(album,{previousCount:2})
+   const [first,second]=album.images
+   setAlbumSlots(album,[undefined,second])
+   assert.equal(previews(),2)
+   assert.equal(albumCapacity(g,album),2)
+   assert.throws(()=>compile(g),/第 1 张图/)
+   setAlbumSlots(album,[first,second])
+   gen.batch='1'
+   syncPreviews(g,gen)
    assert.equal(previews(),1)
+   assert.deepEqual(compile(g).map(t=>t.sources),[[first]])
+   assert.deepEqual(album.images,[first,second])
   }
   if(list){
    gen.batch='4'
@@ -905,6 +1326,11 @@ for(const t of templates){
    assert.throws(()=>compile(g),/提示词|风格列表/)
   }
   continue
+ }
+ if(t.uiType){
+  const task=compile(graph)[0]
+  assert.deepEqual(task.uiTask,{kind:'design',profile:t.uiType})
+  assert.deepEqual(task.sources,[])
  }
  if(!t.text){
   assert.deepEqual(graph.ns.map(n=>n.k),['ref','view'])
@@ -940,10 +1366,12 @@ assert.ok(!('text' in g.ns[0]))
 g.ns[2].batch='3'
 g.ns.push({...node('album',0,0,5),images:['data:image/png;base64,AAAA','data:image/png;base64,BBBB']})
 g.links.push([5,3,2])
+assert.throws(()=>compile(g),/第 3 张图/)
+g.ns.at(-1).images.push('data:image/png;base64,CCCC')
 assert.throws(()=>compile(g),/第 3 条提示词为空/)
 g.ns[0].prompts.push('three')
 assert.deepEqual(compile(g).map(t=>t.prompt.split('\\n')[0]),['one','two','three'])
-assert.deepEqual(compile(g).map(t=>t.sources[0].slice(-4)),['AAAA','BBBB','AAAA'])
+assert.deepEqual(compile(g).map(t=>t.sources[0].slice(-4)),['AAAA','BBBB','CCCC'])
 {
  const list=node('series',0,0,1),gen=node('gen',0,0,2)
  const [a,b,c,d]=['AAAA','BBBB','CCCC','DDDD'].map(s=>'data:image/webp;base64,'+s)
@@ -1099,6 +1527,60 @@ cached.src='202612131800000000001.png'
 cached.sample=false
 assert.deepEqual(compile(g).map(t=>t.sources),[[cached.src]])`)
 
+eval('const window={};'+js.slice(js.indexOf('function panelInset('),js.indexOf('function stepNode('))+
+ js.slice(js.indexOf('function nodeSearchText('),js.indexOf("all('nav [data-panel]').forEach(b=>b.onclick"))+
+ js.slice(js.indexOf('window.onkeydown='),js.indexOf('function loadWorkspace('))+`
+const g={ns:[{id:1,k:'text',title:'画面要求',text:'海报'},{id:2,k:'ref',title:'封面'},{id:12,k:'gen',title:'海报'}]}
+const N=id=>g.ns.find(n=>n.id===id),kinds={text:['提示词'],ref:['加载图片'],gen:['ImageGen']}
+assert.deepEqual(canvasMatches('封面'),[N(2)])
+assert.deepEqual(canvasMatches('imagegen'),[N(12)])
+assert.deepEqual(canvasMatches('提示词'),[N(1)])
+assert.deepEqual(canvasMatches('2'),[N(2)])
+assert.deepEqual(canvasMatches('#12'),[N(12)])
+assert.deepEqual(canvasMatches('#9'),[])
+let panel='',x,y,z,focusedId,selected=new Set(),jobClock,drag
+const narrow={matches:false},panelOverlay={matches:false},focusSize={observe(){},disconnect(){}}
+const active={feedback:new Map()},document={body:{}},menu={}
+const closeSelect=()=>{},cancelAnimationFrame=()=>{},moveViewport=()=>{},transform=()=>{},selectNodes=ids=>selected=new Set(ids)
+const bounds=()=>[0,0,1700,1060],nodeBox=n=>[340*n.id,0,300,280]
+const side={querySelector:()=>({}),getBoundingClientRect:()=>({right:490})}
+const main={get clientWidth(){return panel&&!panelOverlay.matches?850:1140},clientHeight:830,getBoundingClientRect:()=>({left:200,right:1340,bottom:830})}
+const search={focus(){this.focused=true},select(){}}
+const all=()=>[],icon=()=>'',card={left:260,right:606,top:500,bottom:800}
+const $=selector=>({
+ '#map':{getBoundingClientRect:()=>({height:0,top:0})},footer:{offsetHeight:28},'#search':search,
+ '#queueBtn':{classList:{toggle(){}}},'nav [data-panel].active':{},'.workflow-bar':{getBoundingClientRect:()=>({bottom:108})},
+ '#zoom':{getBoundingClientRect:()=>({top:740})},'#n1':{getBoundingClientRect:()=>card}
+})[selector]
+layout()
+assert.equal(focusedId,2)
+assert.equal(z,1.12)
+for(const overlay of [false,true]){
+ panelOverlay.matches=overlay
+ const center=canvasCenter()-x
+ show('test')
+ assert.deepEqual([canvasCenter()-x,focusedId,z],[center,2,1.12])
+ show('')
+ assert.deepEqual([canvasCenter()-x,focusedId,z],[center,2,1.12])
+}
+fit()
+assert.equal(focusedId,null)
+assert.ok(z<.65)
+show('test')
+locateNode(N(12))
+assert.deepEqual([panel,focusedId,z],['',12,1.12])
+active.feedback.set(1,{phase:'error'})
+revealError(N(1))
+assert.equal(focusedId,1)
+panel='nodes'
+const find={key:'f',metaKey:true,target:{closest:()=>true},preventDefault(){this.prevented=true}}
+window.onkeydown(find)
+assert.ok(!find.prevented&&!search.focused)
+find.target.closest=()=>false
+window.onkeydown(find)
+assert.ok(find.prevented&&search.focused)
+`)
+
 eval(`
 const map={setPointerCapture:id=>assert.equal(id,4),getScreenCTM:()=>({inverse:()=>({scale:10,left:500,top:300})})}
 const $=()=>map,window={},main={clientWidth:800,clientHeight:600}
@@ -1199,10 +1681,12 @@ assert.deepEqual(zoomed,{scale:2,x:-100,y:30})
 assert.deepEqual(zoomImage(zoomed,.5,100,-30),fit)
 assert.equal(zoomImage(fit,100,0,0).scale,16)
 assert.equal(zoomImage(fit,0,0,0).scale,.1)
-const previews=['same.png','second.gif','same.png'].map(src=>({querySelector:()=>({getAttribute:()=>src})}))
+assert.equal(zoomImage(fit,0,0,0,.02).scale,.02)
+assert.equal(zoomImage(fit,8,0,0,.02,4).scale,4)
+const previews=['same.png','second.gif','same.png'].map(src=>({src}))
 let snapshot
 function openImg(images,index){snapshot={images,index}}
-openImageList(previews[2],previews)
+openImageList(previews[2],previews,item=>item.src)
 previews.shift()
 assert.deepEqual(snapshot,{images:['same.png','second.gif','same.png'],index:2})
 `)
@@ -1217,17 +1701,36 @@ assert.equal(relativeTime(new Date(2025,11,30,23,59).getTime(),now),'3天前')
 const btn=a=>'<button>'+a+'</button>',icon=()=>'',esc=s=>String(s).replaceAll('<','&lt;')
 const job={time:1,id:'1',prompt:'<prompt>',state:'running'}
 const running=jobMarkup(job)
+const queued={...job,id:'2',state:'waiting'}
+const canceled={...job,id:'3',state:'cancel'}
+const lost={...job,id:'4',state:'done',image:'4.png',historyError:'原图已保存，历史记录写入失败',workflow:{name:'旅行<海报>',nodeId:7}}
+const retry={...job,id:'5',state:'error'}
+const allJobs=[job,queued,canceled,lost,retry,{...job,state:'error',id:'6'}]
+assert.deepEqual(visibleJobs(allJobs,true,new Set(['5'])),[job,queued,lost,retry])
+assert.deepEqual(visibleJobs(allJobs,false,null,'','cancel'),[canceled])
+assert.deepEqual(visibleJobs(allJobs,false,null,'旅行'),[lost])
+assert.deepEqual(visibleJobs(allJobs,false,null,'#7'),[lost])
+assert.match(jobMarkup(lost,{linked:true}),/旅行&lt;海报>.*#7.*原图已保存.*saveHistory.*folder/)
+assert.doesNotMatch(jobMarkup(job,{managed:true}),/cancel/)
+assert.match(jobMarkup(retry,{retry:true}),/retry/)
 assert.match(running,/<time data-time="1" title="[^"]+">[0-9]+天前/)
 assert.match(running,/<details class="history-info">/)
 assert.match(running,/<\\/details><button>cancel/)
-const done=jobMarkup({...job,state:'done',image:'a.png'})
+const result={...job,state:'done',image:'a.png'}
+const summary=jobMarkup(result)
+assert.match(summary,/class="thumb".*data-loading/)
+assert.doesNotMatch(summary,/job-detail|job-meter|data-act="reuse"/)
+const done=jobDetail(result)
+const legacyMerge={...result,warning:'已合成，部分接缝可能可见',resolution:{tiles:8,degraded:true,issues:[{where:'1行2列 ↔ 2行1列',reason:'接缝不符',kind:'corner'}]}}
+assert.doesNotMatch(jobMarkup(legacyMerge)+jobDetail(legacyMerge),/接缝|1行2列/)
+assert.match(jobDetail({...legacyMerge,state:'error',msg:'缺少分块，未输出合成图'}),/缺少分块/)
 assert.match(done,/Token 未返回/)
 assert.match(done,/job-meter.*GPT Image 2.*参考单价/s)
-assert.match(jobMarkup({...job,state:'done',reviewedPrompt:'<new>'}),/&lt;prompt>.*内容检查改写稿.*&lt;new>/s)
-assert.match(jobMarkup({...job,state:'done',rebuildStyle:'<tone>'}),/滤镜与明亮度.*&lt;tone>/)
-assert.doesNotMatch(jobMarkup({...job,state:'done'}),/滤镜与明亮度/)
-assert.match(jobMarkup({...job,state:'done',originalText:'<title>'}),/原图文字.*&lt;title>/)
-assert.match(jobMarkup({...job,state:'done',contentReviewed:true}),/内容检查通过，沿用原稿/)
+assert.match(jobDetail({...job,state:'done',reviewedPrompt:'<new>'}),/&lt;prompt>.*内容检查改写稿.*&lt;new>/s)
+assert.match(jobDetail({...job,state:'done',rebuildStyle:'<tone>'}),/滤镜与明亮度.*&lt;tone>/)
+assert.doesNotMatch(jobDetail({...job,state:'done'}),/滤镜与明亮度/)
+assert.match(jobDetail({...job,state:'done',originalText:'<title>'}),/原图文字.*&lt;title>/)
+assert.match(jobDetail({...job,state:'done',contentReviewed:true}),/内容检查通过，沿用原稿/)
 const usage={input_tokens:1000,output_tokens:123}
 const pricing={usd:0.008,at:1,parts:[{model:'model-a',default:true,context:'Short',rates:{input:2,output:4}}]}
 assert.equal(jobTokens({state:'done',localClean:true}),'')
@@ -1247,23 +1750,22 @@ assert.doesNotMatch(charged,/·|默认/)
 assert.match(jobTokens({state:'done',usage,priceError:'查价失败'}),/无法估价.*查价失败/)
 const pricedJob=jobTokens({state:'done',usage,pricing:{...pricing,parts:[{...pricing.parts[0],stage:'生图'}]}})
 assert.ok(pricedJob.includes('Codex 调度模型')&&!pricedJob.includes('生图模型'))
-assert.match(done,/class="thumb"/)
 assert.match(done,/<p class="copyable">&lt;prompt>/)
-assert.doesNotMatch(done,/<summary[^>]*copyable/)
-assert.doesNotMatch(done,/cancel/)
+assert.doesNotMatch(summary+done,/<summary[^>]*copyable/)
+assert.doesNotMatch(summary+done,/cancel/)
 for(const label of ['提示词','参考图','编辑'])assert.ok(done.includes('>'+label+'</button>'))
 assert.ok(done.includes('title="用作参考图"'))
-assert.doesNotMatch(jobMarkup({...job,state:'done',image:'test.gif'}),/data-act="studio"/)
-const failed=jobMarkup({...job,state:'error',gif:{frame_count:9,frame_duration_ms:200},msg:'未启用 GIF 输出 <raw>',usage:{input_tokens:28664,output_tokens:215}})
+assert.doesNotMatch(jobDetail({...job,state:'done',image:'test.gif'}),/data-act="studio"/)
+const failed=jobDetail({...job,state:'error',gif:{frame_count:9,frame_duration_ms:200},msg:'未启用 GIF 输出 <raw>',usage:{input_tokens:28664,output_tokens:215}})
 const rejected={...job,state:'error',msg:'没有找到本次生成的图片。Image generation failed. The safety system rejected the output as sexual content. No image was produced. Request ID: test-123 <raw>'}
-assert.match(jobMarkup({...job,state:'done',image:'test.png',sizeWarning:'要求 658×1553，模型返回 1018×1544'}),/要求 658×1553，模型返回 1018×1544/)
+assert.match(jobDetail({...job,state:'done',image:'test.png',sizeWarning:'要求 658×1553，模型返回 1018×1544'}),/要求 658×1553，模型返回 1018×1544/)
 assert.match(jobError(rejected),/色情内容.*安全系统拦截/)
-assert.match(jobMarkup(rejected),/安全系统拦截.*原始错误.*Request ID: test-123 &lt;raw>/s)
+assert.match(jobDetail(rejected),/安全系统拦截.*原始错误.*Request ID: test-123 &lt;raw>/s)
 assert.equal(jobError({...rejected,msg:'没有找到本次生成的图片。'}),'没有找到本次生成的图片。')
 for(const msg of ['moderation_blocked','没有找到本次生成的图片。图像生成工具的安全审核拦截了输出','图像生成工具的输出被安全系统拦截，未生成可用图片路径。']){
  const blocked={...rejected,msg}
  assert.equal(jobError(blocked),'图像生成未通过安全审核，未返回图片。')
- assert.ok(jobMarkup(blocked).includes('原始错误')&&jobMarkup(blocked).includes(msg))
+ assert.ok(jobDetail(blocked).includes('原始错误')&&jobDetail(blocked).includes(msg))
 }
 assert.match(failed,/本地合成/)
 assert.match(failed,/原始错误/)
@@ -1271,6 +1773,41 @@ assert.match(failed,/&lt;raw>/)
 assert.match(failed,/28,879 Token/)
 assert.match(failed,/9 帧 · 200 ms/)
 assert.doesNotMatch(failed,/data-act="ref"/)
+`)
+
+// Page only completed history. Filtering and the image viewer use every matching job.
+eval(js.slice(js.indexOf('function visibleJobs('),js.indexOf('function jobMarkup('))+
+ js.slice(js.indexOf('const historyPageSize='),js.indexOf('let jobClock'))+
+ js.slice(js.indexOf('function list()'),js.indexOf('function formatBytes('))+`
+const jobs=Array.from({length:85},(_,i)=>({id:String(i),state:'done',image:i+'.png',prompt:'图'+i}))
+const tabs=[],panel='history',runningTab=null,search={value:''}
+const box={dataset:{},isConnected:true,children:[],scrollTop:0,scrollHeight:3200,clientHeight:600,
+ get childElementCount(){return this.children.length},querySelectorAll(){return this.children},
+ replaceChildren(...rows){this.children=rows},append(...rows){this.children.push(...rows)}}
+const $=s=>({'#list':box,'#historySearch':search})[s],updateJobTimes=()=>{},jobNode=()=>{}
+const jobMarkup=j=>j.id,jobDetail=j=>j.prompt
+const document={createElement(){return {set innerHTML(id){
+ const details={open:false,insertAdjacentHTML(_,html){this.detail=html}}
+ this.content={firstElementChild:{dataset:{id},querySelector:s=>s==='.history-info'?details:null}}
+}}}}
+let viewed
+const openImageList=(item,items,source)=>{viewed=[item.id,items.length,source(items.at(-1))]}
+list()
+assert.equal(box.children.length,40)
+const details=box.children[0].querySelector('.history-info')
+assert.equal(details.detail,undefined)
+details.open=true;details.ontoggle()
+assert.equal(details.detail,'图0')
+box.onclick({target:{closest:()=>({dataset:{act:'open'},closest:()=>box.children[0]})}})
+assert.deepEqual(viewed,['0',85,'84.png'])
+box.onscroll();assert.equal(box.children.length,40)
+box.scrollTop=2500;box.onscroll()
+assert.equal(box.children.length,80)
+assert.equal(box.children[0].querySelector('.history-info'),details)
+search.value='图84';list()
+assert.equal(box.children.length,1)
+assert.equal(box.children[0].dataset.id,'84')
+assert.equal(box.onscroll,null)
 `)
 
 eval(js.slice(js.indexOf('function quotaMarkup'),js.indexOf('function renderAccount'))+js.slice(js.indexOf('function windowLabel'),js.indexOf('let accountRequest'))+js.slice(js.indexOf('function showTokens'),js.indexOf('function isGif'))+`
@@ -1294,8 +1831,9 @@ assert.match(el.textContent,/0 Token/)
 eval(studio+'\n'+library+'\n'+js.slice(js.indexOf('const paths='),js.indexOf("all('[data-i]"))+
  js.slice(js.indexOf('const esc='),js.indexOf('let g=blankFlow'))+
  js.slice(js.indexOf('function options('),js.indexOf('function paintFeedback('))+
- js.slice(js.indexOf('function isGif('),js.indexOf('async function frameGrid('))+`
-const g={links:[]},selected=new Set()
+ js.slice(js.indexOf('function isGif('),js.indexOf('async function frameGrid('))+
+ js.slice(js.indexOf('function previewRoot('),js.indexOf('// Codex reports job states'))+`
+const g={links:[],ns:[]},selected=new Set(),N=id=>g.ns.find(n=>n.id===id)
 const manual={...node('describe',0,0,1),describeRole:'整体'}
 assert.match(card(manual),/class="node-title">反推提示词</)
 assert.match(card({...manual,fromImage:true}),/class="node-title">整体反推</)
@@ -1328,6 +1866,8 @@ for(const k of ['psd','ref','describe','extract']){
 }
 const reconstruction=node('restoreImage',0,0,12)
 assert.match(card(reconstruction),/画质重建.*Beta/)
+assert.match(card(reconstruction),/保留细节<input type="checkbox" data-preserve-detail>/)
+assert.match(card({...reconstruction,preserveDetail:true}),/data-preserve-detail checked/)
 assert.doesNotMatch(card(reconstruction),/自动缓存/)
 assert.match(card(reconstruction),/data-value="始终生成" aria-selected="true"/)
 assert.doesNotMatch(card(reconstruction),/使用全局模型/)
@@ -1351,6 +1891,8 @@ assert.equal(copyMode({}),'原文保留')
 assert.equal(copyMode({uiCopy:'仅指定文字'}),'指定文字')
 const design=node('gen',0,0,9)
 assert.doesNotMatch(card(design),/智能 UI 规划/)
+for(const choice of ['手机 App','桌面 App','手机网页','桌面网页'])assert.ok(card(design).includes('data-value="'+choice+'"'))
+assert.doesNotMatch(card(design),/data-value="(?:电脑|手机) UI"/)
 assert.match(card(design),/data-value="参考图" aria-disabled="true"/)
 g.links.push([1,9,2])
 assert.match(card(design),/data-value="参考图" aria-selected="true"/)
@@ -1374,6 +1916,62 @@ assert.match(refMarkup,/class="imageFrame".*class="preview-open".*class="imageIn
 const describeMarkup=card(node('describe',0,0,2))
 assert.match(describeMarkup,/data-act="describe"/)
 assert.match(describeMarkup,/textarea.*data-key="text"/)
+const recreate={...node('describe',0,0,2),describeMode:'UI 复刻'}
+assert.match(card(recreate),/class="node-title">UI 复刻</)
+assert.match(card(recreate),/data-value="UI 复刻" aria-selected="true"/)
+assert.doesNotMatch(card(recreate),/data-key="describeField"/)
+assert.doesNotMatch(describeMarkup,/aria-label="UI 类型"/)
+assert.match(card(recreate),/aria-label="UI 类型".*data-value="自动识别" aria-selected="true"/)
+assert.match(card({...recreate,text:'保存的提示词',describeUiType:'手机 App'}),/data-value="手机 App" aria-selected="true".*data-ui-type-warning/)
+assert.doesNotMatch(card(recreate),/data-value="手机 App ·/)
+assert.doesNotMatch(card({...recreate,text:'新稿',describeUiType:'手机 App',uiDraft:{uiType:'手机 App · iOS'}}),/data-ui-type-warning/)
+assert.doesNotMatch(card({...recreate,text:'新稿',describeUiType:'手机 App',uiDraft:{uiType:'手机 App · Android'}}),/data-ui-type-warning/)
+{
+ const source={...node('ref',0,0,1),src:'sample.png',role:'UI 布局'},list=node('series',0,0,25),view=node('view',0,0,26),regular=node('describe',0,0,27)
+ g.ns.push(source,recreate,design,list,view,regular)
+ const form=()=>card(source)
+ const role=/data-key="role"/,
+  shortcut=/data-act="describe"|反推范围|data-style-key="useGlobalModel"/
+ assert.match(form(),role);assert.match(form(),shortcut)
+ g.links.push([1,2,0],[2,9,0],[1,9,3]);
+ assert.doesNotMatch(form(),role);assert.doesNotMatch(form(),shortcut)
+ g.links.push([1,9,2]);assert.match(form(),role);assert.doesNotMatch(form(),shortcut);g.links.pop()
+ g.links.push([1,25,0],[25,9,0]);assert.match(form(),role);assert.doesNotMatch(form(),shortcut);g.links.splice(-2)
+ g.links.push([1,25,1],[25,9,0]);assert.doesNotMatch(form(),role);g.links.splice(-2)
+ g.links.push([1,26,0],[26,9,2]);assert.match(form(),role);g.links.splice(-2)
+ g.links.push([1,27,0]);assert.match(form(),role);assert.doesNotMatch(form(),shortcut);g.links.pop()
+ g.links.shift();assert.match(form(),role);assert.match(form(),shortcut)
+ assert.equal(source.role,'UI 布局')
+ g.links.length=0;g.ns.length=0
+}
+const origin={...node('ref',0,0,31),src:'saved-source.png'}
+g.ns.push(recreate,origin,design)
+g.links.push([2,design.id,0])
+const status=()=>uiDraftStatus(g,design)
+const spec=expected=>assert.equal(status().spec,expected)
+assert.deepEqual(status(),{method:'纯提示词',spec:'待反推',note:''})
+assert.match(card(design),/复刻方式<[/]span><span class="ui-draft-value">纯提示词/)
+assert.match(card(design),/原图规范<[/]span><span class="ui-draft-value" data-ui-draft-spec>待反推/)
+assert.match(card(design),/data-ui-draft-note role="status" hidden/)
+assert.doesNotMatch(card(design),/智能 UI 规划/)
+recreate.text='旧稿，只有原文和布局';spec('未包含')
+recreate.text+='\\n【原图设计规范】\\n字号约 12px';spec('文字版')
+recreate.uiDraft={hasDesign:true,sourceKey:'known',uiType:'自动识别'};spec('沿用保存稿')
+g.links.push([31,2,0],[31,design.id,2]);spec('核对中')
+assert.equal(status().method,'带参考图')
+styleHashes.set(recreate,{sources:[origin.src],key:'known'});spec('已就绪')
+recreate.describeUiType='桌面网页';spec('待更新')
+assert.equal(status().note,'UI 类型已变更，请重新反推')
+assert.match(card(design),/data-ui-draft-note role="status">UI 类型已变更，请重新反推/)
+assert.doesNotMatch(card(design),/已就绪/)
+styleHashes.set(recreate,{sources:[origin.src],key:'stale'});spec('待更新')
+assert.equal(status().note,'原图已变更，请重新反推')
+origin.src='';spec('原图不可用')
+assert.equal(status().note,'连接原图后重新反推')
+recreate.describeUiType='自动识别';recreate.uiDraft.edited=true;spec('手动稿')
+assert.equal(status().note,'')
+g.links.length=0
+assert.doesNotMatch(card(design),/data-ui-draft/)
 const historyTile=assetTile({name:'a.png',src:'a.png',type:'生成历史',job:{},text:'<prompt>'},2,true)
 assert.match(historyTile,/type="checkbox"[^>]*checked/)
 assert.ok(historyTile.includes('&lt;prompt&gt;')&&!historyTile.includes('<prompt>'))
@@ -1384,6 +1982,7 @@ assert.match(styleTile,/type="checkbox"/)
 assert.doesNotMatch(styleTile,/data-do="preview"/)
 assert.match(styleTile,/data-do="rename"/)
 assert.doesNotMatch(assetTile({type:'素材',src:'a.gif',name:'a.gif'},0,false),/data-do="edit"/)
+assert.doesNotMatch(assetTile({type:'导入',src:'data:image/gif;base64,R0lGODlh',name:'a.gif'},0,false,'blob:gif'),/data-do="edit"|base64/)
 assert.match(refMarkup,/data-value="low" aria-selected="true"/)
 for(const [key,[title,symbol,,,out,ins]] of Object.entries(kinds)){
  const n=node(key,0,0,1),markup=card(n)
@@ -1400,7 +1999,7 @@ for(const [key,[title,symbol,,,out,ins]] of Object.entries(kinds)){
   assert.doesNotMatch(card({...sized,collapsed:true}),/nodeResize|--node-height/)
  }
  for(const [html,expanded] of [[markup,true],[compact,false]]){
-  assert.equal(html.includes('class="psd-beta">Beta</span>'),['psd','restoreImage'].includes(key),key)
+  assert.equal(html.includes('class="psd-beta">Beta</span>'),['psd','restoreImage','resolution'].includes(key),key)
   assert.equal(html.match(/data-act="collapse"/g)?.length,1,key)
   assert.ok(html.includes('aria-expanded="'+expanded+'">'+icon(symbol)+'</button><span class="node-title">'),key)
  }
@@ -1539,6 +2138,7 @@ assert.notEqual(g.ns[0].x,g.ns[2].x)
 `)
 
 eval(js.slice(js.indexOf('function workflowTab('),js.indexOf('let active=workflowTab'))+
+ js.slice(js.indexOf('function workflowFingerprint('),js.indexOf('function fitNewExample('))+
  js.slice(js.indexOf('function readActiveTab('),js.indexOf("window.addEventListener('focus',readActiveTab)"))+
  js.slice(js.indexOf('function taskFinished('),js.indexOf('function renderTabs('))+
  js.slice(js.indexOf('function activate(tab,'),js.indexOf('async function closeTab('))+`
@@ -1546,12 +2146,13 @@ const crypto=require('node:crypto')
 const events=[],window={mygo:{call(...args){events.push(args);return Promise.resolve()}}}
 const document={hidden:false,hasFocus:()=>!document.hidden},showTabCount=()=>{}
 const main={clientWidth:1000,clientHeight:600},panel='',valid=()=>{},closeSelect=()=>{},clearFocus=()=>{}
-const save=()=>{},persistTabs=()=>{},draw=()=>{},renderTabs=()=>{},markActiveTab=()=>{},transform=()=>{},layout=()=>{}
-let g={name:'新工作流',ns:[{id:1,text:'原稿'}]},active=workflowTab(g),tabs=[active]
+const sha256=async s=>crypto.createHash('sha256').update(s).digest('base64')
+const flushInput=()=>{},save=()=>{},persistTabs=()=>{},draw=()=>{},renderTabs=()=>{},markActiveTab=()=>{},transform=()=>{},layout=()=>{}
+let g={name:'新工作流',ns:[{id:1,text:'原稿'}],links:[]},active=workflowTab(g),tabs=[active]
 let x=20,y=10,z=.8,selected=new Set([1])
 active.undo.push('before')
 active.feedback.set(1,'busy')
-openTab({name:'新工作流',ns:[]})
+openTab({name:'新工作流',ns:[],links:[]})
 assert.equal(tabs.length,2)
 assert.notEqual(tabs[0].id,tabs[1].id)
 assert.equal(g.name,'新工作流 2')
@@ -1566,16 +2167,16 @@ taskFinished(tabs[0],{state:'error'})
 taskFinished(tabs[0],{state:'cancel'})
 assert.equal(tabs[0].unread,2)
 assert.equal(events.length,4)
-assert.deepEqual(events.at(-1),['TaskAlerts.Finished',false,true,true])
+assert.deepEqual(events.at(-1),['TaskAlerts.Finished',false,true,true,false])
 document.hidden=true
 prefs.notify=false
 taskFinished(active,done)
 assert.equal(active.unread,1)
-assert.deepEqual(events.at(-1),['TaskAlerts.Finished',true,false,true])
+assert.deepEqual(events.at(-1),['TaskAlerts.Finished',true,false,true,false])
 prefs.notify=true
 prefs.sound=false
 taskFinished(active,{state:'error'})
-assert.deepEqual(events.at(-1),['TaskAlerts.Finished',false,true,false])
+assert.deepEqual(events.at(-1),['TaskAlerts.Finished',false,true,false,false])
 prefs.sound=true
 document.hidden=false
 readActiveTab()
@@ -1590,8 +2191,34 @@ assert.equal(active.feedback.get(1),'busy')
 assert.equal(active.undo.length,1)
 `)
 
+require('node:test').test('close baselines ignore viewing controls, not graph edits',async()=>{
+ const get=eval(js.slice(js.indexOf('function workflowFingerprint('),js.indexOf('function fitNewExample('))+
+  ';({workflowFingerprint,flowCloseState})')
+ const base={name:'示范',ns:[{id:1,k:'ref',x:100,y:200,src:'example.png'},
+  {id:2,k:'view',x:430,y:200,direct:true,src:'example.png',albumIndex:0}],links:[[1,2,0]],groups:[]}
+ const before=get.workflowFingerprint(base),after=structuredClone(base)
+ Object.assign(after.ns[1],{src:'another-preview.png',albumIndex:3,advanced:true})
+ after.ns[0].positiveOpen=true
+ assert.equal(get.workflowFingerprint(after),before)
+ after.ns[0].x++
+ assert.notEqual(get.workflowFingerprint(after),before)
+ after.ns[0].x--
+ assert.equal(get.workflowFingerprint(after),before)
+ after.ns[0].src='new.png'
+ assert.notEqual(get.workflowFingerprint(after),before)
+ after.ns[0].src='example.png'
+ after.groups=[{name:'新分组',ids:[1,2]}]
+ assert.notEqual(get.workflowFingerprint(after),before)
+ assert.equal((await get.flowCloseState({graph:base,baseline:null,undo:[]})).clean,false)
+ assert.equal((await get.flowCloseState({graph:{name:'新工作流',ns:[],links:[]},baseline:null,undo:[]})).clean,true)
+})
+
 eval(js.slice(js.indexOf('function persistTabs('),js.indexOf('function log('))+`
 const writes=[],messages=[],active={id:'a',graph:{}},tabs=[active]
+const timers=new Map()
+let serial=0
+const setTimeout=fn=>{timers.set(++serial,fn);return serial}
+const clearTimeout=key=>timers.delete(key)
 let tx,panel=''
 const db={transaction:()=>tx={objectStore:()=>({put:(_,key)=>writes.push(key)})}}
 const toast=message=>messages.push(message),show=assert.fail
@@ -1605,6 +2232,18 @@ assert.deepEqual(messages,['工作流已保存'])
 save();tx.onabort()
 assert.ok(active.failed)
 assert.match(messages.at(-1),/保存失败/)
+writes.length=0
+for(let i=0;i<10;i++)saveInput()
+assert.equal(timers.size,1)
+assert.deepEqual(writes,[])
+timers.get(serial)()
+assert.deepEqual(writes,['workspace','a'])
+assert.equal(timers.size,0)
+saveInput();flushInput();flushInput()
+assert.deepEqual(writes,['workspace','a','workspace','a'])
+saveInput();save()
+assert.equal(timers.size,0)
+assert.equal(writes.length,6)
 `)
 
 eval(js.slice(js.indexOf('function moveTab('),js.indexOf('function showTabCount('))+`
@@ -1711,6 +2350,29 @@ const document={
    setAttribute(k,v){this[k]=v},focus(){document.activeElement=this},remove(){this.isConnected=false}}
  }
 }
+const mixed=orderedAssets([{key:'import',time:200},{key:'favorite',time:60}],[
+ {id:'current',state:'done',image:'current.png',time:300},
+ {id:'past',state:'error',image:'past.png',time:100},
+ {id:'unfinished',state:'running',image:'unfinished.png',time:400},
+ {id:'missing',state:'done',time:500}
+])
+assert.deepEqual(mixed.map(a=>a.key),['current','import','past','favorite'])
+const selections=new Map()
+assert.equal(compareReady(selections),false)
+selections.set('a',{src:'a.png'})
+assert.equal(compareReady(selections),false)
+selections.set('text',{text:'no image'})
+assert.equal(compareReady(selections),false)
+selections.delete('text')
+selections.set('b',{src:'b.png'})
+assert.equal(compareReady(selections),true)
+let shown
+const openImg=(images,index,labels,options)=>{shown=options}
+compareAssets(selections,{signal:new AbortController().signal})
+assert.deepEqual(shown.compare.map(a=>a.src),['a.png','b.png'])
+assert.deepEqual([...selections.keys()],['a','b'])
+selections.set('c',{src:'c.png'})
+assert.equal(compareReady(selections),false)
 const library=studioPage('素材库','','')
 assert.equal(library.page.tag,'section')
 assert.equal(library.page.role,'dialog')
@@ -1745,6 +2407,83 @@ library.exit()
 assert.ok(!root.inert&&!library.page.isConnected)
 `)
 
+// Wires share port measurements only for this pass. Crossing routes stay local
+// to previews belonging to the same generator, regardless of link order.
+{
+ const gen={id:1,k:'gen',x:0},near={id:2,k:'view',x:300,y:100},far={id:3,k:'view',x:800,y:100}
+ const g={ns:[gen,near,far,{...gen,id:4},{...far,id:5}],links:[[1,3,0],[4,5,0],[1,2,0],[2,4,3]]}
+ const isGenerator=n=>n.k==='gen',nodeWidth=()=>370,drawGroups=()=>{},highlightLinks=()=>{}
+ const outputPort=(kind,input)=>input===3?-2:-1,outputColor=()=>'green'
+ const x=0,y=0,z=1,svg={},measures=[]
+ let drag,offset=0
+ const main={getBoundingClientRect(){measures.push('main');return {left:offset,top:0}}}
+ const $=key=>key==='#lines'?svg:{getBoundingClientRect(){measures.push(key);return {x:10,y:20,width:10,height:10}}}
+ const lines=eval('"use strict";'+js.slice(js.indexOf('function pos('),js.indexOf('function groupBox('))+
+  js.slice(js.indexOf('function lines('),js.indexOf('function highlightLinks('))+';lines')
+ lines()
+ assert.equal(measures.filter(m=>m==='main').length,1)
+ assert.equal(measures.filter(m=>m==='#n1 [data-p="-1"]').length,1)
+ assert.ok(measures.includes('#n2 [data-p="-2"]'))
+ assert.deepEqual([...svg.innerHTML.matchAll(/<path d="([^"]+)"/g)].map(m=>m[1].includes(' H')),[true,false,false,false])
+ offset=5
+ drag={type:'wire',link:g.links[0],end:[20,30]}
+ lines()
+ assert.match(svg.innerHTML,/^<path d="M10 25 C[^"]+ 20 30"/)
+ assert.doesNotMatch(svg.innerHTML,/ H/)
+}
+{
+ const result={id:1,k:'view',src:'new.gif'},recent={id:2,k:'recent'},preview={id:3,k:'view',src:'old.png'}
+ const copy={...preview,id:4},pinned={...copy,id:5,pinned:true},psd={id:6,k:'psd'}
+ const g={ns:[copy,preview,pinned,recent,result,psd],links:[[1,4],[1,5],[2,3]]}
+ const recentImages=()=>['new.gif'],selected=new Set(),panel='',focusedId=null
+ const rendered=[],bound=[],main={classList:{toggle(){}}}
+ const card=n=>{rendered.push(n);return String(n.id)}
+ const $=key=>key==='.modelChoice'?null:{key,querySelectorAll:()=>[]}
+ const refreshCollections=root=>bound.push(root.key),refreshStyleWarnings=async()=>{},refreshUiDrafts=async()=>{}
+ const hideNodeTip=()=>{},hideDepth=()=>{},localExportView=()=>{},renderRunAction=()=>{},syncPreviewURLs=()=>{}
+ let saved=0,painted=0,layout=0
+ const save=()=>saved++,paintFeedback=()=>painted++,buttons=()=>{},transform=()=>layout++
+ const draw=eval('"use strict";'+js.slice(js.indexOf('function syncPreviewImages('),js.indexOf('function get(el)'))+';draw')
+ draw(true,result)
+ assert.deepEqual(rendered,[result,copy,preview])
+ assert.deepEqual(bound,['#n1','#n4','#n3'])
+ assert.deepEqual([copy.src,preview.src,pinned.src],['new.gif','new.gif','old.png'])
+ rendered.length=0
+ draw(true,psd)
+ assert.deepEqual(rendered,[psd])
+ assert.deepEqual([saved,painted,layout],[2,2,2])
+}
+// Preserve every sample even if capture ends before the next frame.
+{
+ const controller=new AbortController(),signal=controller.signal
+ const frames=new Map(),painted=[],undo=[],q=()=>({setAttribute(){},dataset:{},focus(){}})
+ let next=0
+ const requestAnimationFrame=callback=>{frames.set(next,callback);return next++}
+ const cancelAnimationFrame=id=>frames.delete(id)
+ class ResizeObserver{observe(){} disconnect(){}}
+ const marks={},pen={clearRect(){}},drawMark=(_,m)=>painted.push(structuredClone(m.points))
+ const w=100,h=100,pane='paint',point=e=>[e.clientX,3],items=[{points:[[0,3]]}]
+ let tool='brush',gesture={id:1}
+ const start=studio.indexOf('const observer=new ResizeObserver(()=>fitPaper')
+ eval(studio.slice(start,studio.indexOf(' function refresh()',start))+
+  studio.slice(studio.indexOf(' marks.onpointermove='),studio.indexOf(' const inputBounds='))+'\nfunction refresh(){render()}')
+ const move=clientX=>marks.onpointermove({pointerId:1,clientX})
+ move(2);move(4);move(6)
+ assert.equal(frames.size,1)
+ assert.equal(painted.length,0)
+ frames.get(0)()
+ assert.deepEqual(painted,[[[0,3],[2,3],[4,3],[6,3]]])
+ move(8);move(10)
+ marks.onlostpointercapture({pointerId:1})
+ assert.equal(frames.size,0)
+ assert.deepEqual(painted[1],[[0,3],[2,3],[4,3],[6,3],[8,3],[10,3]])
+ gesture={id:1};tool='arrow';items[0].points=[[0,3]]
+ move(2);move(120)
+ assert.deepEqual(items[0].points,[[0,3],[100,3]])
+ controller.abort()
+ assert.equal(frames.size,0)
+}
+
 async function testPreviewURLs(){
  'use strict'
  const {syncPreviewURLs,previewURL}=eval(js.slice(js.indexOf('const previewURLs='),js.indexOf('function previewButton('))+
@@ -1771,7 +2510,7 @@ async function testPreviewURLs(){
 {
  const main={getBoundingClientRect:()=>({left:400,top:50})},x=-50,y=20,z=.5
  const added=[],add=(kind,at)=>added.push([kind,at]),kinds={ref:[]}
- const bind=eval(js.slice(js.indexOf('function pos(e)'),js.indexOf('\n',js.indexOf('function pos(e)')))+
+ const bind=eval(js.slice(js.indexOf('function pos('),js.indexOf('\n',js.indexOf('function pos(')))+
   js.slice(js.indexOf('let draggedNode'),js.indexOf('// WebKit can expose'))+'\n;bindNodeDrag')
  const entry={},e={dataTransfer:{setData(){}},clientX:600,clientY:170,target:{closest:()=>null},preventDefault(){},stopPropagation(){}}
  bind(entry,'ref')
@@ -1800,11 +2539,12 @@ async function testPaste(){
  const get=el=>el.id==null?undefined:N(el.id),pos=e=>e.at
  main.contains=()=>true
  const imports=[],saveImport=async(file,src)=>imports.push(src)
- const warnings=[],syncs=[],syncLists=(n,opts)=>syncs.push([n.images.length,opts.previousCount])
+ const warnings=[],maxPrompts=8,isGenerator=n=>n.k==='gen'
  eval(studio.slice(studio.indexOf('async function fileImage('),studio.indexOf('function reuseGraph('))+
   studio.slice(studio.indexOf('async function saveCanvasImports('),studio.indexOf('function studioNumber('))+
   js.slice(js.indexOf('function log()'),js.indexOf('function buttons()'))+
   'function buttons(){}'+js.slice(js.indexOf('function back('),js.indexOf("$('#undo').onclick"))+
+  js.slice(js.indexOf('function albumSlots('),js.indexOf('function albumSelection('))+
   js.slice(js.indexOf('async function upload('),js.indexOf('function download('))+
   'document.undo=()=>back(active.undo,active.redo)')
  const event={target:{closest:()=>null},clipboardData:{files:[{type:'image/png',size:70000000,data:'new'}]},preventDefault(){}}
@@ -1847,7 +2587,6 @@ async function testPaste(){
  const paste=files=>document.onpaste({...event,clipboardData:{files}})
  await paste(['a','b'].map(data=>({type:'image/jpeg',data})))
  assert.deepEqual(N(4).images,['first','a','b'])
- assert.deepEqual(syncs,[[3,1]])
  await paste(Array(6).fill(event.clipboardData.files[0]))
  assert.match(warnings.pop(),/8 张/)
  await paste([{type:'image/gif',data:'gif'}])
@@ -1900,19 +2639,60 @@ async function testDescribe(){
  const active={id:'tab',feedback:new Map(),graph:{ns:[ref,prompt],links:[[1,2,0]]}},tabs=[active],g=active.graph
  const N=id=>active.graph.ns.find(n=>n.id===id),draw=()=>{},log=()=>{},isGif=()=>false
  const button={childNodes:[],closest:()=>({querySelector:()=>({})}),replaceChildren(){}}
- let request
+ let request,holdUi=false,finishUi
  const requests=[]
  const api=async (path,body)=>{
   assert.equal(path,'describe')
   request=body
+  if(body.describeMode==='UI 复刻'){
+   const done={state:'done',text:'2 行 × 2 列，Claude（海外）',preparationId:'recreated',
+    uiDraft:{version:2,hasDesign:true,sourceSize:[1920,1032],uiType:body.describeUiType}}
+   return holdUi?new Promise(resolve=>{finishUi=()=>resolve({...done,text:'不应替换旧稿'})}):done
+  }
   if(body.fields)return new Promise(resolve=>requests.push({body,resolve}))
   return {state:'done',text:'日落'}
  }
- const {describe,descriptionState}=eval(studio+'\nstyleModels=[{id:"test"}];({describe:(n=prompt)=>nodeAction(n,"describe",button),descriptionState})')
+ const {describe,descriptionState,checkStyleInputs}=eval(studio+'\nstyleModels=[{id:"test"}];({describe:(n=prompt)=>nodeAction(n,"describe",button),descriptionState,checkStyleInputs})')
  await describe()
  assert.match(request.id,/^[a-f0-9]{32}$/)
  assert.deepEqual(request,{id:request.id,src:ref.src,model:'test',effort:'low',describeRole:'整体'})
  assert.equal(prompt.text,'日落')
+ const uiRecreate={...prompt,id:99,text:'',describeMode:'UI 复刻',describeField:'主体'}
+ g.ns.push(uiRecreate)
+ g.links.push([ref.id,uiRecreate.id,0])
+ await describe(uiRecreate)
+ assert.equal(request.describeMode,'UI 复刻')
+ assert.equal(request.describeUiType,'自动识别')
+ assert.equal(request.describeRole,undefined)
+ assert.equal(request.src,ref.src)
+ assert.equal(request.fields,undefined)
+ assert.match(uiRecreate.text,/2 行 × 2 列/)
+ assert.deepEqual(uiRecreate.preparationIds,['recreated'])
+ assert.match(uiRecreate.uiDraft.sourceKey,/^[A-Za-z0-9+/]{43}=$/)
+ assert.equal(uiRecreate.uiDraft.version,2)
+ assert.equal(uiRecreate.uiDraft.uiType,'自动识别')
+ const original=uiRecreate.text
+ holdUi=true
+ uiRecreate.describeUiType='桌面网页'
+ const oldTypeRun=describe(uiRecreate)
+ for(let i=0;i<100&&!finishUi;i++)await new Promise(r=>setTimeout(r,1))
+ assert.equal(request.describeUiType,'桌面网页')
+ uiRecreate.describeUiType='手机 App · Android'
+ assert.equal(uiRecreate.text,original)
+ finishUi();await assert.rejects(oldTypeRun,/输入已更改/)
+ assert.equal(uiRecreate.text,original)
+ assert.equal(uiRecreate.uiDraft.uiType,'自动识别')
+ holdUi=false
+ await describe(uiRecreate)
+ assert.equal(request.describeUiType,'手机 App')
+ assert.equal(uiRecreate.uiDraft.uiType,'手机 App')
+ const check=()=>checkStyleInputs(g,[{uiChecks:[uiRecreate.id]}])
+ await check()
+ ref.src='data:image/png;base64,ZZZZ'
+ await assert.rejects(check,/原图已变化/)
+ ref.src=request.src
+ g.links.pop()
+ g.ns.pop()
  const second={id:3,k:'ref',src:'data:image/png;base64,BBBB'}
  g.ns.push(second)
  g.links.push([3,2,0])
@@ -2040,7 +2820,14 @@ async function testDescribe(){
 async function testCollections(){
  'use strict'
  const crypto=require('node:crypto').webcrypto
- const {collectionItem,collectionKeys,updateCollection}=eval(studio+'\n;({collectionItem,collectionKeys,updateCollection})')
+ const {collectionItem,collectionKeys,updateCollection,assetStore}=eval(studio+'\n;({collectionItem,collectionKeys,updateCollection,assetStore})')
+ const db={transaction(){return {objectStore:()=>({getAll:range=>({result:range})}),set oncomplete(fn){fn()}}}}
+ const IDBKeyRange={bound:(from,to)=>[from,to]}
+ assert.deepEqual(await assetStore(),['asset:','asset:\uffff'])
+ assert.deepEqual(await assetStore('asset:node:风格:'),['asset:node:风格:','asset:node:风格:\uffff'])
+ assert.equal(collectionKeys.size,0)
+ await assert.rejects(assetStore('draft'),/无效的素材标识/)
+ await assert.rejects(assetStore(undefined,{}),/无效的素材标识/)
  const n={k:'text',text:'天空'},get=()=>n
  const button={disabled:false,isConnected:true,lastChild:{textContent:'收藏'},setAttribute(k,v){this[k]=v}}
  const key=await collectionItem(n).key
@@ -2067,23 +2854,69 @@ async function testCollections(){
  assert.notEqual(await id(ref),await id({...ref,role:'角色'}))
  assert.notEqual(await id(ref),await id({...ref,src:'sea.png'}))
 }
+async function testStyleGallery(){
+ 'use strict'
+ const localStorage={},api=async()=>({catalog:null}),g={ns:[]},renderAbout=()=>{}
+ const icon=()=>'',esc=String
+ const {loadCatalog,useCatalog,galleryItems,readRecentStyles,rememberStyle,styleButton}=eval(
+  fs.readFileSync(frontend+'/catalog.js','utf8')+'\n;({loadCatalog,useCatalog,galleryItems,readRecentStyles,rememberStyle,styleButton})')
+ await loadCatalog()
+ const saved=[{key:'a',name:'别名',text:'色块',tags:'配色'},{key:'b',name:'手写',text:'我的配色'}]
+ const items=kind=>galleryItems(kind,saved,readRecentStyles())
+ assert.match(styleButton({style:'复古旅行海报'}),/内置风格词/)
+ assert.doesNotMatch(styleButton({style:'复古旅行海报'}),/<img/)
+ assert.equal(items('全部').length,13)
+ assert.deepEqual(items('最近使用'),[])
+ const p={name:'复古旅行海报',text:'色块',kind:'原有风格',group:'版画',image:'a'.repeat(64)}
+ useCatalog({version:'1',presets:[p]})
+ assert.deepEqual(items('原有风格'),items('全部'))
+ const [renamed,custom]=items('收藏')
+ assert.equal(renamed.label,'别名')
+ assert.equal(renamed.group,p.group)
+ assert.equal(renamed.tags,'配色')
+ assert.equal(custom.text,'我的配色')
+ assert.equal(custom.name,undefined)
+ for(const entry of [p,custom,renamed])rememberStyle(entry,readRecentStyles())
+ assert.deepEqual(items('最近使用').map(p=>p.text),['色块','我的配色'])
+ useCatalog({version:'2',presets:[{...p,text:'新描述'}]})
+ assert.equal(items('最近使用')[0].text,'新描述')
+ assert.equal(items('收藏')[0].text,'色块')
+ assert.equal(items('收藏')[0].name,undefined)
+ saved.pop()
+ assert.equal(items('最近使用').length,1)
+ for(let i=0;i<30;i++)rememberStyle({name:String(i)},readRecentStyles())
+ assert.equal(readRecentStyles().length,24)
+ localStorage.pixFlowRecentStyles='{}'
+ assert.throws(readRecentStyles,/无效/)
+}
 async function testAssetSelection(){
- const saved=[{key:'asset:1',type:'收藏',name:'sky',src:'copy.png'},{key:'asset:2',type:'提示词',name:'sea'}]
+ const src='data:image/png;base64,iVBORw0KGgo='
+ const saved=[{key:'asset:1',type:'收藏',name:'sky',src},{key:'asset:2',type:'提示词',name:'sea'}]
  const jobs=[{id:'original',image:'sky.png',state:'done'},{id:'pending',state:'running'}]
- const search={value:''},count={},batch={querySelector:()=>count},zip={},all={}
+ const search={value:''},count={},batch={querySelector:()=>count},zip={},all={},upload={}
  const grid={
   set innerHTML(html){
+   this.html=html
    this.children=Array.from(html.matchAll(/data-index="(\d+)"[^]*?type="checkbox"([^>]*)>/g),m=>({
     checked:m[2].includes('checked'),closest:()=>({dataset:{index:m[1]}})
    }))
   },
+  removeAttribute(key){assert.equal(key,'aria-busy')},
   querySelectorAll(){return this.children}
  }
- const elements={'.assetTabs':{children:[]},'.assetGrid':grid,'.assetBatch':batch,'[type=search]':search,'[data-do=zip]':zip,'[data-do=pickAll]':all}
- const menu={},page={append(){},addEventListener(){},querySelector:s=>elements[s]||{}}
- let handlers,warning,confirm=false,fail=false
- const icon=()=>'',esc=s=>s,isGif=()=>false,action=()=>'',refresh=async()=>{}
- const studioPage=()=>({page,signal:new AbortController().signal}),dispatchStudio=(_,h)=>{handlers=h}
+ const elements={'.assetTabs':{children:[]},'.assetGrid':grid,'.assetBatch':batch,'[type=search]':search,'[data-do=zip]':zip,'[data-do=pickAll]':all,'[data-do=import]':upload}
+ const menu={parentElement:{append(){}},replaceChildren(){}},page={append(){},addEventListener(){},querySelector:s=>elements[s]||{}}
+ let handlers,warning,confirm=false,fail=false,preview,initial,loadError
+ const icon=()=>'',esc=s=>s,isGif=()=>false,action=()=>'',refresh=async()=>{if(loadError)throw Error(loadError)}
+ const openImg=(images,index)=>{preview={images,index}}
+ const {syncPreviewURLs,openImageList}=eval('"use strict";'+js.slice(js.indexOf('const previewURLs='),js.indexOf('function previewButton('))+
+  js.slice(js.indexOf('function openImageList('),js.indexOf('function openImg('))+'\n;({syncPreviewURLs,openImageList})')
+ const studioPage=(title,actions,body)=>{
+  initial=body
+  const controller=new AbortController()
+  return {page,signal:controller.signal,exit:()=>controller.abort()}
+ }
+ const dispatchStudio=(_,h)=>{handlers=h}
  const ask=async message=>{warning=message;return confirm}
  const assetStore=async(key,value)=>{
   if(!key)return [...saved]
@@ -2097,8 +2930,13 @@ async function testAssetSelection(){
   jobs.shift()
  }
  const openLibrary=eval(studio.slice(studio.indexOf('const assetKinds='),studio.indexOf('async function imageData('))+'\nassetLibrary')
- await openLibrary()
- assert.ok(batch.hidden)
+ const opening=openLibrary()
+ assert.match(initial,/aria-busy="true"[^]*class="skeleton"/)
+ assert.ok(upload.disabled)
+ await opening
+ assert.ok(batch.hidden&&!upload.disabled)
+ const thumbnail=grid.html.match(/<img [^>]*src="([^"]+)"/)[1]
+ if(Uint8Array.fromBase64)assert.match(thumbnail,/^blob:/)
  grid.children[0].checked=true;grid.onchange({target:grid.children[0]})
  assert.equal(count.textContent,'已选 1 项')
  assert.ok(!batch.hidden&&!all.disabled&&zip.hidden)
@@ -2106,6 +2944,9 @@ async function testAssetSelection(){
  assert.equal(count.textContent,'已选 3 项')
  assert.ok(all.disabled&&grid.children.every(c=>c.checked))
  search.value='sky';search.oninput()
+ assert.ok(grid.html.includes(thumbnail))
+ handlers.preview(grid.children[0])
+ assert.deepEqual(preview,{images:[src,'sky.png'],index:0})
  assert.equal(count.textContent,'已选 2 项')
  await handlers.deletePicked()
  assert.match(warning,/2 项.*1 条生成历史及对应原图/)
@@ -2114,6 +2955,7 @@ async function testAssetSelection(){
  assert.ok(batch.hidden&&grid.children.every(c=>!c.checked))
  handlers.pickAll();confirm=true;fail=true
  await assert.rejects(handlers.deletePicked(),/已删除 1 项.*只读/)
+ if(Uint8Array.fromBase64)await assert.rejects(fetch(thumbnail),TypeError)
  assert.equal(count.textContent,'已选 1 项')
  assert.ok(!zip.hidden&&grid.children[0].checked)
  fail=false;await handlers.deletePicked()
@@ -2132,6 +2974,21 @@ async function testAssetSelection(){
  assert.equal(grid.children.length,1)
  handlers.pickAll();await handlers.deletePicked()
  assert.deepEqual(saved.map(a=>a.name),['other'])
+ handlers.exit()
+ saved.push({type:'导入',key:'asset:import:b',name:'other photo',src})
+ const previous=grid.html
+ const cancelled=openLibrary()
+ handlers.exit()
+ await cancelled
+ assert.equal(grid.html,previous)
+ await openLibrary()
+ const fresh=grid.html.match(/<img [^>]*src="([^"]+)"/)[1]
+ handlers.exit()
+ if(Uint8Array.fromBase64)await assert.rejects(fetch(fresh),TypeError)
+ loadError='失去连接'
+ await openLibrary()
+ assert.match(grid.html,/role="alert"[^]*失去连接/)
+ assert.doesNotMatch(grid.html,/skeleton/)
 }
 async function testStyleProgress(){
  'use strict'
@@ -2217,11 +3074,283 @@ async function testStyleInputs(){
  await check()
  await assert.rejects(()=>checkStyleInputs(graph,plan),/重新运行/)
 }
+async function testLocalFlow(){
+ 'use strict'
+ const ref={k:'ref',id:1},view={k:'view',id:2,direct:true,format:'PNG'}
+ const graph={name:'本机导出',ns:[ref,view],links:[[1,2,0]]}
+ const isGif=src=>src?.endsWith('.gif')
+ const requests=[]
+ async function imageData(src){
+  requests.push(src)
+  if(src==='missing.png')throw Error('原图不可用')
+  return 'data:image/png;base64,AAAA'
+ }
+ const {portableFlow,primaryAction,outputSize}=eval(
+  js.slice(js.indexOf('async function portableFlow('),js.indexOf('async function exportFlow('))+
+  js.slice(js.indexOf('function localExportView('),js.indexOf('function acceptsImage('))+
+  js.slice(js.indexOf('function primaryAction('),js.indexOf('function renderRunAction('))+
+  js.slice(js.indexOf('function outputSize('),js.indexOf('function renderExportSize('))+
+  ';({portableFlow,primaryAction,outputSize})')
+ assert.equal(primaryAction({ns:[]}).label,'从模板开始')
+ assert.equal(primaryAction(graph).label,'选择原图')
+ assert.equal(primaryAction({...graph,links:[]}).label,'运行工作流')
+ ref.src=view.src='source.png'
+ for(const format of ['PNG','JPEG','WebP']){
+  view.format=format
+  assert.equal(primaryAction(graph).label,'下载 '+format)
+ }
+ assert.deepEqual(outputSize({width:'1024',height:''},1600,900),[1024,576])
+ assert.deepEqual(outputSize({width:'',height:'600'},1600,900),[1067,600])
+ for(const width of ['abc','0','-1','1.5','13000'])assert.throws(()=>outputSize({width},1600,900),/整数/)
+ graph.ns.push({...view,id:3,pinned:true,edit:{crop:true},generationCache:{key:'obsolete'}})
+ assert.equal(primaryAction(graph).label,'运行工作流')
+ const copy=await portableFlow(structuredClone(graph))
+ assert.deepEqual(requests,['source.png'])
+ assert.equal(ref.src,'source.png')
+ assert.equal(copy.ns[0].src,'data:image/png;base64,AAAA')
+ assert.equal(copy.ns[2].src,copy.ns[0].src)
+ assert.deepEqual(copy.ns[2].edit,{crop:true})
+ assert.equal(copy.ns[2].generationCache,undefined)
+ assert.equal(copy.ns[1].src,undefined)
+ graph.ns[2].src=ref.src='missing.png'
+ await assert.rejects(portableFlow(structuredClone(graph)),/#1、#3/)
+}
+async function testExecution(){
+ 'use strict'
+ const crypto=require('node:crypto').webcrypto,clone=structuredClone
+ const active={id:'draft',feedback:new Map()},config={model:'first',effort:'',imageModel:''}
+ let db=null
+ const sessionStorage={},panel='',uiLayoutAvailable=true,button={classList:{add(){},remove(){}}}
+ const $=()=>button,paintFeedback=()=>{},highlightLinks=()=>{},show=()=>{},transform=()=>{}
+ const updated=[],draw=(persist,result)=>updated.push(result)
+ const taskFinished=()=>{},renderRunAction=()=>{},refreshAccount=()=>{},requestAnimationFrame=()=>{}
+ const check=async()=>true,modelValues=()=>({...config}),isGif=()=>false
+ const fetch=async src=>new Response(src),read=blob=>blob.text(),setTimeout=fn=>fn()
+ const messages=[],toast=message=>messages.push(message)
+ const calls=[],choices=[]
+ let runningTab,stop,current,tasks,jobs,scenario,checks,cancels,polls,choice
+ const ask=async(title,action,value,alternative)=>{
+  if(!alternative)return true
+  choices.push([action,alternative])
+  return choice
+ }
+ async function api(path,body){
+  if(path==='cancel'){
+   cancels++
+   if(scenario==='late')throw Error('任务状态已变化')
+   if(scenario==='cancel-failure')throw Error('取消服务不可用')
+   return {}
+  }
+  if(path!=='run')throw Error(path)
+  if(scenario==='rejected')throw Error('提交未受理')
+  calls.push(body)
+  if(scenario==='submitting')stopWorkflow()
+  return {id:'job'+calls.length}
+ }
+ async function refresh(){
+  if(!current)return
+  if(++polls>10)throw Error('轮询未终止')
+  const job={id:current,state:'done',image:'20261218180000000000'+calls.length+'.png'}
+  if(scenario==='late'||scenario==='cancel-failure'){
+   stopWorkflow();stopWorkflow()
+   if(scenario==='cancel-failure'&&polls<3){job.state='running';delete job.image}
+  }
+  if(scenario==='submitting'){job.state=cancels?'cancel':'waiting';delete job.image}
+  if(scenario==='early'&&calls.length===1){
+   const first=active.graph.ns[3],second=active.graph.ns[4]
+   assert.equal(active.feedback.get(5).label,'排队中')
+   if(polls===1){
+    assert.equal(first.src,original)
+    job.state='running'
+    delete job.image
+   }else if(polls===2){
+    assert.equal(active.feedback.get(4).phase,'busy')
+    assert.equal(second.src,original)
+    job.state='running'
+    job.msg='正在确认用量'
+   }else{
+    assert.equal(first.src,job.image)
+    assert.equal(active.feedback.get(4).label,'已收到图片')
+    assert.equal(active.feedback.get(2).label,'正在确认用量 · 1/2')
+    job.usage={input_tokens:42}
+   }
+  }
+  if(scenario==='fail'||scenario==='fail-second'&&calls.length===2)Object.assign(job,{state:'error',msg:'模拟失败'})
+  jobs=[job]
+ }
+ const {run,stopWorkflow,node,retryPlan}=eval(studio+'\n'+library+'\n'+
+  js.slice(js.indexOf('let {kinds,'),js.indexOf('let g=blankFlow'))+
+  js.slice(js.indexOf('function valid('),js.indexOf('function connect('))+
+  js.slice(js.indexOf('function compile('),js.indexOf('function primaryAction('))+
+  js.slice(js.indexOf('function jobError('),js.indexOf('function jobMessage('))+
+  ';checkStyleInputs=async()=>{if(++checks===2&&scenario==="before-post")stopWorkflow()};({run,stopWorkflow,node,retryPlan})')
+ const original='data:image/png;base64,AAAA',replacement='data:image/png;base64,BBBB'
+ function reset(mode){
+  scenario=mode
+  calls.length=choices.length=messages.length=checks=cancels=polls=0
+  config.model='first'
+  active.retry=null
+  const prompt={...node('text',0,0,1),text:'旧提示词'}
+  const gen={...node('gen',0,0,2),batch:'2',manualRatio:true}
+  const ref={...node('ref',0,0,3),src:original}
+  const views=[4,5].map(id=>({...node('view',0,0,id),src:original,generationCache:{image:original,key:'old'}}))
+  active.graph={name:'双图',ns:[prompt,gen,ref,...views],links:[[1,2,0],[3,2,2],[2,4,0],[2,5,0]]}
+  return {prompt,gen,ref,views}
+ }
+ for(const mode of ['before-post','submitting','late','cancel-failure','fail']){
+  const {views}=reset(mode)
+  await run()
+  assert.equal(calls.length,mode==='before-post'?0:1,mode)
+  assert.equal(cancels,['late','submitting','cancel-failure'].includes(mode)?1:0,mode)
+  assert.equal(views[1].src,original)
+  assert.equal(views[1].generationCache.key,'old')
+  assert.equal(active.feedback.get(5).label,'上次结果')
+  if(mode==='late'||mode==='cancel-failure')assert.match(views[0].src,/1\.png$/)
+  else assert.equal(views[0].src,original)
+  if(mode==='late')assert.deepEqual(messages,[])
+  if(mode==='cancel-failure')assert.match(messages.join(' '),/取消服务不可用/)
+ }
+ {
+  const {views}=reset('early')
+  await run()
+  assert.equal(calls.length,2)
+  assert.match(views[0].src,/1\.png$/)
+  assert.match(views[1].src,/2\.png$/)
+  assert.deepEqual(active.attempts[0].usage,{input_tokens:42})
+ }
+ {
+  reset('fail')
+  await run()
+  const saved=active.retry
+  scenario='rejected'
+  await run({resume:true})
+  assert.equal(active.retry,saved)
+  db={transaction:()=>({objectStore:()=>({delete(){}})})}
+  sessionStorage.flowRun=JSON.stringify({key:'running:test',requestId:'request',jobId:'job1'})
+  runningTab=active
+  stopWorkflow()
+  runningTab=null
+  const token=JSON.parse(sessionStorage.flowRun)
+  assert.equal(token.stopped,true)
+  scenario='done'
+  await run({recovery:{...saved,...token,attempts:[]}})
+  assert.equal(calls.length,1)
+  assert.equal(cancels,1)
+  assert.match(active.graph.ns[3].src,/1\.png$/)
+  assert.equal(active.graph.ns[4].src,original)
+  db=null
+ }
+ for(const restart of [null,false,true]){
+  const {prompt,ref,gen,views}=reset('fail-second')
+  await run()
+  assert.equal(active.retry.jobId,'job2')
+  assert.deepEqual(calls[1].workflow,{tabId:'draft',name:'双图',nodeId:2})
+  assert.equal(active.feedback.get(4).phase,'done')
+  assert.equal(views[1].src,original)
+  prompt.text='新提示词'
+  assert.match(retryPlan(active.retry,active.graph)[0].prompt,/新提示词/)
+  ref.src=replacement
+  assert.equal(retryPlan(active.retry,active.graph),null)
+  ref.src=original
+  gen.alpha='透明'
+  assert.equal(retryPlan(active.retry,active.graph),null)
+  gen.alpha='不透明'
+  config.model='second'
+  assert.equal(retryPlan(active.retry,active.graph),null)
+  ref.src=replacement
+  if(restart===false)Object.assign(views[0],{src:replacement,pinned:true})
+  choice=restart
+  scenario='done'
+  await run({resume:true})
+  assert.deepEqual(choices,[['按当前画布运行','沿用原批次']])
+  assert.equal(calls.length,restart===null?2:restart?4:3)
+  if(restart===null){
+   assert.equal(active.retry.jobId,'job2')
+   assert.equal(active.feedback.get(5).label,'运行失败')
+   continue
+  }
+  const last=calls.at(-1)
+  assert.equal(last.model,restart?'second':'first')
+  assert.deepEqual(last.refs,[restart?replacement:original])
+  assert.match(last.prompt,restart?/新提示词/:/旧提示词/)
+  if(!restart){
+   assert.equal(views[0].src,replacement)
+   assert.match(active.feedback.get(4).label,/与本批次结果不同/)
+  }
+ }
+ // A full run follows the fresh upstream slot, even though the old image remained visible.
+ const {gen,views}=reset('fail-second')
+ updated.length=0
+ gen.batch='1'
+ active.graph.name='🌄'.repeat(300)
+ active.graph.ns.push({...node('gen',0,0,6),manualRatio:true},{...node('text',0,0,7),text:'下游'})
+ active.graph.links=[[1,2,0],[2,4,0],[4,6,2],[7,6,0],[6,5,0]]
+ await run()
+ assert.equal(calls[0].workflow.name,'🌄'.repeat(256))
+ assert.equal(calls[1].refs[0],views[0].src)
+ assert.deepEqual(updated,[views[0]])
+ assert.equal(views[1].src,original)
+ active.graph.ns.at(-1).text='修改下游'
+ scenario='done'
+ await run({resume:true})
+ assert.equal(choices.length,0)
+ assert.equal(calls.length,3)
+ assert.equal(calls[2].refs[0],views[0].src)
+ assert.match(calls[2].prompt,/修改下游/)
+ assert.equal(active.feedback.get(5).phase,'done')
+ assert.deepEqual(updated,views)
+}
+async function testJobPolling(){
+ 'use strict'
+ const previous={id:'old',state:'done'},other={id:'other',state:'waiting'}
+ const job={id:'new',requestId:'request',state:'running',msg:'正在生成',time:Date.now()}
+ const done={...job,state:'done',image:'new.png',usage:{output_tokens:3}}
+ let jobs=[previous],current='',panel='queue',tokens
+ const stop=false,tasks=[{cached:'existing'},{}],setTimeout=fn=>fn()
+ const count={},$=()=>count,counts=[],list=()=>counts.push(count.textContent)
+ const refreshStyleWarnings=async()=>{},showTokens=()=>{tokens=jobs[0]?.usage}
+ const paths=[],messages=[]
+ async function api(path){
+  paths.push(path)
+  switch(paths.length){
+   case 1:return {items:[],total:1}
+   case 2:return {items:[job,other],total:3}
+   case 3:throw new TypeError('interrupted')
+   case 4:return {items:[done,other],total:3}
+   case 5:return {items:[],total:3}
+   case 6:return [done,{...other,state:'cancel'},previous]
+   case 7:return {items:[done],total:3}
+   default:throw Error('unexpected poll')
+  }
+ }
+ const {refresh,waitForJob}=eval(js.slice(js.indexOf('async function refresh('),js.indexOf('function showTokens('))+
+  js.slice(js.indexOf('async function waitForJob('),js.indexOf('function resolveSource('))+
+  js.slice(js.indexOf('function inProgress('),js.indexOf('function visibleJobs('))+';({refresh,waitForJob})')
+ assert.equal(await waitForJob('request',message=>messages.push(message)),done)
+ assert.deepEqual(paths,['jobs/request','jobs/request','jobs/new','jobs/new'])
+ assert.deepEqual(messages,['正在生成','等待服务重连'])
+ assert.deepEqual(jobs,[done,other,previous])
+ assert.equal(tokens,done.usage)
+ panel='history'
+ await refresh('active')
+ assert.deepEqual(paths.slice(-2),['jobs/active','jobs'])
+ assert.deepEqual(counts,[1,3,2,1])
+ assert.equal(jobs[1].state,'cancel')
+ jobs=[jobs[1],job,previous]
+ await refresh(job.id)
+ assert.deepEqual(jobs,[{...other,state:'cancel'},done,previous])
+}
 async function testGenerationCache(){
  'use strict'
  const crypto=require('node:crypto').webcrypto
  const files=new Map([['one.png','A'],['two.png','B'],['final.png','C']])
- const fetch=async src=>new Response(files.get(src),{status:files.has(src)?200:404})
+ const requests=[]
+ const fetch=async (src,{method,cache})=>{
+  assert.equal(cache,'no-store')
+  requests.push([src,method])
+  if(files.get(src)===null)return new Response(null,{status:503})
+  return new Response(method==='HEAD'?null:files.get(src),{status:files.has(src)?200:404})
+ }
  const Image=class{async decode(){
   const sizes={'one.png':[658,1553],'two.png':[852,1846]}
   const [width,height]=sizes[this.src]
@@ -2269,6 +3398,18 @@ async function testGenerationCache(){
   assert.deepEqual(plan.map(t=>!!t.cached),expected)
  }
  await hits([true,true,true])
+ assert.deepEqual(requests.filter(([,method])=>method==='GET'),[['two.png','GET']])
+ assert.deepEqual(requests.filter(([src])=>src!=='two.png'),[['one.png','HEAD'],['final.png','HEAD']])
+ files.delete('final.png')
+ await hits([true,true,false])
+ files.set('final.png',null)
+ await assert.rejects(hits([]),/无法检查缓存图片 · 503/)
+ files.set('final.png','C')
+ const completed={1:['one.png']}
+ const remaining=structuredClone(tasks.slice(1))
+ await cachedPlan(graph,remaining,settings,undefined,completed)
+ assert.deepEqual(remaining.map(t=>t.cached),['two.png','final.png'])
+ assert.deepEqual(completed,{1:['one.png']})
  await hits([true,true,false],4)
  tasks[0].prompt='changed'
  await hits([false,true,true])
@@ -2301,7 +3442,7 @@ async function testAgentActions(){
  const {call,addType}=eval(studio+'\n'+library+'\n'+
   js.slice(js.indexOf('let {kinds,'),js.indexOf('let g=blankFlow'))+
   js.slice(js.indexOf('function valid('),js.indexOf('function connect('))+
-  js.slice(js.indexOf('function syncPreviewImages('),js.indexOf('function draw(persist=true)'))+
+  js.slice(js.indexOf('function syncPreviewImages('),js.indexOf('function bindCards('))+
   js.slice(js.indexOf('function remember('),js.indexOf('function buttons()'))+
   js.slice(js.indexOf('function setNodeField('),js.indexOf('main.oninput='))+
   fs.readFileSync(frontend+'/actions.js','utf8')+`
@@ -2310,8 +3451,20 @@ async function testAgentActions(){
    swapNodes({...activeNodes,version:'2.0.0',nodes:{...nodeDefs,extra},groups:[...nodeGroups,['新分组','plus',['extra']]]},activeNodes)
   }})`)
  const schema=await call('schema')
- assert.equal(schema.nodes.length,16)
+ assert.equal(schema.nodes.length,17)
+ const resolutionSchema=schema.nodes.find(n=>n.k==='resolution')
+ assert.equal(resolutionSchema.defaults.resolutionTiles,'2 张')
+ assert.equal(resolutionSchema.defaults.resolutionGuide,true)
+ assert.equal(resolutionSchema.fields.resolutionGuide,'boolean')
+ assert.deepEqual(resolutionSchema.fields.resolutionTiles,['2 张','4 张','8 张','16 张','24 张','32 张'])
+ const describeSchema=schema.nodes.find(n=>n.k==='describe')
+ assert.deepEqual(describeSchema.fields.describeMode,['通用反推','UI 复刻'])
+ assert.equal(describeSchema.defaults.describeMode,'通用反推')
+ assert.deepEqual(describeSchema.fields.describeUiType,['自动识别','手机 App','桌面 App','手机网页','桌面网页'])
+ assert.equal(describeSchema.defaults.describeUiType,'自动识别')
  for(const n of schema.nodes)assert.equal(n.outputs.some(o=>o.type==='r'),['ref','process','view'].includes(n.k))
+ assert.deepEqual(schema.nodes.find(n=>n.k==='gen').fields.uiType,['无','手机 App','桌面 App','手机网页','桌面网页'])
+ assert.deepEqual(schema.nodes.find(n=>n.k==='gen').fields.uiPlatform.slice(0,3),['iOS','Android','微信小程序'])
  assert.deepEqual((await call('tabs')).map(t=>t.active),[true,false])
  const args={tabId:'B',baseRev:(await call('inspect',{tabId:'B'})).rev,ops:schema.example}
  assert.equal((await call('apply',{...args,dryRun:true})).links,2)
@@ -2328,13 +3481,25 @@ async function testAgentActions(){
  await assert.rejects(call('apply',{...args,baseRev:rev,ops:[{...edit,data:{k:'gen'}}]}),/不可写/)
  await call('apply',{...args,baseRev:rev,ops:[edit]})
  assert.equal(other.graph.ns[0].text,edit.data.text)
+ const recreation={op:'node.add',k:'describe',as:'recreate',data:{describeMode:'UI 复刻',describeUiType:'桌面 App'}}
+ const toCreate={...args,baseRev:(await call('inspect',{tabId:'B'})).rev,ops:[recreation]}
+ await assert.rejects(call('apply',{...toCreate,ops:[{...recreation,data:{describeMode:'bad'}}]}),/字段/)
+ const trial=await call('apply',{...toCreate,dryRun:true})
+ assert.ok(!other.graph.ns.some(n=>n.id===trial.ids.recreate))
+ const changed=await call('apply',toCreate)
+ const saved=await call('inspect',{tabId:'B',id:changed.ids.recreate})
+ assert.equal(saved.nodes[0].describeMode,'UI 复刻')
+ assert.equal(saved.nodes[0].describeUiType,'桌面 App')
+ assert.equal(saved.nodes[0].text,'')
+ await assert.rejects(call('apply',{...args,baseRev:(await call('inspect',{tabId:'B'})).rev,
+  ops:[{op:'node.update',id:changed.ids.recreate,data:{describeUiType:'bad'}}]}),/字段/)
  addType()
  assert.equal((await call('schema')).nodes.at(-1).fields.caption,'string')
  await call('apply',{...args,baseRev:(await call('inspect',{tabId:'B'})).rev,ops:[{op:'node.add',k:'extra',data:{caption:'热更新'}}]})
  assert.equal(other.graph.ns.at(-1).caption,'热更新')
  await assert.rejects(call('constructor'),/未知操作/)
 }
-Promise.all([testAgentActions(),testPreviewURLs(),testStyleProgress(),testStyleInputs(),testGenerationCache(),testPaste(),testDescribe(),testCollections(),testAssetSelection()]).then(()=>console.log('Graph tests passed'))
+Promise.all([testAgentActions(),testPreviewURLs(),testStyleProgress(),testStyleInputs(),testExecution(),testLocalFlow(),testJobPolling(),testGenerationCache(),testPaste(),testDescribe(),testCollections(),testStyleGallery(),testAssetSelection()]).then(()=>console.log('Graph tests passed'))
 
 const psdSource=fs.readFileSync(frontend+'/psd.js','utf8')
 eval(psdSource.slice(0,psdSource.indexOf('export async function psdAction'))+`

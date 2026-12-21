@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	_ "embed"
 	"fmt"
 	"log"
@@ -9,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
 	_ "github.com/egoist/mygo/locales/zh-Hans"
@@ -210,6 +212,44 @@ func setupTray(w *mygo.Window, alerts *TaskAlerts) {
 	})
 }
 
+func setupMenu(w *mygo.Window) {
+	checking := false
+	closeActive := func(*mygo.MenuItem, *mygo.Window) {
+		if checking || w.IsDestroyed() || !w.IsVisible() {
+			return
+		}
+		checking = true
+		// The command asks the page first. The titlebar's red button keeps its native behavior.
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			result, err := w.Page().EvalContext(ctx,
+				"typeof window.requestFlowClose === 'function' ? window.requestFlowClose() : location.href === 'about:blank'")
+			mygo.RunOnMain(func() {
+				checking = false
+				if canClose, _ := result.(bool); canClose && err == nil && !w.IsDestroyed() && w.IsVisible() {
+					w.Close()
+				}
+			})
+		}()
+	}
+	mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
+		{Role: mygo.RoleAppMenu},
+		{Role: mygo.RoleFileMenu, Submenu: []*mygo.MenuItem{
+			{Label: "关闭", Accelerator: "CmdOrCtrl+W", Click: closeActive},
+		}},
+		{Role: mygo.RoleEditMenu},
+		{Role: mygo.RoleViewMenu, Submenu: []*mygo.MenuItem{
+			{Role: mygo.RoleReload},
+			{Role: mygo.RoleForceReload},
+			{Role: mygo.RoleToggleDevTools},
+			mygo.Separator(),
+			{Role: mygo.RoleToggleFullScreen},
+		}},
+		{Role: mygo.RoleWindowMenu},
+	}))
+}
+
 func main() {
 	mygo.App.SetLanguages("zh-Hans")
 	alerts := &TaskAlerts{}
@@ -217,19 +257,6 @@ func main() {
 	mygo.Bind(Storage{}, &Updates{}, alerts, bridge)
 	os.Setenv("PATH", "/opt/homebrew/bin:/usr/local/bin:/Library/Frameworks/Python.framework/Versions/3.12/bin:"+os.Getenv("PATH"))
 	mygo.App.WhenReady(func() {
-		mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
-			{Role: mygo.RoleAppMenu},
-			{Role: mygo.RoleFileMenu},
-			{Role: mygo.RoleEditMenu},
-			{Role: mygo.RoleViewMenu, Submenu: []*mygo.MenuItem{
-				{Role: mygo.RoleReload},
-				{Role: mygo.RoleForceReload},
-				{Role: mygo.RoleToggleDevTools},
-				mygo.Separator(),
-				{Role: mygo.RoleToggleFullScreen},
-			}},
-			{Role: mygo.RoleWindowMenu},
-		}))
 		w := mygo.NewWindow(mygo.WindowOptions{
 			Title: "Codex PixFlow",
 			Width: 1390, Height: 890, MinWidth: 920, MinHeight: 620,
@@ -238,6 +265,7 @@ func main() {
 			BackgroundColor:      "#171717",
 			Page:                 mygo.PageOptions{TrustedOrigins: []string{origin}, BackgroundThrottling: mygo.ThrottlingOff},
 		})
+		setupMenu(w)
 		setupDownloads(w)
 		setupScrollSource(w)
 		setupTray(w, alerts)

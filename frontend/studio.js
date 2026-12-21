@@ -294,10 +294,11 @@ function refreshCollections(root=$('#cards')){
 function assetStore(key,value,onlyNew=false){
  return new Promise((resolve,reject)=>{
   if(!db)return reject(Error('本地素材库不可用'))
-  if(value!==undefined&&!key?.startsWith('asset:'))return reject(Error('无效的素材标识'))
+  if(value===undefined&&key===undefined)key='asset:'
+  if(typeof key!=='string'||!key.startsWith('asset:'))return reject(Error('无效的素材标识'))
   const tx=db.transaction('flows',value===undefined?'readonly':'readwrite'),store=tx.objectStore('flows')
   let req
-  if(value===undefined)req=store.getAll(IDBKeyRange.bound('asset:','asset:\uffff'))
+  if(value===undefined)req=store.getAll(IDBKeyRange.bound(key,key+'\uffff'))
   else if(value===null)req=store.delete(key)
   else if(onlyNew){
    // 同一事务内去重，重复导入保留用户改过的名称和标签。
@@ -305,7 +306,7 @@ function assetStore(key,value,onlyNew=false){
    req.onsuccess=()=>{if(req.result===undefined)store.add(value,key)}
   }else req=store.put(value,key)
   tx.oncomplete=()=>{
-   if(key?.startsWith(collectionPrefix)){
+   if(value!==undefined&&key.startsWith(collectionPrefix)){
     if(value===null)collectionKeys.delete(key)
     else collectionKeys.add(key)
     refreshCollections()
@@ -502,11 +503,13 @@ async function editor(src,nodeToEdit,library,saved=nodeToEdit?.edit){
  }
  const observer=new ResizeObserver(()=>fitPaper(gesture?.bounds||draft))
  observer.observe(q('.workArea'))
- signal.addEventListener('abort',()=>observer.disconnect())
+ let paintFrame
+ signal.addEventListener('abort',()=>{observer.disconnect();cancelAnimationFrame(paintFrame)})
  const dimensions=q('.dimensions'),sizeError=q('.sizeError'),undoButton=q('[data-do=undo]')
  undoButton.title='撤销 ⌘Z'
  undoButton.setAttribute('aria-keyshortcuts','Meta+Z Control+Z')
  function render(){
+  if(paintFrame!=null){cancelAnimationFrame(paintFrame);paintFrame=null}
   undoButton.disabled=!undo.length
   pen.clearRect(0,0,w,h)
   items.forEach((m,i)=>drawMark(pen,m,i))
@@ -612,7 +615,7 @@ async function editor(src,nodeToEdit,library,saved=nodeToEdit?.edit){
   x=Math.max(0,Math.min(w,x));y=Math.max(0,Math.min(h,y))
   if(tool==='brush')items.at(-1).points.push([x,y])
   else items.at(-1).points[1]=[x,y]
-  render()
+  paintFrame??=requestAnimationFrame(render)
  }
  marks.onlostpointercapture=e=>{
   if(gesture?.id!==e.pointerId)return
@@ -707,13 +710,13 @@ async function editor(src,nodeToEdit,library,saved=nodeToEdit?.edit){
 }
 const assetKinds=[['全部','nodes'],['生成历史','clock'],['导入','upload'],['收藏','bookmark'],['素材','image'],['角色','person'],['风格','style'],['提示词','text']]
 
-function assetTile({type,name,text='',tags,src,job},index,checked){
+function assetTile({type,name,text='',tags,src,job},index,checked,thumbnail=src){
  const title=esc(name)
  const pick=`<input type="checkbox" aria-label="选择 ${title}" title="选择素材" ${checked?'checked':''}>`
  const colors=type==='风格'?palette(text):[]
  const strip=colors.map(c=>`<i style="background:${c.hex}" title="${esc(c.name)} ${c.hex}"></i>`).join('')
  const preview=src?
-  `<button data-do="preview" aria-label="预览 ${title}"><img draggable="false" loading="lazy" src="${esc(src)}" alt=""></button>`:
+  `<button data-do="preview" aria-label="预览 ${title}"><img data-loading draggable="false" loading="lazy" src="${esc(thumbnail)}" alt=""></button>`:
   `<div class="assetText"><p class="copyable" title="${esc(text)}">${esc(text)}</p>${strip?'<div>'+strip+'</div>':''}</div>`
  const caption=[type,tags,src&&text].filter(Boolean).join(' · ')
  const edit=src&&!isGif(src)?
@@ -813,18 +816,31 @@ function bindAssetMarquee({page,signal},grid,pick,updateBatch,selectAll){
  })
  signal.addEventListener('abort',()=>finish(true))
 }
+function orderedAssets(saved,history){
+ return [...saved,...history.filter(j=>j.image&&['done','error'].includes(j.state)).map(job=>({
+  key:job.id,type:'生成历史',src:job.image,name:job.image,text:job.prompt,time:job.time,job
+ }))].sort((a,b)=>(Number(b.time)||0)-(Number(a.time)||0))
+}
+function compareReady(picked){
+ return picked.size===2&&[...picked.values()].every(a=>!!a.src)
+}
+function compareAssets(picked,library){
+ if(!compareReady(picked))throw Error('请恰好勾选两张图片')
+ if(!library.signal.aborted)openImg([],0,null,{compare:[...picked.values()]})
+}
 async function assetLibrary(){
- await refresh()
- const library=studioPage('素材库',action('import','导入素材','upload'),`
+ const library=studioPage('素材库',action('compare','两图对比','swap')+action('import','导入素材','upload'),`
  <div class="assetPage">
   <div class="assetTabs" role="group" aria-label="素材分类">
-   ${assetKinds.map(([name,symbol])=>`<button data-do="tab" data-kind="${name}">${icon(symbol)}${name}<small></small></button>`).join('')}
+   ${assetKinds.map(([name,symbol])=>`<button data-do="tab" data-kind="${name}" aria-pressed="${name==='全部'}">${icon(symbol)}${name}<small></small></button>`).join('')}
   </div>
   <div class="assetMain">
-   <div class="assetToolbar"><h2></h2><span></span>
+   <div class="assetToolbar"><h2>全部素材</h2><span role="status"></span>
     <label>${icon('search')}<input class="input" type="search" aria-label="搜索素材" placeholder="搜索名称、标签、提示词或文件名"></label>
    </div>
-   <div class="assetGrid"></div>
+   <div class="assetGrid" role="region" aria-label="素材列表" aria-busy="true">
+    ${'<div class="assetPlaceholder" aria-hidden="true"><span class="skeleton"></span><span class="skeleton"></span><span class="skeleton"></span></div>'.repeat(8)}
+   </div>
    <div class="assetBatch" hidden>
     <strong aria-live="polite"></strong>
     <div class="toolRow">
@@ -838,14 +854,19 @@ async function assetLibrary(){
    </div>
   </div>
  </div>`)
- const {page,exit}=library
+ const {page,exit,signal}=library
  const q=s=>page.querySelector(s),search=q('[type=search]'),grid=q('.assetGrid'),batch=q('.assetBatch')
- const picked=new Map()
- let category='全部',items=[]
+ const picked=new Map(),thumbnails=new Map()
+ const compare=q('[data-do=compare]')
+ compare.title='恰好勾选两张图片后对比'
+ compare.disabled=true
+ let category='全部',items
  search.oninput=()=>display(true)
- async function reload(reset=false){
-  const saved=(await assetStore()).sort((a,b)=>b.time-a.time)
-  items=[...saved,...jobs.filter(j=>j.image&&['done','error'].includes(j.state)).map(job=>({key:job.id,type:'生成历史',src:job.image,name:job.image,text:job.prompt,job}))]
+ async function reload({reset=false,history=false}={}){
+  const [saved]=await Promise.all([assetStore(),history&&refresh()])
+  if(signal.aborted)return
+  syncPreviewURLs(saved,thumbnails,true)
+  items=orderedAssets(saved,jobs)
   for(const b of q('.assetTabs').children){
    const kind=b.dataset.kind
    b.querySelector('small').textContent=kind==='全部'?items.length:items.filter(a=>a.type===kind).length
@@ -854,24 +875,27 @@ async function assetLibrary(){
  }
  function display(reset){
   for(const b of q('.assetTabs').children)b.setAttribute('aria-pressed',b.dataset.kind===category)
+  q('.assetToolbar h2').textContent=category==='全部'?'全部素材':category
+  if(!items)return
   const query=search.value.trim().toLowerCase()
   const cards=[],visible=new Set()
   items.forEach((a,i)=>{
    if(category!=='全部'&&a.type!==category)return
    if(query&&![a.name,a.text,a.tags].some(v=>v?.toLowerCase().includes(query)))return
    visible.add(a.key)
-   cards.push(assetTile(a,i,picked.has(a.key)))
+   cards.push(assetTile(a,i,picked.has(a.key),thumbnails.get(a.src)))
   })
   for(const key of picked.keys())if(!visible.has(key))picked.delete(key)
-  q('.assetToolbar h2').textContent=category==='全部'?'全部素材':category
   q('.assetToolbar span').textContent=cards.length+' 项'
-  grid.innerHTML=cards.join('')||`<div class="assetEmpty">${icon(query?'search':'folder')}${query?'没有匹配的素材':'此分类暂无内容'}</div>`
+  const emptyAction=!query&&category==='全部'?action('import','导入素材','upload'):''
+  grid.innerHTML=cards.join('')||`<div class="assetEmpty">${icon(query?'search':'folder')}${query?'没有匹配的素材':'此分类暂无内容'}${emptyAction}</div>`
   if(reset)grid.scrollTop=0
   updateBatch()
  }
  const item=b=>items[b.closest('[data-index]').dataset.index]
  const canZip=()=>picked.size>0&&[...picked.values()].every(a=>a.job)
  function updateBatch(){
+  compare.disabled=!compareReady(picked)
   batch.hidden=!picked.size
   batch.querySelector('strong').textContent='已选 '+picked.size+' 项'
   q('[data-do=usePicked]').hidden=picked.size<2||![...picked.values()].every(a=>a.src)
@@ -895,7 +919,8 @@ async function assetLibrary(){
  const home=menu.parentElement
  menu.hidden=true
  page.append(menu)
- library.signal.addEventListener('abort',()=>{
+ signal.addEventListener('abort',()=>{
+  syncPreviewURLs([],thumbnails)
   menu.hidden=true
   menu.replaceChildren()
   home.append(menu)
@@ -903,6 +928,7 @@ async function assetLibrary(){
  grid.onscroll=()=>{menu.hidden=true}
  grid.oncontextmenu=e=>{
   e.preventDefault()
+  if(!items)return
   const tile=e.target.closest('.assetTile')
   const more=q('.assetActions details[open]')
   if(more)more.open=false
@@ -925,6 +951,7 @@ async function assetLibrary(){
    for(const button of tile.querySelectorAll('.assetActions button:not([data-do=delete])'))include(button)
   }
   if(!tile)include(q('[data-do=import]'))
+  if(compareReady(picked))include(compare)
   if(picked.size>1)include(q('[data-do=usePicked]'))
   if(picked.size&&canZip())include(q('[data-do=zip]'))
   if(grid.querySelector('.assetTile'))include(q('[data-do=pickAll]'))
@@ -948,10 +975,7 @@ async function assetLibrary(){
     removed++
    }
   }catch(err){throw Error(`已删除 ${removed} 项，删除中断 · ${err.message}`)}
-  finally{
-   if(histories)await refresh()
-   await reload()
-  }
+  finally{await reload({history:histories>0})}
   return '已删除 '+removed+' 项'
  }
  page.addEventListener('click',e=>{
@@ -968,6 +992,7 @@ async function assetLibrary(){
   tab(b){category=b.dataset.kind;display(true)},
   pickAll(){selectAll(true)},
   unpick(){selectAll(false)},
+  compare(){return compareAssets(picked,library)},
   deletePicked(){return deleteAssets([...picked.values()])},
   async import(){
    const files=await fileInput(true)
@@ -975,7 +1000,7 @@ async function assetLibrary(){
    try{
     for(const file of files)await saveImport(file,await fileImage(file,true))
    }finally{
-    category='导入';search.value='';await reload(true)
+    category='导入';search.value='';await reload({reset:true})
    }
   },
   async favorite(b){
@@ -991,7 +1016,7 @@ async function assetLibrary(){
    await assetStore(a.key,{...a,name,tags});await reload()
   },
   delete(b){return deleteAssets([item(b)])},
-  preview(b){openImageList(b,grid.querySelectorAll('[data-do="preview"]'))},
+  preview(b){openImageList(b,grid.querySelectorAll('[data-do="preview"]'),button=>item(button).src)},
   edit(b){return editor(item(b).src,null,library)},
   style(b){openStyleNode(item(b).src);exit()},
   async usePicked(){
@@ -1026,7 +1051,15 @@ async function assetLibrary(){
    saveBlob(await r.blob(),'Flow-'+Date.now()+'.zip')
   }
  })
- try{await reload()}catch(err){q('[role=status]').textContent=err.message}
+ const upload=q('[data-do=import]')
+ upload.disabled=true
+ try{await reload({history:true})}
+ catch(err){
+  if(!signal.aborted)grid.innerHTML=`<div class="assetEmpty" role="alert">素材加载失败，${esc(err.message)}</div>`
+ }finally{
+  upload.disabled=false
+  grid.removeAttribute('aria-busy')
+ }
 }
 // Keep the original in the graph. Consumers share the same crop descriptor.
 const cropSources=new WeakMap()
@@ -1057,7 +1090,7 @@ async function imageData(src){
  return read(await r.blob())
 }
 const isRebuild=n=>n.k==='restoreImage'
-const isGenerator=n=>n.k==='gen'||isRebuild(n)
+const isGenerator=n=>n.k==='gen'||isRebuild(n)||n.k==='resolution'
 function recentImages(count){
  return jobs.filter(j=>j.state==='done'&&j.image).slice(0,count).reverse().map(j=>j.image)
 }
@@ -1089,8 +1122,44 @@ function styleHash(n,sources){
  const prev=styleHashes.get(n)
  if(prev&&prev.sources.length===sources.length&&sources.every((v,i)=>v===prev.sources[i]))return prev.hash
  const hash=sha256(JSON.stringify(sources))
- styleHashes.set(n,{sources,hash})
+ const cached={sources,hash}
+ styleHashes.set(n,cached)
+ hash.then(key=>{cached.key=key},()=>{})
  return hash
+}
+function uiDraftMode(n){
+ if(n.uiDraft)return n.uiDraft.edited?'manual':n.uiDraft.hasDesign?'original':'none'
+ return /^【原图设计规范】\r?$/m.test(n.text)?'legacy':'none'
+}
+function jobUiLabel(job){
+ const ui=job?.uiTask
+ if(!ui)return ''
+ const kind=ui.kind==='recreate'?'UI 复刻 · '+(job.referenceCount?'带参考图':'纯提示词'):'UI 文生图 · '+ui.profile
+ const spec=({original:'原图规范 v'+ui.version,legacy:'文字版规范',manual:'手动稿',none:'无规范'})[ui.spec]||''
+ return [kind,spec,job.uiPrecision?'本地精准文字':'',job.referenceCount+' 张参考图',job.uiGuideCount?'内部线框 '+job.uiGuideCount+' 张':''].filter(Boolean).join(' · ')
+}
+function uiDraftSourceStatus(graph,n){
+ if(!n.uiDraft)return ''
+ const sources=nodeSources(graph,n)
+ if(!sources.length)return 'saved'
+ if(sources.some(src=>!src))return 'unavailable'
+ const cached=styleHashes.get(n)
+ if(!cached?.key||cached.sources.length!==sources.length||!sources.every((v,i)=>v===cached.sources[i]))return 'checking'
+ return cached.key!==n.uiDraft.sourceKey?'changed':''
+}
+async function refreshUiDrafts(){
+ for(const el of all('[data-ui-draft]')){
+  if(!el.isConnected)continue
+  const graph=g,gen=get(el)
+  await Promise.all(uiRecreationInputs(graph,gen).filter(n=>n.uiDraft).map(n=>styleHash(n,nodeSources(graph,n))))
+  if(!el.isConnected||g!==graph)continue
+  const {spec,note}=uiDraftStatus(graph,gen)
+  const value=el.querySelector('[data-ui-draft-spec]'),notice=el.querySelector('[data-ui-draft-note]')
+  value.textContent=spec
+  notice.textContent=note
+  const hidden=!note
+  if(notice.hidden!==hidden){notice.hidden=hidden;lines()}
+ }
 }
 function manualStyle(n,feedback=active.feedback){
  delete n.styleSourceKey
@@ -1118,6 +1187,13 @@ async function refreshStyleWarnings(){
 }
 async function checkStyleInputs(graph,plan){
  const checked=new Set()
+ for(const task of plan)for(const id of task.uiChecks||[]){
+  if(checked.has(id))continue
+  const n=graph.ns.find(item=>item.id===id),sources=nodeSources(graph,n)
+  if(sources.length&&(sources.some(src=>!src)||await styleHash(n,sources)!==n.uiDraft.sourceKey))
+   throw Object.assign(Error('UI 复刻原图已变化或不可用，请重新反推后再生成。'),{nodeId:id})
+  checked.add(id)
+ }
  for(const task of plan)for(const [id,key] of task.styleInputs||[]){
   if(checked.has(id))continue
   const n=graph.ns.find(item=>item.id===id)
@@ -1135,6 +1211,31 @@ async function analysisImages(sources){
 }
 const descriptionFields=['主体','细节','构图','光线','风格',...copyScopes]
 const descriptionOutputs=['全部',...descriptionFields.filter(k=>k!=='文案'),copyOutput]
+const describeModes=['通用反推','UI 复刻']
+const describeUiTypes=['自动识别','手机 App','桌面 App','手机网页','桌面网页']
+function normalizeDescribeUiType(value=describeUiTypes[0]){
+ return value==='手机 App · iOS'||value==='手机 App · Android'?'手机 App':value
+}
+function uiDraftTypeChanged(n){
+ return !!n.text?.trim()&&normalizeDescribeUiType(n.describeUiType)!==normalizeDescribeUiType(n.uiDraft?.uiType)
+}
+function refAnalysisControls(graph,ref){
+ const find=id=>graph.ns.find(n=>n.id===id)
+ const direct=graph.links.filter(([from,,p])=>from===ref.id&&p===0).map(([,to])=>find(to)).filter(n=>n?.k==='describe')
+ if(!direct.some(n=>n.describeMode==='UI 复刻'))return {role:true,shortcut:true}
+ // Keep the image role when another branch actually consumes it. A ratio link never carries it.
+ const sources=new Set([ref.id,...graph.ns.filter(n=>n.k==='view'&&previewSource(graph,n)?.id===ref.id).map(n=>n.id)])
+ const usesRole=direct.some(n=>n.describeMode!=='UI 复刻')||graph.links.some(([from,to,p])=>{
+  if(!sources.has(from))return false
+  const target=find(to)
+  if(target?.k==='gen')return p===2
+  return target?.k==='series'&&graph.links.some(([list,id,port])=>{
+   const gen=find(id)
+   return list===target.id&&port===0&&gen?.k==='gen'&&p<+gen.batch
+  })
+ })
+ return {role:usesRole,shortcut:false}
+}
 function descriptionScopes(ref){
  return ref.describeFields?.length?ref.describeFields:['全部']
 }
@@ -1148,6 +1249,7 @@ function descriptionTargets(graph,ref){
   if(from!==ref.id)continue
   const node=graph.ns.find(n=>n.id===to)
   if(node?.k!=='describe'||graph.links.some(([a,b])=>b===to&&a!==ref.id))continue
+  if(node.describeMode==='UI 复刻')continue // The picture shortcut only groups ordinary analysis fields.
   // Older filled nodes have no reliable record of the role used to produce them.
   if(node.describeRole==null&&node.text?.trim())continue
   if(node.describeRole!=null&&node.describeRole!==(ref.role??defaultRole))continue
@@ -1175,16 +1277,23 @@ function descriptionState(n){
 async function trackDescription(owner,nodes,settings,previous){
  const keys=nodes.map(n=>owner.id+':'+n.id)
  if(keys.some(key=>descriptionRuns.has(key)))return
- const unbound=nodes.filter(n=>n.describeRole==null)
+ const unbound=nodes.filter(n=>n.describeMode!=='UI 复刻'&&n.describeRole==null)
  for(const n of unbound){
   const [from]=owner.graph.links.find(([,to])=>to===n.id)??[]
   n.describeRole=owner.graph.ns.find(item=>item.id===from&&item.k==='ref')?.role??defaultRole
  }
  if(unbound.length)persistTabs(owner)
  const sources=nodeSources(owner.graph,nodes[0])
+ const recreate=nodes[0].describeMode==='UI 复刻'
+ const uiType=normalizeDescribeUiType(nodes[0].describeUiType)
  const fields=nodes.map(n=>n.describeField??'全部')
- const signature=n=>sha256(JSON.stringify([nodeSources(owner.graph,n),n.text,n.describeField??'全部',n.describeRole,
-  owner.graph.links.filter(([,to])=>to===n.id).map(([from])=>from)]))
+ const signature=n=>{
+  const type=normalizeDescribeUiType(n.describeUiType)
+  // Keep pending automatic jobs created by older versions reconnectable.
+  const ui=n.describeMode==='UI 复刻'?(type===describeUiTypes[0]?['UI 复刻']:['UI 复刻',type]):[]
+  return sha256(JSON.stringify([nodeSources(owner.graph,n),n.text,n.describeField??'全部',n.describeRole,
+   owner.graph.links.filter(([,to])=>to===n.id).map(([from])=>from),...ui]))
+ }
  const state={phase:'busy',label:previous?'正在恢复反推':'准备反推',elapsed:0}
  for(const key of keys)descriptionRuns.set(key,state)
  for(const n of nodes)owner.feedback.delete(n.id)
@@ -1196,8 +1305,10 @@ async function trackDescription(owner,nodes,settings,previous){
   const signatures=previous?.signatures??await Promise.all(nodes.map(signature))
   let result
   if(!previous){
-   const body={id,describeRole:nodes[0].describeRole,...nodeModelSettings(settings),...await analysisImages(sources)}
-   if(fields[0]!=='全部')body.fields=fields.flatMap(k=>k===copyOutput?copyScopes:[k])
+   if(recreate&&sources.length>1)throw Error('UI 复刻只支持一张原图')
+   const body={id,...(recreate?{describeMode:'UI 复刻',describeUiType:uiType}:{describeRole:nodes[0].describeRole}),
+    ...nodeModelSettings(settings),...await analysisImages(sources)}
+   if(!recreate&&fields[0]!=='全部')body.fields=fields.flatMap(k=>k===copyOutput?copyScopes:[k])
    keys.forEach((key,i)=>sessionStorage.setItem('describe:'+key,JSON.stringify({id,started,signature:signatures[i]})))
    try{result=await api('describe',body)}
    catch(err){if(!(err instanceof TypeError))throw err}
@@ -1216,19 +1327,22 @@ async function trackDescription(owner,nodes,settings,previous){
   }
   if(result.state!=='done')throw Error(result.error||'反推未返回提示词')
   const texts=fields.map(field=>{
-   if(field==='全部')return result.text
+   if(recreate||field==='全部')return result.text
    if(field!==copyOutput)return result.parts?.[field]
    const pair=copyScopes.map(k=>result.parts?.[k])
    if(pair.every(v=>typeof v==='string'&&v.trim()))return pair.join('\n')
   })
   if(texts.some(v=>typeof v!=='string'||!v.trim()))throw Error('反推结果与所选范围不匹配')
   for(const text of texts)checkAnalysis(text)
+  const sourceKey=recreate&&result.uiDraft?await styleHash(nodes[0],sources):null
   const latest=await Promise.all(nodes.map(n=>current(n)?signature(n):null))
   let written=0
   nodes.forEach((n,i)=>{
    if(!current(n)||latest[i]!==signatures[i])return
    if(!written&&owner===active)log()
    n.text=texts[i]
+   if(sourceKey)n.uiDraft={...result.uiDraft,sourceKey,uiType:normalizeDescribeUiType(result.uiDraft.uiType??uiType),updatedAt:Date.now()}
+   else delete n.uiDraft
    n.preparationIds=[result.preparationId].filter(Boolean)
    owner.feedback.set(n.id,{phase:'done',label:'反推完成',elapsed:Math.floor((Date.now()-started)/1000)})
    written++
@@ -1320,15 +1434,6 @@ async function nodeAction(n,a,button){
   live()
   return upload(files,n,null,true)
  }
- if(a==='migrate'){
-  if(!n.text.trim())throw Error('请先提取或填写风格词')
-  const warning=await styleWarning(owner.graph,n)
-  if(warning)throw Error(warning)
-  const [file]=await fileInput()
-  if(!file)return
-  const image=await fileImage(file,true)
-  live();connectMigration(n,image);return saveCanvasImports([file],[image])
- }
  if(a==='collect'){
   const {type,value,image,key}=collectionItem(n)
   if(!image&&!value.trim())throw Error('请先填写内容')
@@ -1394,10 +1499,12 @@ function nodeModelSettings(n){
  return {model,effort}
 }
 function globalModelName(){
+ if(config.accessMode==='api')return apiConfig?.profiles[apiConfig.baseUrl]?.textModel||'未选择'
  const model=styleModels?.find(m=>config.model?m.id===config.model:m.default)
  return model?.name||config.model||(styleModels?'默认':'读取中…')
 }
 function nodeModelControls(n){
+ if(config.accessMode==='api')return '<div class="modelChoice"><span>API 调度模型</span><span class="globalModelName">'+esc(globalModelName())+'</span></div>'
  const global=n.useGlobalModel!==false
  return '<div class="modelChoice"><label><input type="checkbox" data-style-key="useGlobalModel"'+(global?' checked':'')+'>使用全局模型</label>'+
   (global?'<span class="globalModelName">'+esc(globalModelName())+'</span>':'<button data-act="refreshStyles" title="刷新模型" aria-label="刷新模型">'+icon('refresh')+'</button>')+'</div>'+
@@ -1421,7 +1528,7 @@ function modelControls(models,settings,local){
 }
 function styleModelFields(n){
  if(!styleModels)return '<p>正在读取模型…</p>'
- return styleModels.length?modelControls(styleModels,n,true):'<p>未读取到模型，请检查 Codex 登录后刷新。</p>'
+ return styleModels.length?modelControls(styleModels,n,true):'<p>未读取到模型，请在「模型」面板检查连接后刷新。</p>'
 }
 function renderGlobalModelName(){
  const name=globalModelName()
@@ -1434,6 +1541,7 @@ function renderStyleModels(){
  }
 }
 async function fetchStyleModels(force=false){
+ if(config.accessMode==='api')return
  if(loadingStyles||(!force&&styleModels))return
  loadingStyles=true
  try{styleModels=await api('models')}
@@ -1462,46 +1570,44 @@ function scopeFields(n,busy){
  return '<details class="scope prompt-group" '+(n.advanced?'open ':'')+(busy?'inert':'')+'><summary>提取范围<small>'+scope.length+'</small></summary>'+
   '<div class="prompt-options">'+checks+'</div><input class="input" data-key="focus" maxlength="200" aria-label="提取重点" placeholder="提取重点（可选），例如顶部导航和卡片间距" value="'+esc(n.focus)+'"></details>'
 }
-function styleCard(n,connected,linked){
+function styleCard(n,connected){
  const busy=extracting.has(n)
  const warning=n.styleSourceKey&&!busy?'<div class="styleWarning" role="status" hidden><span></span><button data-act="manualStyle" title="保留现有文字，解除与风格图的关联">转为手写</button></div>':''
  const source=connected?'<div class="linkedStyle">'+icon('image')+'已连接 '+connected+' 个风格图输入</div>':
-  '<button data-act="styleUpload" class="recipeSource">'+(n.src?'<img src="'+esc(previewURL(n.src))+'" alt="风格图"><span>'+icon('swap')+'更换</span>':icon('upload')+'选择风格图')+'</button>'
+  '<button data-act="styleUpload" class="recipeSource">'+(n.src?'<img data-loading src="'+esc(previewURL(n.src))+'" alt="风格图"><span>'+icon('swap')+'更换</span>':icon('upload')+'选择风格图')+'</button>'
  return '<div class="recipeNode">'+source+warning+scopeFields(n,busy)+analysisControls(n,busy)+
   '<div class="row recipeHeading" '+(busy?'inert':'')+'>'+presetSelector(n)+'</div>'+
   '<p>选择预设会替换下方描述和七色色卡。</p>'+
   '<textarea class="textarea" rows="5" data-key="text" aria-label="风格词" placeholder="提取后可编辑风格词和色卡，也可直接输入。" '+(busy?'readonly':'')+'>'+esc(n.text)+'</textarea>'+
   '<div class="palette" aria-label="估算色卡，点击修改颜色" '+(busy?'inert':'')+'>'+swatches(n.text)+'</div><div class="colorEditor" hidden></div>'+
-  '<div class="recipeFooter toolRow"><button data-act="collect">'+icon('bookmark')+'收藏风格</button>'+
-  (linked?'':'<button class="btn" data-act="migrate" title="选择内容图并连接 ImageGen">选择内容图并连接'+icon('right')+'</button>')+'</div></div>'
+  '<div class="recipeFooter toolRow"><button data-act="collect">'+icon('bookmark')+'收藏风格</button></div></div>'
 }
 function openStyleNode(src,text=''){
  const [x,y,w]=bounds()
  const n=add('extract',g.ns.length?[x+w+100,y]:[0,0],{src,text})
  focusNode(n)
 }
-function connectMigration(n,src){
- log()
- let id=Math.max(...g.ns.map(m=>m.id))
- const [left,,width]=bounds()
- const x=left+width+85
- const prompt=Object.assign(node('text',x,n.y,++id),{text:migrationPrompt})
- const content=Object.assign(node('ref',x,n.y+340,++id),{src,title:'内容图'})
- const gen=Object.assign(node('gen',x+400,n.y,++id),{mode:'编辑',ratio:'自动'})
- g.ns.push(prompt,content,gen)
- g.links.push([prompt.id,gen.id,0],[n.id,gen.id,1],[content.id,gen.id,2])
- syncPreviews(g,gen)
- draw();fit()
- toast('已连接，点击新 ImageGen 节点的「生成图片」即可迁移')
+const uiPlatforms={
+ '手机 App':['iOS','Android','微信小程序'],
+ '桌面 App':['Windows','macOS'],
+ '手机网页':['移动 Web'],
+ '桌面网页':['桌面 Web']
 }
-const uiPlatforms={'电脑 UI':['Web','macOS','Windows'],'手机 UI':['iOS','Android','微信小程序']}
 const uiProfiles={
- Web:[1440,900,24,18,14,12,'浏览器内容区，12 栏网格，工具栏与内容列对齐'],
+ '移动 Web':[390,844,24,18,16,12,'移动浏览器网页内容区，使用 4 栏响应式网格和适于触屏的操作；不要绘制原生 App 状态栏、手势条或浏览器外框'],
+ '桌面 Web':[1440,900,24,18,14,12,'桌面浏览器网页内容区，使用 12 栏网格，导航和内容列对齐，不绘制原生窗口控件或浏览器工具栏'],
  macOS:[1440,900,22,16,13,11,'原生 macOS 工具栏、侧栏与紧凑控件，使用系统字形'],
  Windows:[1440,900,28,20,14,12,'遵循 Windows Fluent 层级，命令栏和列表对齐'],
  iOS:[390,844,28,20,17,13,'遵循 iOS 导航与安全区，交互热区至少 44 pt'],
  Android:[360,800,24,22,16,12,'遵循 Material 3，保留系统栏安全区，交互热区至少 48 dp'],
  微信小程序:[375,812,24,18,16,12,'保留微信右上角胶囊与导航安全区，底部避开手势条']
+}
+function uiDesignSelection(n){
+ let type=n.uiType,platform=n.uiPlatform
+ if(type==='电脑 UI')type=platform==='Windows'||platform==='macOS'?'桌面 App':'桌面网页'
+ if(type==='手机 UI')type=['Web','移动 Web'].includes(platform)?'手机网页':'手机 App'
+ if(platform==='Web'&&(type==='手机网页'||type==='桌面网页'))platform=uiPlatforms[type][0]
+ return {type,platform}
 }
 const uiDensity={
  精简:{phone:10,desktop:18,rule:'首屏只留核心任务与主操作，合并重复区域，次要模块移到屏外。列表最多 3 行。'},
@@ -1532,50 +1638,52 @@ function imageRatio(w,h){
  return '≈'+label
 }
 function uiSpec(n){
- if(!n.uiType||n.uiType==='无'||n.outputType==='GIF 动图')return null
- const platforms=uiPlatforms[n.uiType]
- const platform=n.uiPlatform??platforms[0]
+ const selection=uiDesignSelection(n),{type}=selection
+ if(!type||type==='无'||n.outputType==='GIF 动图')return null
+ const platform=selection.platform??uiPlatforms[type][0]
  const [width,height,title,heading,body,caption,guide]=uiProfiles[platform]
  const labels=copyMode(n)==='指定文字'?(n.uiText||'').split(/\r?\n/).map(s=>s.trim()).filter(Boolean):null
  const density=uiDensity[n.uiDensity??'标准']
- const phone=n.uiType==='手机 UI'
+ const phone=type==='手机 App'||type==='手机网页'
  const limit=copyMode(n)==='智能精简'?(phone?density.phone:density.desktop):null
  const ratio=n.uiRatio??(n.uiPixels?.trim()?'自定义':'自动')
- return {platform,width,height,ratio,sizes:[title,heading,body,caption],guide,labels,density,phone,limit,preserve:copyMode(n)==='原文保留'}
+ return {type,platform,width,height,ratio,sizes:[title,heading,body,caption],guide,labels,density,phone,limit,preserve:copyMode(n)==='原文保留'}
 }
 function uiControls(n,spec,hasRef){
  const row=(key,title,value,items)=>field({[key]:value},key,title,items)
- const type=row('uiType','设计规范',n.uiType??'无',['无',...Object.keys(uiPlatforms)])
+ const type=row('uiType','设计规范',uiDesignSelection(n).type??'无',['无',...Object.keys(uiPlatforms)])
  if(!spec)return type
  const copy=copyMode(n)
  return type+'<div class="uiSpec">'+
-  row('uiPlatform','平台',spec.platform,uiPlatforms[n.uiType])+
+  (uiPlatforms[spec.type].length>1?row('uiPlatform','平台',spec.platform,uiPlatforms[spec.type]):'')+
   row('uiDensity','信息密度',n.uiDensity??'标准',Object.keys(uiDensity))+
   row('uiCopy','文案',copy,uiCopy)+
   (copy==='指定文字'?'<textarea class="textarea" data-key="uiText" aria-label="允许显示的文字" placeholder="每行一条，留空则不显示文字">'+esc(n.uiText??'')+'</textarea>':'')+
-  '<label><input type="checkbox" data-layout-plan '+(n.uiSmart?'checked':'')+'>智能 UI 规划<small>'+(spec.ratio==='自动'?'逻辑 '+spec.width+' × '+spec.height:'按构图比例')+'</small></label>'+
+  (n.uiExact?'':'<label><input type="checkbox" data-layout-plan '+(n.uiSmart?'checked':'')+'>智能 UI 规划<small>'+(spec.ratio==='自动'?'逻辑 '+spec.width+' × '+spec.height:'按构图比例')+'</small></label>')+
   (spec.preserve?'<p>'+(hasRef?'保留原稿和参考图中的可见文案。':'未连接参考图，只保留文字输入中的文案。')+'</p>':'')+
-  '<p>'+(spec.limit?'首屏目标 ≤ '+spec.limit+' 处文字。':'')+(n.uiSmart?'先核对文案并绘制线框，最多增加 1 次调用。':'生成时整理需求，不增加调用。')+'</p></div>'
+  '<p>'+(spec.limit?'首屏目标 ≤ '+spec.limit+' 处文字。':'')+(n.uiExact?'逻辑画布 '+spec.width+' × '+spec.height+'。':n.uiSmart?'先核对文案并绘制线框，最多增加 1 次调用。':'生成时整理需求，不增加调用。')+'</p></div>'
 }
-function uiBrief(n,spec,hasImages){
+function uiBrief(n,spec,hasImages,source=''){
  const {platform,width,height,sizes,guide,density,phone,limit}=spec
  const copy=copyMode(n)
  const [title,heading,body,caption]=sizes
- const canvas=spec.ratio==='自动'?'逻辑画布 '+width+'×'+height:'逻辑画布宽 '+width+'，高度按指定宽高比计算'
+ const explicitType=/(?:字号|字重|行高|font-size|font-weight|line-height)\s*(?:[：:=]|为|约)?\s*\d/i.test(source)
+ const canvas=spec.ratio==='自动'?'未指定画幅时，逻辑画布 '+width+'×'+height:'逻辑画布宽 '+width+'，高度按指定宽高比计算'
  const layout=[
+  '用户明示的布局、字号、字重、颜色与可见文案优先。下列平台值仅补未指定项，不复述、不覆盖已指定项。',
   canvas+'。'+guide+'。',
-  '字号按逻辑单位设置。页面标题和主名称 '+title+'，分区标题 '+heading+'，正文、对话和按钮文字 '+body+'，属性标签和辅助文字 '+caption+'。按钮用字重强调，禁止放大字号。',
-  '使用 8 单位间距网格，左右边距 '+(phone?16:32)+'，行高至少为字号的 1.3 倍。输出时全页统一按实际画面宽度 ÷ '+width+' 等比缩放，文字与控件同步缩放。',
-  '本规范决定字号、间距和排版，优先于原稿、反推描述、风格'+(hasImages?'和参考图':'')+'中的排版要求。',
+  explicitType?'采用原稿指定的字级、字重及行高。未指定的文字保持标题、正文和说明的视觉层级，不套用另一套字号。':
+   '未指定字号时，页面标题和主名称 '+title+'，分区标题 '+heading+'，正文、对话和按钮文字 '+body+'，属性标签和辅助文字 '+caption+'。未指定强调方式的按钮用字重强化。',
+  '未指定间距时用 8 单位网格，默认左右边距 '+(phone?16:32)+'、行高至少为字号的 1.3 倍。采用平台默认尺寸时，按实际画面宽度 ÷ '+width+' 等比缩放，文字与控件同步缩放。',
   '分别遵循主体插画和界面组件各自的绘制方式。除非明确要求转换媒介，卡片、按钮和装饰的材质、高光、投影只作用于对应组件。若角色为扁平矢量插画，保留 2D 色块和画面内渐变，不转成 3D 模型。'
  ].join('\n')
  if(spec.preserve)return [
-  '原文保留。按 '+platform+' 设计，信息密度'+(n.uiDensity??'标准')+'。只锁定可见文案，按以下规范重新排版。',
+  '原文保留。按 '+platform+' 设计，默认信息密度'+(n.uiDensity??'标准')+'。尊重原稿已指定的排版，其余用平台默认。',
   layout,
   '逐字保留原稿明确指定的画面文案'+(hasImages?'和用途为整体或 UI 布局的参考图中可辨认的原文':'')+'。核对标题、副标题、正文、对话、按钮、角标、署名和小字，保留语言、标点、数字、大小写、重复次数与阅读顺序。',
   hasImages&&'原稿明确指定的替换优先。同一文案在原稿与参考图重复描述时按原位置呈现，不重复添加。',
   '不删减、不改写、不翻译、不补写。设计说明、位置描述和尺寸参数不作为画面文字。',
-  '完整展示全部内容，空间不足时优先换行、调整模块布局或缩减装饰区，不缩小字号、不裁切正文。'+(spec.ratio==='自动'?'长图允许延展高度。':''),
+  '完整呈现要求的内容和行数。空间不足时优先缩减次要装饰；只有未指定行数或布局的内容才可调整换行。'+(spec.ratio==='自动'?'未限定画幅的长图允许延展高度。':''),
   n.uiSmart&&'最后一张为布局线框，仅参考位置与层级，文案以原稿'+(hasImages?'及原始参考图':'')+'为准。'
  ].filter(Boolean).join('\n')
  const lines=spec.labels
@@ -1584,8 +1692,8 @@ function uiBrief(n,spec,hasImages){
  return [
   '输出一张 '+platform+' 单屏 UI 截图，正视、满幅，无设备外框、透视或展示背景。',
   layout,
-  '空间不足时减少示例项，不压缩文字。',
-  '首屏密度：'+density.rule+' 空间不足时移到屏外，不在底部露出被导航遮挡的半个模块。',
+  '空间不足时只减少未指定的示例项，不压缩指定文字。',
+  '未指定密度时：'+density.rule+' 未指定的次要内容可移到屏外，不在底部露出被导航遮挡的半个模块。',
   phone&&limit&&'每行最多 '+(n.uiDensity==='精简'?2:3)+' 张内容卡片，多余项横向滑动查看；每张只放图标、单行短标题和必要状态，禁止说明小字。底部导航不受卡片列数限制。',
   '功能说明、尺寸和排版要求不作为画面文案，忽略参考图内的旧文字。'+words,
   n.uiSmart&&'最后一张参考图是布局线框，仅遵循其位置、大小和文字层级，不复制灰色占位块或线框样式。'

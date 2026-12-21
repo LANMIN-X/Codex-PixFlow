@@ -29,7 +29,7 @@ func (a *TaskAlerts) setCount(n int) {
 	}
 }
 
-func (a *TaskAlerts) Finished(ctx context.Context, success, notify, sound bool) error {
+func (a *TaskAlerts) Finished(ctx context.Context, success, notify, sound, historyError bool) error {
 	w := mygo.CallerWindow(ctx)
 	if success {
 		mygo.RunOnMain(func() {
@@ -44,6 +44,8 @@ func (a *TaskAlerts) Finished(ctx context.Context, success, notify, sound bool) 
 	title, body := "生成完成", "图片已保存，可在生成历史中查看。"
 	if !success {
 		title, body = "生成失败", "请在任务队列中查看原因。"
+	} else if historyError {
+		title, body = "原图已保存", "历史记录写入失败，请在任务队列中重试保存。"
 	}
 	return mygo.NewNotification(mygo.NotificationOptions{
 		Title: title, Body: body, Silent: !sound,

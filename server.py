@@ -1,11 +1,11 @@
 """Local WebView and browser service for ImageFlow."""
-from backend import studio, pricing, catalog, generation, depth_model, library_update, node_library, pixflow_mcp
+from backend import studio, pricing, catalog, generation, depth_model, library_update, node_library, pixflow_mcp, image_api
 import json,os,plistlib,re,subprocess,sys,threading,time,webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryFile
 from urllib.parse import urlparse
-from backend.generation import depth_preview,DATA,account_info,model_list,active,enqueue,jobs,lock,persist,status,stop,worker,storage,storage_usage,set_folder,open_storage_folder,image_path,DATED_IMAGE
+from backend.generation import depth_preview,DATA,account_info,model_list,active,enqueue,jobs,lock,status,stop,worker,storage,storage_usage,set_folder,open_storage_folder,image_path,DATED_IMAGE
 
 ROOT=Path(__file__).resolve().parent
 APP_VERSION=None
@@ -44,24 +44,28 @@ def start_description(request):
 class Handler(BaseHTTPRequestHandler):
     def reply(self,data,typ='application/json',code=200,cache='no-store'):
         if typ=='application/json':data=json.dumps(data).encode()
+        self.reply_headers(code,typ,len(data),cache)
+        self.wfile.write(data)
+    def reply_headers(self,code,typ,size,cache='no-store'):
         self.send_response(code)
         self.send_header('Content-Type',typ)
-        self.send_header('Content-Length',str(len(data)))
+        self.send_header('Content-Length',str(size))
         self.send_header('Cache-Control',cache)
         self.send_header('X-Frame-Options','DENY')
         self.send_header('X-Content-Type-Options','nosniff')
-        self.end_headers();self.wfile.write(data)
+        self.end_headers()
     def allowed(self):
         return self.headers.get('Host')==self.server.host
     def do_GET(self):
         if not self.allowed(): return self.send_error(403)
         path=urlparse(self.path).path[1:] or 'index.html'
-        if path in catalog.LIBRARIES or path.startswith('styles/'):
+        if path in catalog.LIBRARIES or path.startswith(('styles/','local-previews/')):
             try:
                 if path in catalog.LIBRARIES:return self.reply(catalog.cached(path))
-                match=re.fullmatch(r'styles/([0-9a-f]{64})\.webp',path)
+                match=re.fullmatch(r'(styles|local-previews)/([0-9a-f]{64})\.webp',path)
                 if not match:return self.send_error(404)
-                image=catalog.image(match[1])
+                image=catalog.local_preview(match[2]) if match[1]=='local-previews' else catalog.image(match[2])
+                if image is None:return self.send_error(404)
             except (OSError,ValueError) as exc:
                 return self.reply(dict(error=str(exc)),code=503)
             try:
@@ -83,12 +87,19 @@ class Handler(BaseHTTPRequestHandler):
                 if path=='image2-prices':return self.reply(pricing.image2_rates())
                 with lock:job=jobs.get(path.split('/',1)[1])
                 if not job:return self.reply(dict(error='未找到生成记录'),code=404)
+                if job.get('provider')=='api':raise ValueError('API 任务以对应服务的账单为准')
                 return self.reply(pricing.quote(job.get('usageSteps',[])))
             except ValueError as ex:return self.reply(dict(error=str(ex)),code=503)
             except OSError:return self.reply(dict(error='无法获取 OpenAI 实时价格'),code=503)
         if path=='agent/status':
             try:return self.reply(dict(installed=pixflow_mcp.installed()))
             except (OSError,RuntimeError) as exc:return self.reply(dict(error=str(exc)),code=500)
+        if path=='image-api/status':
+            return self.reply(dict(appVersion=APP_VERSION,localGif=generation.Image is not None,
+                                   depthRebuild=generation.depth_available(),uiPlanning=generation.Image is not None))
+        if path=='image-api/settings':
+            try:return self.reply(generation.IMAGE_API.public())
+            except ValueError as ex:return self.reply(dict(error=str(ex)),code=400)
         if path=='status':return self.reply(dict(status(),appVersion=APP_VERSION))
         if path=='models':
             try:return self.reply(model_list())
@@ -102,11 +113,40 @@ class Handler(BaseHTTPRequestHandler):
         if path in ('storage','storage/usage'):
             try:return self.reply(storage() if path=='storage' else storage_usage())
             except (OSError,ValueError,KeyError) as e:return self.reply(dict(error=str(e)),code=500)
+        if path.startswith('resolution-preview/'):
+            match=re.fullmatch(r'resolution-preview/([a-f0-9]{32})/(0|[1-9][0-9]?)\.jpg',path)
+            if not match or int(match[2])>=max(generation.resolution.TILE_COUNTS):return self.send_error(404)
+            with lock:
+                draft=generation.resolution_previews.get(match[1])
+                image=draft['images'].get(int(match[2])) if draft else None
+            if image is None:return self.send_error(404)
+            try:
+                return self.reply(image,'image/jpeg')
+            except (BrokenPipeError,ConnectionResetError):
+                self.close_connection=True
+                return
         if path=='jobs':
-            with lock:data=list(jobs.values())[::-1]
+            with lock:data=[generation.job_snapshot(j) for j in reversed(jobs.values())]
             return self.reply(data)
+        if path.startswith('jobs/'):
+            # Include the watched result after it leaves the queue, even if the POST response was lost.
+            watch=path.split('/',1)[1]
+            if not re.fullmatch(r'active|[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}',watch):
+                return self.reply(dict(error='任务编号无效'),code=400)
+            with lock:
+                items=[generation.job_snapshot(j) for j in reversed(jobs.values()) if j['state'] in ('waiting','running')
+                       or j['id']==watch or j.get('requestId')==watch]
+                total=len(jobs)
+            return self.reply(dict(items=items,total=total))
+        self.serve_file(path)
+    def do_HEAD(self):
+        if not self.allowed():return self.send_error(403)
+        self.serve_file(urlparse(self.path).path[1:] or 'index.html')
+    def serve_file(self,path):
         if path in ('index.html','app.js','actions.js','settings.js','style.css','catalog.js','templates.js','libraries.js','node-library.js','studio.js','studio.css','psd.js','sample.png',
                     'vendor/basecoat.min.css','vendor/basecoat.min.js','vendor/basecoat-select.min.js','vendor/psd-writer.js'):
+            f=ROOT/'frontend'/path
+        elif re.fullmatch(r'example-inputs/[a-z-]+\.(jpg|png|gif)',path):
             f=ROOT/'frontend'/path
         elif path in ('native/brand/mark.svg','native/brand/wordmark.svg'):
             f=ROOT/path
@@ -117,8 +157,15 @@ class Handler(BaseHTTPRequestHandler):
                 f=image_path(job)
                 if f.is_symlink():return self.send_error(404)
         else:return self.send_error(404)
-        if not f.exists():return self.send_error(404)
-        self.reply(f.read_bytes(),{'.html':'text/html; charset=utf-8','.js':'text/javascript','.css':'text/css','.svg':'image/svg+xml','.png':'image/png','.jpg':'image/jpeg','.webp':'image/webp','.gif':'image/gif'}[f.suffix])
+        if not f.is_file():return self.send_error(404)
+        typ={'.html':'text/html; charset=utf-8','.js':'text/javascript','.css':'text/css','.svg':'image/svg+xml','.png':'image/png','.jpg':'image/jpeg','.webp':'image/webp','.gif':'image/gif'}[f.suffix]
+        try:
+            with f.open('rb') as stream:
+                if self.command=='HEAD':return self.reply_headers(200,typ,os.fstat(stream.fileno()).st_size)
+                data=stream.read()
+        except FileNotFoundError:return self.send_error(404)
+        except OSError:return self.send_error(500)
+        self.reply(data,typ)
     def update_library(self, request):
         # HTTP/1.0 closes the stream. Only a final complete record means success.
         self.send_response(200)
@@ -173,13 +220,31 @@ class Handler(BaseHTTPRequestHandler):
                 if r!={}:raise ValueError('只能打开当前保存目录')
                 return self.reply(open_storage_folder())
             if self.path=='/depth-preview':return self.reply(depth_preview(r))
+            if self.path=='/image-api/settings':return self.reply(generation.IMAGE_API.save(r))
+            if self.path=='/image-api/check':
+                if set(r)!={'revision'} or not isinstance(r['revision'],str):raise ValueError('请先保存 API 配置')
+                profile=generation.IMAGE_API.resolve(r['revision'])
+                try:
+                    result=image_api.check(profile)
+                except ValueError as ex:
+                    generation.IMAGE_API.record(profile,'connection',ok=False,error=str(ex))
+                    raise
+                generation.IMAGE_API.record(profile,'connection',**result)
+                return self.reply(result)
             if self.path=='/run':return self.reply(enqueue(r))
+            if self.path=='/history/folder':
+                with lock:job=jobs[r['id']]
+                if not job.get('image'):raise ValueError('任务没有原图')
+                return self.reply(open_storage_folder(job))
             with lock:
                 j=jobs[r['id']]
-                if self.path=='/cancel' and j['state'] in ('waiting','running'):
+                if self.path=='/cancel' and j['state'] in ('waiting','running') and not j.get('saving'):
                     j.update(state='cancel',msg='已取消')
+                    generation.resolution_previews.pop(j['id'],None)
                     if j['id'] in active:stop(active[j['id']])
-                    persist(j)
+                    generation.save_history(j)
+                elif self.path=='/history/save' and j.get('historyError'):
+                    if not generation.save_history(j):raise ValueError(j['historyError'])
                 elif self.path=='/delete' and j['state'] not in ('waiting','running'):
                     if j.get('image'):image_path(j).unlink(missing_ok=True)
                     (DATA/(j['id']+'.json')).unlink(missing_ok=True)

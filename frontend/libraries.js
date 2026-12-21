@@ -8,7 +8,7 @@ function missingLibraries(){
 }
 
 function tryStarter(){
- if(!starterTab||!templates.length||$('#library-setup'))return
+ if(!starterTab||!templates.length||catalogRequest||$('#library-setup'))return
  openStarter(starterTab)
  starterTab=null
 }
@@ -16,8 +16,8 @@ function tryStarter(){
 async function initLibraries(){
  const styles=loadCatalog()
  await loadWorkflows()
- tryStarter()
  await styles
+ tryStarter()
  librariesReady=true
  renderAbout()
  if(prefs.updates)checkLibraries()
@@ -99,11 +99,11 @@ async function installLibrary(name,id,progress){
   if(name==='nodes')return await applyNodes(nodeUpdate,true)
   await downloadLibrary(name,id,progress)
   if(name==='depth')return
-  const {catalog,missing,bundled}=await api(name)
+  const {catalog,missing,bundled,legacy,previews}=await api(name)
   if(!catalog)throw Error('未找到已下载的缓存')
   if(name==='catalog'){
    if(missing)throw Error('仍有 '+missing+' 张预览图未缓存')
-   useCatalog(catalog)
+   useCatalog(catalog,0,legacy,previews)
    refreshCatalogNodes()
   }else useWorkflows(catalog,bundled)
  }finally{

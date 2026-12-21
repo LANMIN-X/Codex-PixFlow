@@ -11,19 +11,21 @@
    mode:['自动','生成','编辑'],ratio:ratioOptions,custom:'string',batch:Array.from({length:maxPrompts},(_,i)=>String(i+1)),
    frames:Array.from({length:15},(_,i)=>String(i+2)),duration:'string',keep:'string',avoid:'string',
    uiType:['无',...Object.keys(uiPlatforms)],uiPlatform:Object.values(uiPlatforms).flat(),uiDensity:Object.keys(uiDensity),
-   uiCopy,uiText:'string',uiRatio:ratioOptions,uiPixels:'string',uiSmart:'boolean'
+   uiCopy,uiText:'string',uiRatio:ratioOptions,uiPixels:'string',uiSmart:'boolean',uiExact:'boolean'
   }},
  validate(n){
   if(n.manualRatio!==undefined&&typeof n.manualRatio!=='boolean')throw Error('构图比例选择无效')
-  if(n.uiType!==undefined&&!['无',...Object.keys(uiPlatforms)].includes(n.uiType))throw Error('设计规范无效')
-  if(n.uiPlatform!==undefined&&!uiPlatforms[n.uiType]?.includes(n.uiPlatform))throw Error('界面平台无效')
+  const {type,platform}=uiDesignSelection(n)
+  if(type!==undefined&&!['无',...Object.keys(uiPlatforms)].includes(type))throw Error('设计规范无效')
+  if(platform!==undefined&&!uiPlatforms[type]?.includes(platform))throw Error('界面平台无效')
   if(n.uiDensity!==undefined&&!Object.keys(uiDensity).includes(n.uiDensity))throw Error('信息密度无效')
   if(n.uiCopy!==undefined&&!uiCopy.includes(copyMode(n)))throw Error('文案模式无效')
   if(n.uiRatio!==undefined&&!ratioOptions.includes(n.uiRatio))throw Error('UI 构图比例无效')
   if(n.uiPixels!==undefined&&typeof n.uiPixels!=='string')throw Error('输出尺寸无效')
   if((n.uiText!==undefined&&typeof n.uiText!=='string')||(n.uiSmart!==undefined&&typeof n.uiSmart!=='boolean'))throw Error('UI 设计参数无效')
+  if(n.uiExact!==undefined&&typeof n.uiExact!=='boolean')throw Error('精准文字开关无效')
  },
- build(n,{ui,sources,edits,roles,layoutRoles,selectedRatio,ratioFrom,iteration,batchSources,invalid,inputs,portText,imageInputs,find,batchItem}){
+ build(n,{ui,recreate,originalDesign,draft,draftMode,sources,edits,roles,layoutRoles,selectedRatio,ratioFrom,iteration,batchSources,invalid,inputs,portText,imageInputs,find,batchItem}){
   if(ui&&n.uiSmart&&sources.length>=maxReferences)invalid('智能 UI 规划需要一个参考图位置，请保留最多 '+(maxReferences-1)+' 张参考图')
   const ratio=!ui&&edits.length?'自动':selectedRatio
   if(ratio==='参考图'&&!sources.length)invalid('请选择参考图或切换构图比例')
@@ -53,19 +55,35 @@
   const {positive,negative}=terms
   const inclusion=positive.size?'\n正向提示词（画面要求）：'+[...positive].join('、'):''
   const avoid=[n.avoid,portText(n,5,iteration,terms,'，')].filter(Boolean).join('，')
-  const source=[edits.length?'编辑图片':n.mode!='自动'?n.mode+'图片':'',subject,...roles,...layoutRoles,...edits,style&&'风格：'+style,!ui&&ratio&&ratio!='自动'&&'画面比例或尺寸：'+(ratio=='自定义'?n.custom:ratio=='参考图'?'保持第一张参考图的宽高比':ratio),n.quality!='自动'&&'画质：'+n.quality,keep&&'保持不变：'+keep,avoid&&'避免：'+avoid].filter(Boolean).join('\n')
+  const source=[edits.length?'编辑图片':n.mode!='自动'?n.mode+'图片':'',
+   recreate&&('UI 复刻：保留原图的组件位置、行列、条目数量及可辨原文，不重新排版，不补写。'+
+    (originalDesign?'按下文【原图设计规范】优先锁定字号、行高、颜色、字重、间距和图标框。':'')+
+    '图标等比置入原框，不拉伸；不添加原图没有的分隔线，原有单行不改为多行。'),
+   subject,...roles,...layoutRoles,...edits,style&&'风格：'+style,!ui&&ratio&&ratio!='自动'&&'画面比例或尺寸：'+(ratio=='自定义'?n.custom:ratio=='参考图'?'保持第一张参考图的宽高比':ratio),n.quality!='自动'&&'画质：'+n.quality,keep&&'保持不变：'+keep,avoid&&'避免：'+avoid].filter(Boolean).join('\n')
   const guidance=terms.familySafe?'\n如画面中有人物，请采用得体的日常着装、自然的姿态与互动，避免性暗示。':''
   const exclusion=guidance+(negative.size?'\n反向提示词（画面中请避免）：'+[...negative].join('、'):'')
-  const input=ui?{prompt:[uiBrief(n,ui,sources.length>0),...layoutRoles].join('\n')+inclusion+exclusion,uiSource:source+exclusion}:{prompt:source+exclusion}
+  const input=ui?{prompt:[uiBrief(n,ui,sources.length>0,subject),...layoutRoles].join('\n')+inclusion+exclusion,uiSource:source+exclusion}:{prompt:source+exclusion}
   if(terms.familySafe)input.contentReview=true
   if(terms.preparations.size)input.preparationIds=[...terms.preparations]
   if(terms.styles.size)input.styleInputs=[...terms.styles]
   const task={id:n.id,alpha:n.alpha=='透明',...input,sources:batchSources}
+  if(recreate)task.uiTask={kind:'recreate',spec:draftMode,version:draft?.uiDraft?.version??null}
+  else if(ui)task.uiTask={kind:'design',profile:ui.type}
+  if(draft?.uiDraft&&draftMode!=='manual')task.uiChecks=[draft.id]
+  if(n.uiExact&&(ui||recreate)){
+   if(sources.length)invalid('本地精准文字不使用参考图，请断开参考图或关闭精准文字')
+   if(task.alpha||task.contentReview)invalid('精准文字需要不透明背景，且不支持额外内容检查')
+   task.uiExact=true
+   if(recreate){
+    if(draftMode!=='original'||!draft?.uiDraft?.flatPlan)invalid('此稿没有可完整绘制的平面排版。请重新反推，或关闭精准文字')
+    task.uiPlan={plan:draft.uiDraft.flatPlan,sourceSize:draft.uiDraft.sourceSize}
+   }
+  }
   if(targetRatio)task.targetRatio=targetRatio
   if(outputSize)task.outputSize=outputSize
   if(ratio==='参考图')task.referenceRatio=true
   if(ui?.preserve)task.uiPreserve=true
-  if(ui&&n.uiSmart)task.uiLayout={width:ui.width,height:ui.height,sizes:ui.sizes,labels:ui.labels,limit:ui.limit}
+  if(ui&&(n.uiSmart||task.uiExact))task.uiLayout={width:ui.width,height:ui.height,sizes:ui.sizes,labels:ui.labels,limit:ui.limit}
   if(n.outputType=='GIF 动图'){
    const count=+n.frames,ms=+n.duration
    if(!Number.isInteger(count)||count<2||count>16)invalid('GIF 帧数应为 2–16')
@@ -82,7 +100,7 @@
  },
  render(n,f){
   const gif=n.outputType=='GIF 动图'
-   const {hasRef,ui,ratio,ratioFrom}=generatorSpec(g,n)
+   const {hasRef,ui,ratio,ratioFrom,recreate}=generatorSpec(g,n)
    const control=ratioFrom!=null?
     '<span data-ratio-source="'+ratioFrom+'" title="只传宽高比，断开后恢复手动设置">来自图片 #'+ratioFrom+'</span>':
     dropdown('构图比例',ratio,options(ratio,ratioOptions,undefined,hasRef?undefined:'参考图'),'data-key="'+(ui?'uiRatio':'ratio')+'"')
@@ -90,7 +108,10 @@
    const modes=fields.mode.map((mode,i)=>
     '<label><input type="radio" name="mode'+n.id+'" data-key="mode" value="'+mode+'" '+(n.mode==mode?'checked':'')+'><span>'+icon(['gen','image','edit'][i])+mode+'</span></label>')
    return '<div class="modes" role="group" aria-label="操作">'+modes.join('')+'</div>'+
-    f('outputType','生成类型',fields.outputType)+(gif?'':uiControls(n,ui,hasRef))+
+    f('outputType','生成类型',fields.outputType)+(gif?'':recreate?
+     uiDraftMarkup(g,n):uiControls(n,ui,hasRef))+
+    (recreate||ui?'<label class="row"><span>精准文字</span><input type="checkbox" data-ui-exact '+(n.uiExact?'checked':'')+'></label>'+
+     (n.uiExact?'<p>'+(recreate?'本地绘制平面布局与文字，不调用模型。':'先进行一次布局规划，再本地绘制，不调用生图模型。')+'仅支持不带图的平面 UI，文字为常规／粗体两档。</p>':''):'')+
     (gif?f('gifMethod','合成方式',fields.gifMethod)+f('frames','动画帧数',fields.frames)+
      '<label class="row">帧时长 ms<input class="input" type="number" min="20" max="2000" step="10" data-key="duration" value="'+esc(n.duration)+'"></label>'+
      '<p class="gif-tip"></p>':'')+

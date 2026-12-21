@@ -2,6 +2,7 @@ const $=s=>document.querySelector(s), all=s=>[...document.querySelectorAll(s)], 
 const paths={
 layers:'M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5',
 resize:'M5 19 19 5M12 19l7-7',
+stitch:'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z',
 translate:'M3 5h12M9 2v3M13 5Q11 14 3 17M5 9q2 4 7 7M12 22l5-12 5 12M14 18h6',
 person:'M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M4 21v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v2',
 pencil:'M14 5l5 5M3 21l5-1L21 7a2 2 0 0 0 0-3l-1-1a2 2 0 0 0-3 0L4 16z',
@@ -51,12 +52,44 @@ function socketType(k,p){
 function outputColor(k,p){
  return ['style','extract'].includes(k)?kinds.style[2]:colors[socketType(k,p)]
 }
+function uiRecreationInputs(graph,n){
+ return n.k==='gen'&&n.outputType!=='GIF 动图'?graph.links.filter(([,to,p])=>to===n.id&&p===0)
+  .map(([from])=>graph.ns.find(input=>input.id===from))
+  .filter(input=>input?.k==='describe'&&input.describeMode==='UI 复刻'):[]
+}
+function uiDraftStatus(graph,n){
+ const [draft]=uiRecreationInputs(graph,n)
+ const method=hasImageInput(graph,n)?'带参考图':'纯提示词'
+ const status=(spec,note='')=>({method,spec,note})
+ if(!draft)return status('待反推')
+ if(descriptionState(draft))return status('反推中')
+ if(!draft.text?.trim())return status('待反推')
+ const mode=uiDraftMode(draft)
+ const source=mode==='manual'?'':uiDraftSourceStatus(graph,draft)
+ if(source==='unavailable')return status('原图不可用','连接原图后重新反推')
+ if(source==='changed')return status('待更新','原图已变更，请重新反推')
+ if(uiDraftTypeChanged(draft))return status('待更新','UI 类型已变更，请重新反推')
+ if(source==='checking')return status('核对中')
+ return status(({original:source==='saved'?'沿用保存稿':'已就绪',legacy:'文字版',manual:'手动稿'})[mode]||'未包含')
+}
+function uiDraftMarkup(graph,n){
+ const {method,spec,note}=uiDraftStatus(graph,n)
+ return '<div class="ui-draft-status" data-ui-draft>'+
+  '<div class="row"><span>复刻方式</span><span class="ui-draft-value">'+method+'</span></div>'+
+  '<div class="row ui-draft-spec"><span>原图规范</span><span class="ui-draft-value" data-ui-draft-spec>'+spec+'</span></div>'+
+  '<p class="ui-draft-note" data-ui-draft-note role="status"'+(note?'':' hidden')+'>'+note+'</p></div>'
+}
 function generatorSpec(graph,n,hasRef=hasImageInput(graph,n)){
  const ratioFrom=graph.links.find(([,to,p])=>to===n.id&&p===ratioPort)?.[0]
- const ui=uiSpec(n)
+ const inputs=uiRecreationInputs(graph,n)
+ const recreate=inputs.length>0
+ const draft=inputs[0]
+ const draftMode=draft?uiDraftMode(draft):'none'
+ const originalDesign=['original','legacy'].includes(draftMode)
+ const ui=recreate?null:uiSpec(n)
  const ratio=ratioFrom!=null?null:ui?.ratio??compositionRatio(n,hasRef)
  if(ui)ui.ratio=ratio
- return {ratioFrom,hasRef,ui,ratio}
+ return {ratioFrom,hasRef,ui,ratio,recreate,originalDesign,draft,draftMode}
 }
 function setStyle(n,name){
  n.style=name
@@ -125,6 +158,31 @@ function node(k,x,y,id){
  if(hasPromptFields(k))Object.assign(input,{positive:[],positiveText:'',negative:[],negativeText:''})
  return {id,k,x,y,condition:'优先 A，空时 B',execution:defaultExecution(k),role:defaultRole,...input,ratio:'1:1',quality:'自动',alpha:'不透明',batch:'1',last:'1',mode:'自动',...outputDefaults,avoid:'',keep:'',custom:'',format:k==='view'?prefs.format:'原图',width:'',height:'',compression:'92',prefix:'',sep:'换行'}
 }
+function albumSlots(n){
+ const slots=[]
+ for(const [i,src] of (n.images||[]).entries())slots[n.albumPositions?.[i]??i]=src
+ return slots
+}
+function setAlbumSlots(n,slots){
+ n.images=[]
+ n.albumPositions=[]
+ slots.forEach((src,i)=>{
+  if(!src)return
+  n.images.push(src)
+  n.albumPositions.push(i)
+ })
+ if(n.albumPositions.every((slot,i)=>slot===i))delete n.albumPositions
+}
+function albumCapacity(graph,n){
+ // Multiple linked generators can share the same ordered inputs.
+ let capacity=0
+ for(const [from,to] of graph.links){
+  if(from!==n.id)continue
+  const target=graph.ns.find(node=>node.id===to)
+  if(target&&isGenerator(target))capacity=Math.max(capacity,+target.batch)
+ }
+ return capacity
+}
 function albumSelection(album,view){
  const images=album.images||[]
  return images[view.albumIndex]??images[0]
@@ -153,7 +211,7 @@ function promptValues(list,count){
 }
 function replaceLinks(graph,links){
  const updated={ns:graph.ns,links}
- for(const gen of graph.ns.filter(n=>isGenerator(n))){
+ for(const gen of graph.ns.filter(n=>isGenerator(n)&&n.k!=='resolution')){
   const count=previewIds(updated,gen.id).length
   if(count!==previewIds(graph,gen.id).length)gen.batch=String(Math.max(1,Math.min(count,8)))
  }
@@ -170,7 +228,7 @@ function dropNodes(graph,ids,feedback){
  replaceLinks(graph,graph.links.filter(([a,b])=>!ids.has(a)&&!ids.has(b)))
  graph.ns=graph.ns.filter(n=>!ids.has(n.id))
 }
-function syncPreviews(graph,gen,feedback){
+function syncPreviews(graph,gen,feedback,step=664){
  const count=Number(gen.batch)
  if(!Number.isInteger(count)||count<1||count>8)return false
  const ids=previewIds(graph,gen.id)
@@ -180,20 +238,19 @@ function syncPreviews(graph,gen,feedback){
   return true
  }
  const first=graph.ns.find(n=>n.id===ids[0])
- const x=first?.x??gen.x+kinds.gen[3]+92
- let y=first?.y??gen.y
- let id=Math.max(0,...graph.ns.map(n=>n.id))
- const step=664 // Expanded result with feedback, download button and gutter.
- const column=graph.ns.filter(n=>n.x<x+kinds.view[3]+24&&n.x+nodeWidth(n)+24>x).sort((a,b)=>a.y-b.y)
+ const left=first?.x??gen.x+nodeWidth(gen)+92
+ let id=nextNodeId(graph)
  for(let i=ids.length;i<count;i++){
+  // Fill two slots per column. Never move an existing preview or reorder its link.
+  const x=left+Math.floor(i/2)*(kinds.view[3]+72)
+  let y=first?.y??gen.y
+  const column=graph.ns.filter(n=>n.x<x+kinds.view[3]+24&&n.x+nodeWidth(n)+24>x).sort((a,b)=>a.y-b.y)
   for(const other of column){
    if(other.y>=y+step)break
    y=Math.max(y,other.y+Math.max(other.advanced?900:step,(other.size?.h||0)+28))
   }
-  const view=node('view',x,y,++id)
-  graph.ns.push(view)
-  graph.links.push([gen.id,id,0])
-  y+=step
+  const view=insertNode(graph,'view',x,y,id++)
+  graph.links.push([gen.id,view.id,0])
  }
  return true
 }
@@ -209,36 +266,67 @@ function template(t=templates[0]){
   graph.groups??=[]
   graph.groups.push({name,ids:nodes.map(n=>n.id)})
  }
- function style(name,x,y){
-  const n=put('style',x,y,name)
-  setStyle(n,name)
+ // A newer or temporarily unavailable catalog should not resolve a demo through old preset aliases.
+ const demoStyle=(name,fallback)=>fallback&&!presets.some(item=>item.name===name)?'自定义':name
+ function style(name,x,y,fallback){
+  const choice=demoStyle(name,fallback)
+  const n=put('style',x,y,choice==='自定义'&&fallback?'示例风格':name)
+  setStyle(n,choice)
+  if(choice==='自定义'&&fallback)n.text=fallback
   return n
  }
  function result(gen,title,props){
   const view=put('view',gen.x+430,gen.y,title,props)
   link(gen,view)
-  syncPreviews(graph,gen)
+  syncPreviews(graph,gen,undefined,740)
   if(+gen.batch>1){
    previewIds(graph,gen.id).forEach((id,i)=>{
     const n=ns.find(n=>n.id===id)
-    n.y=gen.y+i*740
     n.title='第 '+(i+1)+' 张预览'
    })
   }
   return view
  }
  const recipe=t.recipe
- if(!t.text&&!recipe){
-  const ref=put('ref',0,0,'上传静态原图')
+ if(!t.text&&!recipe&&t.format){
+  const ref=put('ref',0,0,'静态原图')
   if(t.format==='PSD')link(ref,put('psd',450,0,'分析并导出图层'))
-  else link(ref,put('view',450,0,'下载 '+t.format,{advanced:true,format:t.format,width:t.width||'',compression:t.compression||'92'}))
+  else link(ref,put('view',450,0,'下载 '+t.format,{advanced:true,format:t.format,width:t.width||'',height:t.height||'',compression:t.compression||'92'}))
   return graph
  }
 
- let prompt,look,variants
+ let prompt,look,variants,uiOriginal
  const refs=[]
  let x=450,y=0
- if(recipe==='remake'){
+ if(recipe==='prompt-series'){
+  const subject=put('text',0,0,'全套共用要求',{text:t.text})
+  const seriesLook=t.style?style(t.style,0,310,t.styleFallback):null
+  const images=(t.refs||[]).map((title,i)=>put('ref',0,660+i*700,title,{role:t.roles?.[i]??defaultRole}))
+  const limit=t.lines.length>maxPrompts?Math.ceil(t.lines.length/2):t.lines.length
+  for(let start=0;start<t.lines.length;start+=limit){
+   const actions=t.lines.slice(start,start+limit),row=start?790:0
+   const range=(start+1)+'–'+(start+actions.length)
+   const list=put('series',420,row,'第 '+range+' 张要求',{prompts:actions})
+   const gen=put('gen',830,row,'生成第 '+range+' 张',{
+    batch:String(actions.length),mode:images.length?'编辑':'自动',ratio:t.ratio||'3:4',
+    alpha:t.alpha||'不透明',keep:t.keep||'',avoid:t.avoid||'',
+    ...(t.gif?{outputType:'GIF 动图',frames:'9',duration:'220'}:{})
+   })
+   link(subject,gen);link(list,gen)
+   if(seriesLook)link(seriesLook,gen,1)
+   images.forEach(ref=>link(ref,gen,2))
+   result(gen,'预览第 '+range+' 张',{format:t.gif?'原图':t.format||prefs.format})
+   previewIds(graph,gen.id).forEach((id,i)=>{ns.find(n=>n.id===id).title='第 '+(start+i+1)+' 张预览'})
+  }
+  return graph
+ }
+ if(recipe==='ui-recreate'){
+  uiOriginal=put('ref',0,50,'界面原图')
+  prompt=put('describe',405,0,'UI 复刻',{fromImage:true,describeRole:defaultRole,describeMode:'UI 复刻'})
+  link(uiOriginal,prompt)
+  if(t.uiReference)refs.push(uiOriginal)
+  x=840;y=70
+ }else if(recipe==='remake'){
   const original=put('ref',0,120,'分析用原图')
   prompt=put('describe',420,0,'反推画面内容',{fromImage:true,describeRole:defaultRole})
   look=put('extract',420,490,'提取媒介与配色')
@@ -247,7 +335,7 @@ function template(t=templates[0]){
   group('两路文字分析',prompt,look)
   x=950;y=200
  }else if(recipe==='repaint'||recipe==='expand'){
-  const title=recipe==='repaint'?'上传后标注修改区域':'上传后拖出新画幅'
+  const title=recipe==='repaint'?'原图与重绘选区':'原图与扩展画布'
   refs.push(put('ref',0,0,title,{requiredEdit:recipe}))
  }else if(recipe==='character'){
   prompt=put('series',0,0,'三站场景列表',{prompts:[...t.lines]})
@@ -257,11 +345,15 @@ function template(t=templates[0]){
   if(recipe==='styles'){
    look=put('series',0,410,'水彩、版画与黏土',{prompts:[...t.lines]})
   }else{
-   look=put('extract',0,410,'上传风格图并提取')
-   x=680
+   if(batch){
+    const reference=put('ref',0,410,'风格参考图（水彩样稿）')
+    look=put('extract',450,410,'提取水彩风格')
+    link(reference,look)
+   }else look=put('extract',0,410,'风格图与提取结果')
+   x=batch?950:680
   }
   prompt=put('text',0,0,'改绘要求',{text:t.text})
-  refs.push(put(batch?'album':'ref',0,look.k==='series'?860:1120,batch?'批量上传内容图':'上传内容图'))
+  refs.push(put(batch?'album':'ref',0,look.k==='series'?860:1120,batch?'待改绘的内容图':'待改绘的原图'))
   y=recipe==='styles'?120:430
  }else{
   const title=t.extra?'场景与主体':t.variants?'共用画面要求':t.gif?'动作与循环要求':'画面要求'
@@ -281,7 +373,7 @@ function template(t=templates[0]){
    row+=450
   }
   if(t.style){
-   look=style(t.style,t.extra?430:0,row)
+   look=style(t.style,t.extra?430:0,row,t.styleFallback)
    row+=410
   }
   for(const [i,title] of (t.refs||[]).entries()){
@@ -289,26 +381,32 @@ function template(t=templates[0]){
    row+=720
   }
   if(t.recent)refs.push(put('recent',0,row,'读取最近 '+t.recent+' 张',{last:t.recent}))
-  if(refs.length>1)group('按编号上传参考图',...refs)
+  if(refs.length>1)group('参考图',...refs)
   if(row>1300)y=300
  }
 
- const gen=put('gen',x,y,t.next?'第一步生成底图':t.compare?t.style+'方案':t.name,{
-  mode:refs.length?'编辑':recipe?'生成':'自动',ratio:t.ratio||(refs.length||recipe?'自动':'1:1'),
+ const firstLabel=t.compare?(look?.style==='自定义'?'风格一':t.style):null
+ const gen=put('gen',x,y,t.next?'第一步生成底图':firstLabel?firstLabel+'方案':t.name,{
+  mode:uiOriginal?'自动':refs.length?'编辑':recipe?'生成':'自动',ratio:t.ratio||(refs.length||recipe?'自动':'1:1'),
   batch:String(t.lines?.length||t.variants?.length||1),alpha:t.alpha||'不透明',keep:t.keep||'',avoid:t.avoid||''
  })
+ if(t.uiType)Object.assign(gen,{uiType:t.uiType,...(t.uiPlatform?{uiPlatform:t.uiPlatform}:{})})
  if(t.gif)gen.outputType='GIF 动图'
  if(prompt)link(prompt,gen)
  if(variants)link(variants,gen)
  if(look)link(look,gen,1)
  for(const ref of refs)link(ref,gen,2)
- if(t.follow)link(refs[0],gen,ratioPort)
- const view=result(gen,t.next?'第一步底图':t.compare?t.style+'预览':t.gif?'循环动图预览':'预览与保存',{sample:!!t.sample,format:t.format||prefs.format})
+ if(uiOriginal||t.follow)link(uiOriginal||refs[0],gen,ratioPort)
+ const view=result(gen,t.next?'第一步底图':firstLabel?firstLabel+'预览':t.gif?'循环动图预览':'预览与保存',{
+  sample:!!t.sample,format:t.format||prefs.format,
+  ...(t.width||t.height?{advanced:true,width:t.width||'',height:t.height||'',compression:t.compression||'92'}:{})
+ })
  if(t.compare){
-  const second=put('gen',x,840,t.compare+'方案',{ratio:gen.ratio})
+  const secondLabel=demoStyle(t.compare,t.compareFallback)==='自定义'?'风格二':t.compare
+  const second=put('gen',x,840,secondLabel+'方案',{ratio:gen.ratio})
   link(prompt,second)
-  link(style(t.compare,0,920),second,1)
-  const output=result(second,t.compare+'预览')
+  link(style(t.compare,0,920,t.compareFallback),second,1)
+  const output=result(second,secondLabel+'预览')
   group('方案一',gen,view)
   group('方案二',second,output)
  }
@@ -326,12 +424,13 @@ function template(t=templates[0]){
 }
 let g=blankFlow(),z=1,x=0,y=0,selected=new Set([3]),drag,panel='',jobs=[],tasks=[],stop=false,current='',config=JSON.parse(localStorage.flowConfig||'{}'),timer,db
 const N=id=>g.ns.find(n=>n.id==id), clone=structuredClone, snap=()=>clone(g)
-function workflowTab(graph,id=crypto.randomUUID(),source=null){
- return {id,graph,source,undo:[],redo:[],feedback:new Map(),attempts:[],retry:null}
+function workflowTab(graph,id=crypto.randomUUID(),source=null,baseline=null){
+ return {id,graph,source,baseline,undo:[],redo:[],feedback:new Map(),attempts:[],retry:null}
 }
 let active=workflowTab(g,'draft'),tabs=[active],runningTab=null
 let gifAvailable=false,localGifAvailable=false,uiLayoutAvailable=false,contentReviewAvailable=false,depthAvailable=false
 const narrow=matchMedia('(max-width:720px)')
+const panelOverlay=matchMedia('(max-width:1100px)')
 let focusedId=null
 const focusSize=new ResizeObserver(()=>{
  if(focusedId!=null)frameNode(N(focusedId))
@@ -340,8 +439,12 @@ function toast(t,duration=3700){let a=$('#toast');a.textContent=t;a.hidden=false
 // Save only the changed graph. Switching tabs never copies embedded images.
 function persistTabs(changed,closed,libraryKey){
  if(!db)return
+ for(const tab of [changed,closed])if(tab?.saveTimer){
+  clearTimeout(tab.saveTimer)
+  delete tab.saveTimer
+ }
  const tx=db.transaction('flows','readwrite'),store=tx.objectStore('flows')
- store.put({active:active.id,tabs:tabs.map(({id,source})=>({id,source}))},'workspace')
+ store.put({active:active.id,tabs:tabs.map(({id,source,baseline})=>({id,source,baseline}))},'workspace')
  if(changed)store.put(changed.graph,changed.id)
  if(closed)store.delete(closed.id)
  if(libraryKey)store.put(changed.graph,libraryKey)
@@ -360,6 +463,14 @@ function persistTabs(changed,closed,libraryKey){
  return tx
 }
 function save(){return persistTabs(active)}
+// Bound the interval even during continuous typing. Structural changes still save immediately.
+function saveInput(){
+ const tab=active
+ if(!tab.saveTimer&&db)tab.saveTimer=setTimeout(()=>persistTabs(tab),240)
+}
+function flushInput(){
+ if(active.saveTimer)save()
+}
 function log(){
  remember(active,snap())
  buttons()
@@ -403,43 +514,44 @@ document.addEventListener('scroll',e=>{if(!e.target.closest?.('[data-popover]'))
 function options(v,arr,label=a=>a,disabled){
  return arr.map(a=>'<div role="option" data-value="'+esc(a)+'"'+(a===disabled?' aria-disabled="true"':'')+(a==v?' aria-selected="true"':'')+'>'+esc(label(a))+'</div>').join('')
 }
-function dropdown(title,value,items,attrs=''){
- return '<div class="select" '+attrs+'><button type="button" aria-label="'+esc(title)+'" aria-haspopup="listbox" aria-expanded="false"><span>'+esc(value)+'</span>'+icon('down')+'</button>'+
+function dropdown(title,value,items,attrs='',display=value){
+ return '<div class="select" '+attrs+'><button type="button" aria-label="'+esc(title)+'" aria-haspopup="listbox" aria-expanded="false"><span>'+esc(display)+'</span>'+icon('down')+'</button>'+
   '<div data-popover popover="manual" aria-hidden="true"><div role="listbox" aria-label="'+esc(title)+'">'+items+'</div></div><input type="hidden" value="'+esc(value)+'"></div>'
 }
-function field(n,key,title,arr,ph=''){
- if(arr)return '<div class="row">'+title+dropdown(title,n[key],options(n[key],arr),'data-key="'+key+'"')+'</div>'
+function field(n,key,title,arr,ph='',label){
+ if(arr)return '<div class="row">'+title+dropdown(title,n[key],options(n[key],arr,label),'data-key="'+key+'"',label?.(n[key]))+'</div>'
  return '<label class="row">'+title+'<input class="input" type="text" data-key="'+key+'" placeholder="'+esc(ph)+'" value="'+esc(n[key])+'"></label>'
 }
 const btn=(a,t,i='')=>'<button class="btn full" data-variant="secondary" data-act="'+a+'">'+(i?icon(i):'')+t+'</button>'
-// Keep large embedded files out of HTML. Only the active canvas owns these display URLs.
+// Each surface owns its display URLs so closing the library cannot invalidate canvas previews.
 const previewURLs=new Map()
-function syncPreviewURLs(nodes){
+function syncPreviewURLs(nodes,urls=previewURLs,allowGif=false){
  if(!Uint8Array.fromBase64)return
  const used=new Set()
- for(const {src,id} of nodes){
+ for(const {src:single,id,name,images} of nodes)for(const src of [single,...(images||[])]){
   if(!src?.startsWith('data:image/'))continue
   used.add(src)
-  if(previewURLs.has(src))continue
-  const header=/^data:(image\/(?:png|jpeg|webp));base64,/.exec(src)
-  if(!header)continue
+  if(urls.has(src))continue
+  const header=/^data:(image\/(?:png|jpeg|webp|gif));base64,/.exec(src)
+  if(!header||header[1]==='image/gif'&&!allowGif)continue
   try{
    const bytes=Uint8Array.fromBase64(src.slice(header[0].length))
-   previewURLs.set(src,URL.createObjectURL(new Blob([bytes],{type:header[1]})))
+   urls.set(src,URL.createObjectURL(new Blob([bytes],{type:header[1]})))
   }catch(err){
    if(!(err instanceof SyntaxError))throw err
-   toast('节点 #'+id+' 的图片编码无效，请重新载入')
+   toast((id==null?'素材「'+name+'」':'节点 #'+id)+' 的图片编码无效，请重新载入')
   }
  }
- for(const [src,url] of previewURLs)if(!used.has(src)){
+ for(const [src,url] of urls)if(!used.has(src)){
   URL.revokeObjectURL(url)
-  previewURLs.delete(src)
+  urls.delete(src)
  }
 }
 const previewURL=src=>previewURLs.get(src)??src
-function previewButton(src,label,kind=''){
- return '<div class="imageFrame"><button class="preview-open" data-act="open" title="'+label+'" aria-label="'+label+'"><img class="preview" alt="" src="'+esc(previewURL(src))+'">'+icon('expand')+'</button>'+
-  '<div class="imageInfo"><span>'+kind+'</span><button data-act="copyMetric" title="复制分辨率" disabled></button><button data-act="copyMetric" title="复制宽高比" disabled></button></div></div>'
+const pixelDimensions=(w,h)=>w+' × '+h+' px'
+function previewButton(src,label,kind='',below=false){
+ return '<div class="imageFrame"><button class="preview-open" data-act="open" title="'+label+'" aria-label="'+label+'"><img class="preview" data-loading alt="" src="'+esc(previewURL(src))+'">'+icon('expand')+'</button>'+
+  '<div class="imageInfo'+(below?' beneath-image':'')+'"><span>'+kind+'</span><button data-act="copyMetric" title="复制分辨率" disabled></button><button data-act="copyMetric" title="复制宽高比" disabled></button></div></div>'
 }
 // A viewing choice belongs to this node and this edit, never to the saved workflow.
 const originalPreviews=new WeakMap()
@@ -458,9 +570,11 @@ function showPreview(im){
  const frame=im.closest('.imageFrame')
  const [size,ratio]=frame.querySelectorAll('[data-act="copyMetric"]')
  function metrics(w,h){
-  size.textContent=w+'×'+h
+  size.dataset.copyValue=w+'×'+h
+  size.textContent=n.k==='view'?pixelDimensions(w,h):size.dataset.copyValue
   ratio.textContent=imageRatio(w,h)
   size.disabled=ratio.disabled=false
+  if(n.k==='view'&&n.direct)renderExportSize(n,w,h)
  }
  if(edit?.crop){
   const {w,h}=edit.box
@@ -530,7 +644,7 @@ function promptList(n){
   '<button data-act="addPrompt" '+(count>=maxPrompts?'disabled':'')+'>'+icon('plus')+'添加提示词</button>'+
   '<span aria-live="polite">'+count+' / '+maxPrompts+'</span></div>'
 }
-const betaKind=k=>k==='psd'||k==='restoreImage'
+const betaKind=k=>k==='psd'||k==='restoreImage'||k==='resolution'
 const psdBeta='<span class="psd-beta">Beta</span>'
 const psdBusy=new WeakSet()
 const psdVersion=2
@@ -550,7 +664,7 @@ function psdCard(n){
   const coords='x '+layer.left+' · y '+layer.top+' · '+layer.width+' × '+layer.height
   const label=kind==='text'?(layer.family==='sans'?'思源黑体':'思源宋体'):psdTypes[kind]
   const action=asset?'<button data-act="psdLayer" data-index="'+i+'">'+(image?'重绘':'生成')+'</button>':''
-  const preview=image?'<button data-act="psdPreview" data-index="'+i+'"><img alt="查看图层" src="'+esc(image)+'"></button>':''
+  const preview=image?'<button data-act="psdPreview" data-index="'+i+'"><img data-loading alt="查看图层" src="'+esc(image)+'"></button>':''
   return '<div class="psd-row">'+preview+'<span title="'+esc(layer.detail||name)+'">'+esc(layer.text||name)+'<small>'+esc(coords)+'</small></span><small>'+(asset?'ImageGen · ':'本地 · ')+label+'</small>'+action+'</div>'
  }).reverse().join('')
  const output=missing?btn('generatePsd','生成缺失素材 · '+missing+' 次','gen'):btn('exportPsd','导出分层 PSD','download')
@@ -565,16 +679,43 @@ function promptFields(n,key){
   '<textarea class="textarea" rows="2" data-key="'+key+'Text" aria-label="自定义'+title+'" placeholder="'+placeholder+'">'+esc(n[key+'Text'])+'</textarea></div>'+
   (key==='negative'?'<p '+(selected.includes('成人色情内容')?'':'hidden')+'>每张图生成前调用一次 Codex 检查内容，必要时改写，保留原稿。</p>':'')+'</details>'
 }
+function albumThumbnails(images,count=images?.length||0){
+ if(!count)return ''
+ return '<div class="album-thumbnails" role="group" aria-label="批量图片使用顺序">'+Array.from({length:count},(_,i)=>{
+  const src=images[i]
+  if(!src){
+   const label='添加第 '+(i+1)+' 张图'
+   return '<div class="album-tile"><button type="button" class="album-thumbnail album-empty" data-act="albumFill" data-index="'+i+'" title="'+label+'" aria-label="'+label+'">'+
+    icon('plus')+'<small>添加图片</small><span aria-hidden="true">'+(i+1)+'</span></button></div>'
+  }
+  const label='查看第 '+(i+1)+' 张原图'
+  const remove='移除第 '+(i+1)+' 张图'
+  return '<div class="album-tile"><button type="button" class="album-thumbnail" data-act="albumPreview" data-index="'+i+'" title="'+label+'" aria-label="'+label+'">'+
+   '<img data-loading alt="" draggable="false" src="'+esc(previewURL(src))+'"><span aria-hidden="true">'+(i+1)+'</span></button>'+
+   '<button type="button" class="album-remove" data-act="albumRemove" data-index="'+i+'" title="'+remove+'" aria-label="'+remove+'">'+icon('close')+'</button></div>'
+ }).join('')+'</div>'
+}
 function content(n){
  const placeholder={text:'描述画面内容…',style:'描述风格…',describe:'反推后可修改提示词，也可直接输入。'}
  let f=(...a)=>field(n,...a),area='<textarea class="textarea" aria-label="'+kinds[n.k][0]+'" data-key="text" rows="'+(n.k=='style'?2:4)+'" placeholder="'+(placeholder[n.k]||'写下便签…')+'" '+(descriptionState(n)?'readonly':'')+'>'+esc(n.text)+'</textarea>'
+ if(n.k==='album'){
+  const slots=albumSlots(n),capacity=albumCapacity(g,n)
+  const content=albumThumbnails(slots,capacity||slots.length)
+  if(capacity){
+   const filled=slots.slice(0,capacity).filter(Boolean).length,parked=slots.slice(capacity).filter(Boolean).length
+   return content+btn('album',filled?'重新选择图片':'批量选择图片','upload')+
+    '<p>已填 '+filled+' / '+capacity+' 张 · 张数跟随生成器'+(parked?' · '+parked+' 张暂不使用':'')+'</p>'
+  }
+  return content+nodeDefs[n.k].render(n,f,area)
+ }
  return nodeDefs[n.k].render(n,f,area)
 }
 function card(n){
  const fields=hasPromptFields(n.k)?promptFields(n,'positive')+promptFields(n,'negative'):''
  let [title,i,c,,out,ins]=kinds[n.k],ports=''
  if(n.k==='series')ins=[]
- if(n.k==='describe'&&n.fromImage){
+ if(n.k==='describe'&&n.describeMode==='UI 复刻')title='UI 复刻'
+ else if(n.k==='describe'&&n.fromImage){
   const scope=n.describeField!=='全部'?n.describeField:''
   title=[(n.describeRole||defaultRole)+'反推',scope].filter(Boolean).join(' / ')
  }
@@ -608,14 +749,73 @@ function card(n){
   '<h3 aria-description="'+esc(nodeTips[n.k])+'">'+fold+'<span class="node-title">'+esc(n.title||title)+'</span>'+(betaKind(n.k)?psdBeta:'')+'<small>#'+n.id+'</small><button data-act="more" aria-label="节点菜单" title="节点菜单">'+icon('more')+'</button></h3>'+
   '<div class="body">'+ports+'<div class="feedback" role="status" hidden></div>'+content(n)+fields+'</div>'+grip+'</section>'
 }
+const liveResolutionPreviews=new WeakMap()
+let resolutionViewer
+function tileStatus(p){
+ const count=p.grid[0]*p.grid[1]
+ if(p.retry)return '第 '+(p.retry.index+1)+' 块重试 '+p.retry.attempt+'/2 · '+p.received+'/'+count
+ return (p.received===count?'拼接中':'分块回图')+' · '+p.received+'/'+count
+}
+function paintTileGrid(grid,p){
+ const [cols,rows]=p.grid
+ if(grid.dataset.job!==p.id){
+  grid.dataset.job=p.id
+  grid.style.setProperty('--tile-cols',cols)
+  grid.style.setProperty('--tile-rows',rows)
+  grid.style.setProperty('--tile-ratio',p.sourceSize[0]/p.sourceSize[1])
+  grid.replaceChildren(...Array.from({length:cols*rows},(_,index)=>{
+   const cell=document.createElement('span')
+   cell.className='resolution-tile'
+   cell.dataset.number=index+1
+   return cell
+  }))
+ }
+ for(const slot of p.slots){
+  const cell=grid.children[slot],revision=String(p.revisions?.[slot]||1)
+  if(!cell||cell.dataset.pending===revision||cell.dataset.revision===revision)continue
+  cell.dataset.pending=revision
+  const image=document.createElement('img')
+  image.alt=''
+  image.draggable=false
+  image.onload=()=>{
+   if(cell.dataset.pending!==revision)return
+   cell.replaceChildren(image)
+   cell.dataset.revision=revision
+   delete cell.dataset.pending
+   cell.classList.add('loaded')
+  }
+  image.onerror=()=>{if(cell.dataset.pending===revision)delete cell.dataset.pending}
+  image.src='resolution-preview/'+p.id+'/'+slot+'.jpg?v='+revision
+ }
+}
+function paintResolutionCard(node,progress){
+ const button=node.querySelector('.resolution-preview')
+ if(!button)return
+ button.hidden=!progress
+ node.toggleAttribute('data-resolution-preview',!!progress)
+ if(progress)paintTileGrid(button.querySelector('.resolution-grid'),progress)
+}
+function clearResolutionPreview(tab,image,message){
+ const p=liveResolutionPreviews.get(tab)?.progress
+ liveResolutionPreviews.delete(tab)
+ if(p&&resolutionViewer?.id===p.id){
+  const viewer=resolutionViewer
+  resolutionViewer=null
+  viewer.finish(image,message)
+ }
+}
 function paintFeedback(){
  showTokens()
+ const resolutionPreview=liveResolutionPreviews.get(active)
  for(const n of g.ns){
   const root=previewRoot(g,n)
   const source=previewSource(g,root)
-  const extra=isGenerator(source)&&root.k=='view'&&previewIds(g,source.id).indexOf(root.id)>=+source.batch
-  const state=extra?null:extracting.get(n)||descriptionState(n)||active.feedback.get(root.id)||active.feedback.get(source.id)
+  const generatorPreview=isGenerator(source)&&root.k==='view'
+  const extra=generatorPreview&&previewIds(g,source.id).indexOf(root.id)>=+source.batch
+  // Each generated preview owns its status, rather than inheriting the batch status.
+  const state=extra?null:extracting.get(n)||descriptionState(n)||active.feedback.get(root.id)||(generatorPreview?null:active.feedback.get(source.id))
   const el=$('#n'+n.id),box=el.querySelector('.feedback')
+  if(n.k==='view')paintResolutionCard(el,resolutionPreview?.out===n.id?resolutionPreview.progress:null)
   if(isGenerator(n))el.querySelector('.generate').disabled=!!runningTab
   if(n.k==='psd')for(const button of el.querySelectorAll('.body button[data-act]:not([data-act=psdPreview])')){
    button.disabled=!!runningTab||psdBusy.has(n)
@@ -661,9 +861,11 @@ function syncGifControls(){
   if(tip)tip.textContent=get(el).gifMethod=='Codex 直出'?'实验功能 · 需服务端支持 GIF 直出':localGifAvailable?'一次生成分帧图，本地合成循环动图。':'本地合成需要 Pillow，请安装后重启应用。'
  }
 }
-function syncPreviewImages(graph){
+function syncPreviewImages(graph,changed){
+ const synced=new Set()
  function syncPreview(n){
-  if(n.pinned)return
+  if(n.pinned||synced.has(n))return
+  synced.add(n)
   const from=graph.links.find(l=>l[1]===n.id)?.[0]
   const source=graph.ns.find(other=>other.id===from)
   if(source?.k=='view')syncPreview(source)
@@ -674,33 +876,51 @@ function syncPreviewImages(graph){
    Object.assign(n,{src,sample:false,direct:true,results})
   }else if(source&&['ref','recent','view','process'].includes(source.k)){
    const src=source.k=='recent'?recentImages(1)[0]:source.src
+   if(changed&&(changed.has(source)||src!==n.src||!!source.sample!==n.sample))changed.add(n)
    Object.assign(n,{src,sample:!!source.sample,direct:true,results:[]})
   }else if(n.direct){Object.assign(n,{direct:false,src:'',sample:false,results:[]})}
  }
  graph.ns.filter(n=>n.k=='view').forEach(syncPreview)
 }
-function draw(persist=true){
- for(const n of g.ns)if(n.k==='style'&&resolvePreset(n))persist=true
- hideNodeTip()
- hideDepth()
- for(const id of selected)if(!N(id))selected.delete(id)
- syncPreviewImages(g)
- syncPreviewURLs(g.ns)
- $('#cards').innerHTML=g.ns.map(card).join('')
- refreshStyleWarnings().catch(err=>toast(err.message))
- refreshCollections()
- syncGifControls()
- if($('.modelChoice'))fetchStyleModels()
- paintFeedback()
- $('#summary').textContent=g.ns.length+' 个节点　'+g.links.length+' 条连接'
- all('.node details').forEach(el=>el.ontoggle=()=>{let n=get(el);if(n)n[el.dataset.open||'advanced']=el.open;lines()})
- all('.node .preview-open img').forEach(im=>{
+function bindCards(root){
+ refreshCollections(root)
+ root.querySelectorAll('details').forEach(el=>el.ontoggle=()=>{let n=get(el);if(n)n[el.dataset.open||'advanced']=el.open;lines()})
+ root.querySelectorAll('.preview-open img').forEach(im=>{
   im.onload=()=>{
    im.onload=null
    try{showPreview(im)}catch(err){toast(err.message)}
   }
   if(im.complete&&im.naturalWidth)im.onload()
  })
+}
+function draw(persist=true,result){
+ // A completed job updates an existing slot, without rebuilding unrelated controls.
+ const changed=result&&new Set([result])
+ for(const n of g.ns)if(n.k==='style'&&resolvePreset(n)){persist=true;changed?.add(n)}
+ hideNodeTip()
+ hideDepth()
+ for(const id of selected)if(!N(id))selected.delete(id)
+ syncPreviewImages(g,changed)
+ main.classList.toggle('local-export',!!localExportView(g))
+ $('#emptyCanvas').hidden=!!g.ns.length
+ renderRunAction()
+ syncPreviewURLs(g.ns)
+ if(changed){
+  for(const n of changed){
+   $('#n'+n.id).outerHTML=card(n)
+   bindCards($('#n'+n.id))
+  }
+ }else{
+  $('#cards').innerHTML=g.ns.map(card).join('')
+  bindCards($('#cards'))
+  if(panel==='nodes'&&$('#search').value)$('#search').oninput()
+  syncGifControls()
+ }
+ refreshStyleWarnings().catch(err=>toast(err.message))
+ refreshUiDrafts().catch(err=>toast(err.message))
+ if($('.modelChoice')&&$('#status.online'))fetchStyleModels()
+ paintFeedback()
+ $('#summary').textContent=g.ns.length+' 个节点　'+g.links.length+' 条连接'
  buttons()
  if(focusedId!=null)focusNode(N(focusedId))
  else transform()
@@ -730,7 +950,7 @@ const fieldTips={
  gifMethod:'本地合成会先生成分帧图，再合成为 GIF。直出需要模型支持。',
  frames:'一轮动画包含的画面数，配合帧时长决定播放速度。',
  duration:'每帧停留的毫秒数。数值越大，动画播放越慢。',
- uiType:'选择手机或电脑 UI 后，按平台的逻辑画布、字号和间距排版。',
+ uiType:'选择手机 App、桌面 App、手机网页或桌面网页后，按该类界面的逻辑画布、字号和间距排版。',
  uiPlatform:'选择目标平台的排版规范。指定构图比例时保留逻辑宽度，按比例调整高度。',
  uiDensity:'控制页面内容的疏密。智能精简模式会按密度调整首屏文字数量。',
  uiCopy:'原文保留按规范重排已有文字。智能精简可删减，自动拟写用「自由生成」，逐行限定用「指定文字」。',
@@ -875,11 +1095,12 @@ for(const event of ['pointerdown','pointercancel','keydown','scroll','wheel','dr
 }
 window.addEventListener('blur',hideNodeTip)
 window.addEventListener('resize',hideNodeTip)
-function pos(e){let a=main.getBoundingClientRect();return [(e.clientX-a.left-x)/z,(e.clientY-a.top-y)/z]}
-function point(id,p){let r=$('#n'+id+' [data-p="'+p+'"]').getBoundingClientRect();return pos({clientX:r.x+r.width/2,clientY:r.y+r.height/2})}
-function wire([a,b],[c,d],color,l=''){
- let h=Math.max(55,Math.abs(c-a)*.48)
- return '<path d="M'+a+' '+b+' C'+(a+h)+' '+b+' '+(c-h)+' '+d+' '+c+' '+d+'" stroke="'+color+'" stroke-width="2" fill="none" opacity=".78" style="pointer-events:stroke;cursor:pointer" data-line="'+l+'"/>'
+function pos(e,a=main.getBoundingClientRect()){return [(e.clientX-a.left-x)/z,(e.clientY-a.top-y)/z]}
+function wire([a,b],[c,d],color,l='',viaY){
+ const h=Math.max(55,Math.abs(c-a)*.48)
+ const path=viaY==null?`M${a} ${b} C${a+h} ${b} ${c-h} ${d} ${c} ${d}`:
+  `M${a} ${b} C${a+60} ${b} ${a+36} ${viaY} ${a+82} ${viaY} H${c-52} C${c-20} ${viaY} ${c-40} ${d} ${c} ${d}`
+ return '<path d="'+path+'" stroke="'+color+'" stroke-width="2" fill="none" opacity=".78" style="pointer-events:stroke;cursor:pointer" data-line="'+l+'"/>'
 }
 function groupBox(group){
  const [x,y,w,h]=bounds(group.ids.map(id=>nodeBox(N(id))))
@@ -943,18 +1164,41 @@ function drawGroups(){
 }
 function lines(){
  drawGroups()
+ const nodes=new Map(g.ns.map(n=>[n.id,n])),previews=new Map()
+ for(const [a,b] of g.links){
+  const dest=nodes.get(b)
+  if(dest.k!=='view'||!isGenerator(nodes.get(a)))continue
+  if(!previews.has(a))previews.set(a,[])
+  previews.get(a).push(dest)
+ }
+ // A port may feed several wires. Its position is stable only within this draw.
+ const area=main.getBoundingClientRect(),points=new Map()
+ function point(id,p){
+  const selector='#n'+id+' [data-p="'+p+'"]'
+  if(!points.has(selector)){
+   const r=$(selector).getBoundingClientRect()
+   points.set(selector,pos({clientX:r.x+r.width/2,clientY:r.y+r.height/2},area))
+  }
+  return points.get(selector)
+ }
  let s=g.links.map(([a,b,p],i)=>{
-  const out=outputPort(N(b).k,p)
-  return wire(point(a,out),g.links[i]===drag?.link?drag.end:point(b,p),outputColor(N(a).k,out),i)
+  const source=nodes.get(a),dest=nodes.get(b),out=outputPort(dest.k,p)
+  const moving=g.links[i]===drag?.link
+  // Route around earlier columns so the wire never looks like a preview output.
+  const across=!moving&&dest.k==='view'&&previews.get(a)?.some(other=>{
+   return other.x>source.x&&other.x+nodeWidth(other)<dest.x&&Math.abs(other.y-dest.y)<60
+  })
+  return wire(point(a,out),moving?drag.end:point(b,p),outputColor(source.k,out),i,across?dest.y-16:null)
  }).join('')
  if(drag?.type=='wire'&&!drag.link){let a=point(drag.id,drag.p),b=drag.end;s+=wire(...(drag.p<0?[a,b]:[b,a]),'var(--foreground)')}
  $('#lines').innerHTML=s
  highlightLinks()
 }
 function highlightLinks(){
+ const paths=$('#lines').children
  g.links.forEach(([,b],i)=>{
   const active=$('#n'+b).dataset.phase=='busy'
-  $('#lines').children[i].classList.toggle('flowing',active)
+  paths[i].classList.toggle('flowing',active)
  })
 }
 function nodeBox(n){
@@ -996,14 +1240,21 @@ function applyViewport(){
  const percent=$('#percent'),label=Math.round(z*100)+'%'
  if(percent.textContent!==label)percent.textContent=label
 }
+function panelInset(){
+ if(!panel||!panelOverlay.matches||narrow.matches)return 0
+ return Math.max(0,side.getBoundingClientRect().right-main.getBoundingClientRect().left)
+}
+function canvasCenter(){
+ return (main.clientWidth+panelInset())/2
+}
 function framePosition(a,b,w,h,maxZoom){
  const mapHeight=$('#map').getBoundingClientRect().height
- const W=main.clientWidth,H=main.clientHeight-$('footer').offsetHeight-(mapHeight?mapHeight+20:0)
+ const left=panelInset(),W=main.clientWidth-left,H=main.clientHeight-$('footer').offsetHeight-(mapHeight?mapHeight+20:0)
  const scale=Math.max(.1,Math.min(maxZoom,(W-(narrow.matches?36:78))/w,(H-132)/h))
- return [(W-w*scale)/2-a*scale,(H-h*scale)/2-b*scale,scale]
+ return [left+(W-w*scale)/2-a*scale,(H-h*scale)/2-b*scale,scale]
 }
-function frame(...args){
- ;[x,y,z]=framePosition(...args)
+function frame(position){
+ ;[x,y,z]=position
  transform()
 }
 let mapFrame
@@ -1012,10 +1263,9 @@ function clearFocus(){
  focusedId=null
  focusSize.disconnect()
 }
-function fit(){clearFocus();frame(...bounds(),1.06)}
+function fit(){layout(false)}
 function frameNode(n){
- const card=$('#n'+n.id)
- frame(n.x,n.y,card.offsetWidth,card.offsetHeight,1.12)
+ frame(framePosition(...nodeBox(n),1.12))
 }
 function focusNode(n){
  if(!n)return fit()
@@ -1025,9 +1275,39 @@ function focusNode(n){
  frameNode(n)
  focusSize.observe($('#n'+n.id))
 }
-function layout(){
- if(narrow.matches)focusNode(N([...selected][0])||g.ns.find(isGenerator)||g.ns[0])
- else fit()
+function locateNode(n){
+ if(panel)show('',false)
+ focusNode(n)
+}
+function needsInput(n){
+ if(n.k==='ref')return !n.src
+ if(n.k==='album')return !n.images?.length
+ if(n.k==='extract')return !n.src&&!n.text&&!hasImageInput(g,n)
+ if(n.k==='text')return !n.text.trim()
+ if(n.k==='series')return promptValues(n,promptCount(g,n)).some(p=>!p.trim())
+ return n.k==='style'&&n.presetPending
+}
+const minEditScale=.65
+function revealError(n){
+ const failure=active.feedback.get(n.id)
+ if(N(n.id)!==n||failure?.phase!=='error')return
+ if(n.collapsed)toast(failure.detail.slice(0,150))
+ const card=$('#n'+n.id).getBoundingClientRect()
+ const area=main.getBoundingClientRect()
+ const top=$('.workflow-bar').getBoundingClientRect().bottom
+ const bottom=Math.min($('#zoom').getBoundingClientRect().top,$('#map').getBoundingClientRect().top||area.bottom)
+ if(z<minEditScale||card.left<area.left+panelInset()||card.right>area.right||card.top<top||card.bottom>bottom)focusNode(n)
+}
+function layout(autoFocus=true){
+ const [left,top,width,height]=bounds()
+ const headroom=g.ns.some(n=>+n.batch>2)?24:0
+ const position=framePosition(left,top-headroom,width,height+headroom,1.06)
+ if(autoFocus&&g.ns.length&&(narrow.matches||position[2]<minEditScale)){
+  const input=N([...selected][0])||g.ns.find(needsInput)||g.ns.find(n=>n.k==='text'||n.k==='series')
+  return focusNode(input||g.ns.find(isGenerator)||g.ns[0])
+ }
+ clearFocus()
+ frame(position)
 }
 function stepNode(delta){
  const index=g.ns.findIndex(n=>selected.has(n.id))
@@ -1137,7 +1417,8 @@ window.addEventListener('blur',()=>{canvasPinch=null})
 window.onresize=()=>{
  closeSelect()
  if(panel)show('',false)
- layout()
+ if(focusedId!=null)frameNode(N(focusedId))
+ else layout()
 }
 function valid(graph){
  let ids=new Set()
@@ -1158,6 +1439,10 @@ function valid(graph){
  if(n.requiredEdit!==undefined&&(n.k!=='ref'||!['repaint','expand'].includes(n.requiredEdit)))throw Error('原图编辑要求无效')
  ids.add(n.id)
  if(isGenerator(n)&&(!Number.isInteger(+n.batch)||n.batch<1||n.batch>maxPrompts))throw Object.assign(Error('张数范围 1–'+maxPrompts),{nodeId:n.id})
+ if(n.albumPositions!==undefined&&
+    (n.k!=='album'||!Array.isArray(n.albumPositions)||n.albumPositions.length!==n.images?.length||
+     n.albumPositions.some((slot,i)=>!Number.isInteger(slot)||slot<0||slot>=maxPrompts||i>0&&slot<=n.albumPositions[i-1])))
+  throw Error('批量图片位置无效')
  if(n.albumIndex!=null&&(n.k!=='view'||!Number.isInteger(n.albumIndex)||n.albumIndex<0||n.albumIndex>=maxPrompts))throw Error('批量图片预览位置无效')
  if(n.edit!=null){
   if(!['ref','process','view'].includes(n.k)||!n.src)throw Error('编辑数据缺少原图')
@@ -1195,21 +1480,21 @@ function valid(graph){
  stack.add(id);graph.links.filter(l=>l[1]==id).forEach(l=>visit(l[0]));stack.delete(id);done.add(id)
  }
  ids.forEach(visit)
+ for(const n of graph.ns)if(n.k==='resolution'&&previewIds(graph,n.id).length>1)throw Error('重构分辨率只直接连接一个预览；可从预览继续连接下游')
 }
 function previewInUse(id,graph=g){
  return graph.ns.find(n=>n.id===id)?.pinned||graph.links.some(([from])=>from===id)
 }
 function syncLists(source,{previousCount,removedIndex,count=source.prompts?.length,target,graph=g,feedback=active.feedback}={}){
- if(!['album','series'].includes(source.k))return
- if(source.k==='album')count=source.images?.length
+ if(source.k!=='series')return
  if(!count||count>maxPrompts)return
  for(const [id,b] of graph.links){
   if(id!==source.id||target!=null&&target!==b)continue
   const gen=graph.ns.find(n=>n.id===b)
   if(!isGenerator(gen)||+gen.batch===count)continue
+  if(graph.links.some(([a,to])=>to===b&&graph.ns.find(n=>n.id===a)?.k==='album'))continue
   if(+gen.batch>count){
    if(+gen.batch!==previousCount)continue
-   if(source.k==='album'&&graph.links.some(([a,to])=>to===b&&a!==id&&['album','series'].includes(graph.ns.find(n=>n.id===a).k)))continue
    const ids=previewIds(graph,b)
    const removed=removedIndex!=null&&ids.length===previousCount?[ids[removedIndex]]:ids.slice(count)
    if(removed.some(id=>previewInUse(id,graph)))continue
@@ -1257,6 +1542,10 @@ function connect(a,b,p,previous,out){
  draw()
 }
 function add(k,at,copy,from,{exact=false}={}){
+ if(k==='view'&&from&&!from.reverse&&N(from.id)?.k==='resolution'&&previewIds(g,from.id).length){
+  toast('重构分辨率已有预览，请从现有预览连接下游')
+  return
+ }
  clearFocus()
  log();let id=nextNodeId(g),[a,b]=at||[(main.clientWidth/2-x)/z-130,(main.clientHeight/2-y)/z-80]
  if(from){
@@ -1277,7 +1566,7 @@ function add(k,at,copy,from,{exact=false}={}){
  if(isGenerator(n))syncPreviews(g,n)
  selected=new Set([id])
  draw()
- if(panel&&matchMedia('(max-width:1100px)').matches)show('',!exact)
+ if(panel&&panelOverlay.matches)show('',!exact)
  if(narrow.matches&&!exact)focusNode(n)
  else if(from)fit()
  return n
@@ -1297,7 +1586,7 @@ function selectedGraph(){
  }
 }
 function insertNodes(source,dx,dy){
- const {ns,links,groups}=clone(source)
+ const {ns,links,groups=[]}=clone(source)
  if(!ns.length)return
  clearFocus()
  log()
@@ -1422,20 +1711,22 @@ function picker(e,anchor){
  showMenu(e||anchor,[...groups,sub])
  if(!e)groups[0].focus()
 }
-function ask(title,action,value){
+function ask(title,action,value,alternative){
  const d=document.createElement('dialog')
  d.className='ask'
  d.setAttribute('aria-labelledby','question')
  d.innerHTML='<form method="dialog"><h3 id="question">'+esc(title)+'</h3>'+
   (value===undefined?'':'<input class="input" aria-labelledby="question" required autofocus value="'+esc(value)+'">')+
-  '<div><button class="btn" type="button" data-variant="outline">取消</button><button class="btn" value="ok"'+(['删除','卸载'].includes(action)?' data-variant="destructive"':'')+'>'+action+'</button></div></form>'
+  '<div><button class="btn" type="button" data-variant="outline">取消</button>'+
+  (alternative?'<button class="btn" value="alternative" data-variant="secondary">'+esc(alternative)+'</button>':'')+
+  '<button class="btn" value="ok"'+(['删除','卸载'].includes(action)?' data-variant="destructive"':'')+'>'+action+'</button></div></form>'
  document.body.append(d)
  return new Promise(resolve=>{
   const input=d.querySelector('input')
   function finish(e){
    e.preventDefault()
    if(d.classList.contains('closing'))return
-   const result=e.type==='submit'?'ok':''
+   const result=e.type==='submit'?e.submitter?.value||'ok':''
    d.classList.add('closing')
    d.querySelector('form').inert=true
    const fade=d.getAnimations().find(a=>a.transitionProperty==='opacity')
@@ -1444,7 +1735,7 @@ function ask(title,action,value){
    else close()
   }
   d.querySelector('button').onclick=d.onsubmit=d.oncancel=finish
-  d.onclose=()=>{d.remove();resolve(d.returnValue=='ok'?(input?.value??true):null)}
+  d.onclose=()=>{d.remove();resolve(d.returnValue==='alternative'?false:d.returnValue=='ok'?(input?.value??true):null)}
   d.showModal()
   input?.select()
  })
@@ -1892,15 +2183,22 @@ window.addEventListener('pointerup',e=>{
 window.addEventListener('pointercancel',hideDepth)
 window.addEventListener('blur',hideDepth)
 main.addEventListener('focusout',e=>{if(depthHover?.input===e.target)hideDepth()})
+main.addEventListener('focusout',flushInput)
+window.addEventListener('blur',flushInput)
+window.addEventListener('pagehide',flushInput)
+document.addEventListener('visibilitychange',()=>{if(document.hidden)flushInput()})
 main.addEventListener('focusin',e=>{
  if(e.target.matches('textarea[data-prompt]'))e.target.addEventListener('input',log,{once:true})
  else if(e.target.matches('textarea[data-key],input[data-key]'))log()
 })
 function setNodeField(n,key,value,feedback){
+ if(key==='describeUiType'&&n.describeUiType!==value)feedback?.delete(n.id)
+ if(key==='text'&&n.k==='describe'&&n.uiDraft&&n.text!==value)n.uiDraft={...n.uiDraft,edited:true}
  n[key]=value
  if(key==='uiType')delete n.uiPlatform
  if(key==='ratio')n.manualRatio=true
  if(key==='src')delete n.edit
+ if(key==='images')delete n.albumPositions
  if(key==='text'){
   if(n.k==='style')n.presetPending=false
   if(!value.trim()){
@@ -1926,11 +2224,16 @@ main.oninput=e=>{
   const n=get(t),index=+t.dataset.prompt
   n.prompts=promptValues(n,Math.max(index+1,n.prompts.length))
   n.prompts[index]=t.value
-  return save()
+  return saveInput()
  }
  if(!k)return
  const n=get(t)
+ const uiText=k==='text'&&n.k==='describe'&&n.describeMode==='UI 复刻'
+ const uiTextStatus=()=>uiDraftMode(n)+':'+!!n.text?.trim()
+ const previous=uiText?uiTextStatus():null
  setNodeField(n,k,t.value,active.feedback)
+ if(uiText&&previous!==uiTextStatus())refreshUiDrafts().catch(err=>toast(err.message))
+ if(n.k==='view'&&n.direct&&(k==='width'||k==='height'))renderExportSize(n)
  if(k==='text'&&n.k==='extract'&&!t.value.trim())refreshStyleWarnings().catch(err=>toast(err.message))
  if(k==='text'||k==='role')refreshCollections(t.closest('.node'))
  const len=t.parentNode.querySelector('.len')
@@ -1940,9 +2243,22 @@ main.oninput=e=>{
   draw()
   return
  }
- save()
+ if(t.matches('textarea,input[type=text]'))saveInput()
+ else save()
 }
 main.onchange=e=>{
+ if(e.target.hasAttribute('data-resolution-guide')){
+  const n=get(e.target)
+  log()
+  n.resolutionGuide=e.target.checked
+  return save()
+ }
+ if(e.target.hasAttribute('data-preserve-detail')){
+  const n=get(e.target)
+  log()
+  n.preserveDetail=e.target.checked
+  return save()
+ }
  if(e.target.dataset.depth){delete e.target.dataset.changing;return save()}
  const key=e.target.dataset.key
  if(e.target.hasAttribute('data-describe')||e.target.hasAttribute('data-scope')){
@@ -1977,10 +2293,16 @@ main.onchange=e=>{
   get(e.target).uiSmart=e.target.checked
   return draw()
  }
- if(key==='uiType'){
+ if(e.target.hasAttribute('data-ui-exact')){
+  log()
+  get(e.target).uiExact=e.target.checked
+  return draw()
+ }
+ if(['uiType','describeMode','describeField','describeUiType','resolutionTiles'].includes(key)){
   const n=get(e.target)
   log()
   setNodeField(n,key,e.target.value,active.feedback)
+  if(n.k==='resolution')active.feedback.delete(n.id)
   return draw()
  }
  if(e.target.hasAttribute('data-style-key')){
@@ -2014,10 +2336,10 @@ main.onchange=e=>{
 }
 function choose(accept,cb){let f=$('#file');f.value='';f.accept=accept;f.onchange=()=>f.files[0]&&cb(f.files[0]);f.click()}
 const read=f=>new Promise((resolve,reject)=>{let r=new FileReader();r.onload=()=>resolve(r.result);r.onerror=reject;r.readAsDataURL(f)})
-async function upload(files,n,at,replaceBatch=false){
+async function upload(files,n,at,replaceBatch=false,slot){
  const tab=active,album=n?.k==='album',style=n?.k==='extract'
  if(!acceptsImage(n))n=null
- const denied=imageImportError(n,files.length,replaceBatch)
+ const denied=imageImportError(n,files.length,replaceBatch,slot)
  if(denied)return toast(denied)
  let images
  try{
@@ -2026,14 +2348,17 @@ async function upload(files,n,at,replaceBatch=false){
  }catch(err){return toast(err.message||'图片读取失败')}
  if(active!==tab)return toast('已切换标签，请在原画布重新添加图片')
  if(n&&N(n.id)!==n)return toast('目标节点已变化，请重新添加图片')
- const changed=imageImportError(n,images.length,replaceBatch)
+ const changed=imageImportError(n,images.length,replaceBatch,slot)
  if(changed)return toast(changed)
  if(album){
-  const previous=n.images||[]
-  const next=replaceBatch?images:previous.concat(images)
+  const slots=albumSlots(n),capacity=albumCapacity(g,n)||maxPrompts
+  if(replaceBatch)for(let i=0;i<capacity;i++)slots[i]=undefined
   log()
-  n.images=next
-  syncLists(n,{previousCount:previous.length})
+  for(const image of images){
+   const index=slot??Array.from({length:capacity},(_,i)=>i).find(i=>!slots[i])
+   slots[index]=image
+  }
+  setAlbumSlots(n,slots)
   draw()
  }else{
   if(n){
@@ -2041,16 +2366,28 @@ async function upload(files,n,at,replaceBatch=false){
    n.src=images[0]
    delete n.edit
    draw()
+   const view=localExportView(g)
+   if(view&&$('#n'+view.id).getBoundingClientRect().bottom>$('#zoom').getBoundingClientRect().top)fit()
   }
   for(const src of images.slice(n?1:0))add('ref',at,{src})
  }
  await saveCanvasImports(files,images)
 }
+function localExportView(graph){
+ if(graph.ns.length!==2||graph.links.length!==1)return
+ const [from,to]=graph.links[0]
+ if(graph.ns.some(n=>n.id===from&&n.k==='ref'))return graph.ns.find(n=>n.id===to&&n.k==='view')
+}
 function acceptsImage(n){
  return n?.k==='ref'||n?.k==='extract'||n?.k==='album'
 }
-function imageImportError(n,count,replaceBatch=false){
- if(n?.k==='album'&&count+(replaceBatch?0:n.images?.length||0)>8)return '批量图片最多 8 张'
+function imageImportError(n,count,replaceBatch=false,slot){
+ if(n?.k==='album'){
+  const linked=albumCapacity(g,n),capacity=linked||maxPrompts
+  if(slot!=null&&(slot<0||slot>=capacity||count!==1))return '这个图片位置不可用'
+  if(slot==null&&count+(replaceBatch?0:albumSlots(n).slice(0,capacity).filter(Boolean).length)>capacity)
+   return linked?'图片位置由生成器的 '+linked+' 张决定，请先调整生成张数':'批量图片最多 '+maxPrompts+' 张'
+ }
  if(n?.k==='extract'&&g.links.some(([,id])=>id===n.id))return '请先断开风格图连线'
 }
 let imageDropTarget,dropElement
@@ -2166,6 +2503,22 @@ document.onpaste=e=>{
  return upload(target?.k==='album'?files:[files[0]],target)
 }
 function download(url,name){let a=document.createElement('a');a.href=url;a.download=name;a.click()}
+function outputSize(n,width,height){
+ for(const value of [n.width,n.height]){
+  if(value!=null&&value!==''&&(!Number.isInteger(+value)||+value<1||+value>12000))throw Error('宽高请填写 1–12000 的整数，留空自动计算')
+ }
+ const w=Math.round(+n.width||width*(+n.height||height)/height),h=Math.round(+n.height||height*w/width)
+ if(!(w>0&&h>0&&w*h<=32000000&&Math.max(w,h)<=12000))throw Error('请检查导出尺寸，最多 3200 万像素')
+ return [w,h]
+}
+function renderExportSize(n,width,height){
+ const hint=$('#n'+n.id+' .export-size')
+ if(!hint)return
+ if(width)Object.assign(hint.dataset,{width,height})
+ if(!hint.dataset.width)return
+ try{hint.textContent='本机导出 · '+outputSize(n,+hint.dataset.width,+hint.dataset.height).join(' × ')+' px'}
+ catch(err){hint.textContent=err.message}
+}
 async function output(n,url){
  const now=new Date()
  const date=String(now.getFullYear())+String(now.getMonth()+1).padStart(2,'0')+String(now.getDate()).padStart(2,'0')
@@ -2173,8 +2526,7 @@ async function output(n,url){
  const name=n.prefix?n.prefix+'-'+base:base
  if(n.format=='原图'||isGif(url))return download(url,name+'.'+(url.startsWith('data:')?url.split(';')[0].split('/')[1]:url.split('.').pop()))
  let im=new Image();im.src=url;await im.decode()
- let c=document.createElement('canvas'),w=Math.round(+n.width||im.width*(+n.height||im.height)/im.height),h=Math.round(+n.height||im.height*w/im.width)
- if(!(w>0&&h>0&&w*h<=32000000&&Math.max(w,h)<=12000))throw Error('请检查导出尺寸，最多 3200 万像素')
+ const c=document.createElement('canvas'),[w,h]=outputSize(n,im.width,im.height)
  c.width=w;c.height=h;let ctx=c.getContext('2d'),s=Math.min(w/im.width,h/im.height)
  if(n.format=='JPEG'){ctx.fillStyle='white';ctx.fillRect(0,0,w,h)}
  ctx.drawImage(im,(w-im.width*s)/2,(h-im.height*s)/2,im.width*s,im.height*s)
@@ -2182,153 +2534,382 @@ async function output(n,url){
  if(!data.startsWith('data:image/'+ext+';'))throw Error('当前环境无法导出 '+n.format+'，请选择其他格式')
  download(data,name+'.'+ext)
 }
-function browseStyles(n){
+function browseStyles(n,saved,favoriteError){
  const d=$('dialog')
  d.innerHTML='<section class="gallery"><h3>风格预设<em></em><button aria-label="更新预设" title="更新预设">'+icon('refresh')+'</button><button class="btn" data-size="sm" data-variant="secondary" value="自定义">'+icon('pencil')+'自定义</button><button aria-label="关闭风格库">'+icon('close')+'</button></h3>'+
-  '<div class="filters"><input class="input" type="search" aria-label="搜索风格" placeholder="搜索名称、提示词、作者或编号"><div class="category"></div></div>'+
+  '<input class="input" type="search" aria-label="搜索风格">'+
   '<div class="collections"></div><div class="style-grid"></div>'+
-  '<div class="credits">风格 · <a href="https://github.com/acesjohnny/gpt-image-style-atlas" target="_blank" rel="noopener noreferrer">acesjohnny</a> · <a href="https://github.com/bthnbdk/ai-art-style-prompts" target="_blank" rel="noopener noreferrer">bthnbdk</a> · <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>（压缩图片、改写描述）　模板与案例 · <a href="https://gpt-image2.canghe.ai/#templates" target="_blank" rel="noopener noreferrer">苍何 GPT-Image2</a> · 第三方素材商用前请核对授权</div></section>'
- const search=d.querySelector('input'),category=d.querySelector('.category'),grid=d.querySelector('.style-grid'),tabs=d.querySelector('.collections')
+  '<div class="credits">点击即应用风格词，预览图不会用于生图。</div></section>'
+ const search=d.querySelector('input'),grid=d.querySelector('.style-grid'),tabs=d.querySelector('.collections')
  const thumbs=galleryThumbnails(grid)
  d.addEventListener('close',thumbs.clear,{once:true})
  const reload=d.querySelector('[aria-label="更新预设"]')
+ if(!presets.length){
+  reload.append('下载完整库')
+  reload.setAttribute('aria-label','下载完整风格库')
+ }
  reload.onclick=async()=>{
   reload.disabled=true
   const previous=presets
-  await checkLibraries(true)
+  if(presets.length)await checkLibraries(true)
+  else await showLibraries()
   if(!d.open||!reload.isConnected)return
   reload.disabled=false
   if(presets===previous)return
+  reload.innerHTML=icon('refresh')
+  reload.setAttribute('aria-label','更新预设')
   search.value=''
   collection('全部')
   toast('已更新预设库 '+catalogVersion)
  }
- let items,group
+ let items,cards,empty,recent=[],recentError=''
+ try{recent=readRecentStyles()}catch(err){recentError='无法读取最近使用的风格，'+err.message}
  function collection(kind){
-  const kinds=['全部',...new Set(presets.map(p=>p.kind))]
-  items=kind=='全部'?presets:presets.filter(p=>p.kind==kind)
-  tabs.innerHTML=kinds.map(k=>'<button aria-pressed="'+(kind==k)+'">'+esc(k)+'</button>').join('')+'<em></em><span></span>'
-  const groups=['全部分类',...new Set(items.map(p=>p.group))]
-  category.innerHTML=dropdown('风格分类',groups[0],options(groups[0],groups))
-  group=category.querySelector('.select')
-  group.onchange=render
+  const kinds=['全部','最近使用','收藏',...styleCategories]
+  items=galleryItems(kind,saved,recent)
+  empty=kind==='收藏'?favoriteError||'在风格节点点击「收藏风格」，即可在这里找到。':
+   kind==='最近使用'?recentError||'应用过的风格会显示在这里。':'暂无预设'
+  tabs.innerHTML=kinds.map(k=>'<button aria-pressed="'+(kind==k)+'">'+esc(k)+'</button>').join('')+'<span></span>'
+  search.placeholder=items.some(p=>p.author)?'搜索名称、提示词或作者':'搜索名称或提示词'
   render()
  }
  function render(){
   const query=search.value.trim().toLowerCase()
-  const cards=items.filter(p=>(!group.value||group.value=='全部分类'||p.group==group.value)&&
-   (!query||[p.name,p.group,p.text,p.author].join(' ').toLowerCase().includes(query)))
+  cards=items.filter(p=>!query||[p.name,p.label,p.tags,p.kind,p.group,p.text,p.author,p.caseSource].join(' ').toLowerCase().includes(query))
   tabs.querySelector('span').textContent=(catalogError&&presets.length?'离线缓存 ':'')+cards.length+' 条'
   thumbs.clear()
-  grid.classList.remove('detail')
-  grid.innerHTML=cards.map(p=>'<button value="'+esc(p.name)+'" aria-pressed="'+(p.name==n.style)+'" title="'+esc(p.url?p.name:p.text)+'"><img alt="" data-src="'+p.image+'">'+esc(p.name)+'</button>').join('')||'<p>'+(presets.length?'没有匹配的预设，试试其他关键词或分类。':'预设暂不可用，请联网后点击更新，或选择自定义。')+'</p>'
+  grid.innerHTML=cards.map((p,i)=>{
+   const media=p.image?styleThumbnail(p,true):'<span class="style-text">'+esc(p.text)+'</span>'
+   const selected=p.name?p.name===n.style:n.style==='自定义'&&n.text===p.text
+   const label=esc(p.label||p.name)
+   const source=p.url?'<a class="style-source" target="_blank" rel="noopener noreferrer" href="'+esc(p.url)+
+    '" aria-label="来源：'+label+'" title="来源：'+esc(p.author||p.name)+(p.slot?' · 第 '+p.slot+' 格':'')+'">↗</a>':''
+   return '<div class="style-tile"><button value="'+i+'" aria-pressed="'+selected+'" title="应用：'+label+'">'+media+
+    '<span class="style-name">'+label+'</span></button>'+source+'</div>'
+  }).join('')||'<p>'+esc(items.length?'没有匹配的预设，试试其他关键词或分类。':empty)+'</p>'
   grid.scrollTop=0
   thumbs.observe()
  }
- function preview(p){
-  thumbs.clear()
-  const top=grid.scrollTop
-  grid.classList.add('detail')
-  grid.innerHTML='<img alt="示例图" src="'+p.image+'"><div><strong>'+esc(p.name)+'</strong><div class="credits">'+esc(p.group)+' · <a target="_blank" rel="noopener noreferrer" href="'+esc(p.url)+'">'+esc(p.author)+'</a></div>'+
-   '<pre>'+esc(p.text)+'</pre><div class="row"><button class="btn" data-variant="secondary">'+icon('left')+'返回列表</button><em></em><button class="btn" value="'+esc(p.name)+'">'+icon('check')+'应用到风格节点</button></div></div>'
-  const back=grid.querySelector('button')
-  back.onclick=()=>{render();grid.scrollTop=top}
-  back.focus()
+ tabs.onclick=e=>{
+  if(!e.target.matches('button'))return
+  const focus=document.activeElement===e.target
+  collection(e.target.textContent)
+  if(focus)tabs.querySelector('[aria-pressed="true"]').focus({preventScroll:true})
  }
- tabs.onclick=e=>{if(e.target.matches('button'))collection(e.target.textContent)}
  search.oninput=render
  d.querySelector('[aria-label="关闭风格库"]').onclick=()=>d.close()
  d.querySelector('button[value="自定义"]').onclick=grid.onclick=e=>{
   const choice=e.target.closest('button')
   if(!choice?.value)return
-  const p=styleByName.get(choice.value)
-  if(p?.url&&!grid.classList.contains('detail'))return preview(p)
-  log();setStyle(n,choice.value);d.close();draw()
+  const p=cards[choice.value]
+  log()
+  setStyle(n,p?.name||'自定义')
+  if(p&&!p.name)n.text=p.text
+  d.close();draw()
+  if(p)try{
+   rememberStyle(p,recent)
+   toast('已应用：'+(p.label||p.name),2200)
+  }catch(err){toast('已应用，但无法更新最近使用记录')}
   $('#n'+n.id+' [data-act="styles"]').focus({preventScroll:true})
  }
  collection('全部')
  d.showModal()
  search.focus()
 }
-function zoomImage(view,factor,x,y){
- const scale=Math.max(.1,Math.min(16,view.scale*factor))
+function zoomImage(view,factor,x,y,min=.1,max=16){
+ const scale=Math.max(min,Math.min(max,view.scale*factor))
  const ratio=scale/view.scale
  return {scale,x:x+(view.x-x)*ratio,y:y+(view.y-y)*ratio}
 }
-function openImageList(button,buttons){
+function openImageList(current,items,source){
  // Snapshot the displayed order so a queue refresh can't move the current image.
- const list=Array.from(buttons)
- const images=list.map(b=>b.querySelector('img').getAttribute('src'))
- openImg(images,list.indexOf(button))
+ const list=Array.from(items)
+ openImg(list.map(source),list.indexOf(current))
 }
-function openImg(images,index=0,labels){
+function resolutionSeamMarkup(result,w,h){
+ const bands=result?.seamBands
+ if(result?.outputSize?.[0]!==w||result.outputSize[1]!==h||
+    !Array.isArray(bands)||!bands.length||bands.length>64)return ''
+ let area='',axis=''
+ for(const band of bands){
+  if(!Array.isArray(band)||band.length!==5||!band.every(Number.isSafeInteger))return ''
+  const [direction,x,y,X,Y]=band
+  if(![0,1].includes(direction)||x<0||y<0||X>w||Y>h||X<=x||Y<=y)return ''
+  const cx=(x+X)/2,cy=(y+Y)/2
+  area+='M'+x+' '+y+'H'+X+'V'+Y+'H'+x+'Z'
+  axis+=direction?'M'+x+' '+cy+'H'+X:'M'+cx+' '+y+'V'+Y
+ }
+ return '<svg class="viewer-seams" viewBox="0 0 '+w+' '+h+'" aria-hidden="true" hidden>'+
+  '<path class="viewer-seam-area" d="'+area+'"/><path class="viewer-seam-axis" d="'+axis+'"/></svg>'
+}
+function openImg(images,index=0,labels,options={}){
  if(!Array.isArray(images))images=[images]
- const d=$('dialog')
+ const d=$('dialog'),origin=document.activeElement
+ if(d.open)return
+ const {compare,progress}=options
+ const nativeTitle='100% · 1 个图像像素 = 1 个界面像素'
  d.className='viewer'
- d.innerHTML='<div class="stage"><img alt="图片预览" draggable="false"><div class="viewer-tools"><button title="复位缩放" aria-label="复位缩放">'+icon('fit')+'</button><button title="下载原图" aria-label="下载原图">'+icon('download')+'</button><button title="关闭 Esc" aria-label="关闭图片">'+icon('close')+'</button></div></div>'
- const stage=d.firstChild,img=stage.firstChild,[reset,save,close]=stage.querySelectorAll('button')
- let view,pan,pinch
+ d.setAttribute('aria-label',compare?'两图对比':progress?'临时分块预览':'放大预览')
+ d.innerHTML='<div class="stage"><div class="viewer-media" hidden></div><div class="viewer-message" role="status" hidden></div>'+
+  '<div class="viewer-size" aria-label="图片尺寸" hidden></div><div class="viewer-tools" role="group" aria-label="预览控制">'+
+  '<button data-view="fit" title="适应窗口（0）" aria-label="适应窗口">'+icon('fit')+'</button>'+
+  '<button data-view="out" title="缩小（−）" aria-label="缩小">'+icon('minus')+'</button>'+
+  '<span class="viewer-percent" aria-label="当前缩放比例">—</span>'+
+  '<button data-view="in" title="放大（+）" aria-label="放大">'+icon('plus')+'</button>'+
+  '<button data-view="actual" title="'+nativeTitle+'（1）" aria-label="100% 实际大小">100%</button>'+
+  '<button data-view="seams" title="显示相邻裁片实际融合的区域，不会写入图片" aria-pressed="false" hidden>查看接缝</button>'+
+  '<button data-view="save" title="下载原图" aria-label="下载原图">'+icon('download')+'</button>'+
+  '<button data-view="close" title="关闭 Esc" aria-label="关闭图片">'+icon('close')+'</button></div></div>'
+ const stage=d.firstChild,q=s=>stage.querySelector(s),media=q('.viewer-media'),message=q('.viewer-message')
+ const fit=q('[data-view=fit]'),out=q('[data-view=out]'),into=q('[data-view=in]'),actual=q('[data-view=actual]')
+ const seams=q('[data-view=seams]'),save=q('[data-view=save]'),close=q('[data-view=close]')
+ const percent=q('.viewer-percent'),sizeInfo=q('.viewer-size')
+ const ratioHint=compare?nativeTitle+'（以左图为准，右图等比对齐）':nativeTitle
+ actual.title=ratioHint+'（1）'
+ save.hidden=!!compare
+ let view={scale:1,x:0,y:0},size,pan,pinch,fitMode=true,live=!!progress,otherScale,rightSize,ticket=0
+ let counter,controls
+ const fitScale=()=>Math.min(1,stage.clientWidth*.84/size[0],Math.max(1,Math.min(stage.clientHeight*.80,stage.clientHeight-116))/size[1])
+ const floor=()=>Math.min(.05,fitScale()/4)
+ const ceiling=16
+ const ratioLabel=scale=>{
+  const scaled=scale*100
+  return (scaled<1?scaled.toFixed(1):Math.round(scaled))+'%'
+ }
  function paint(next){
   view=next
-  img.style.transform='translate('+view.x+'px,'+view.y+'px) scale('+view.scale+')'
+  fit.disabled=out.disabled=into.disabled=!size
+  actual.disabled=!size||live
+  save.disabled=!size||live
+  if(!size){percent.textContent='—';sizeInfo.hidden=true;return}
+  media.style.width=size[0]+'px'
+  media.style.height=size[1]+'px'
+  const snap=view.scale===1?Math.round:v=>v
+  const left=snap((stage.clientWidth-size[0]*view.scale)/2+view.x)
+  const top=snap((stage.clientHeight-size[1]*view.scale)/2+view.y)
+  media.style.transform='translate('+left+'px,'+top+'px) scale('+view.scale+')'
+  media.style.setProperty('--viewer-inverse',1/view.scale)
+  media.style.setProperty('--viewer-scale',view.scale)
+  out.disabled=view.scale<=floor()
+  into.disabled=view.scale>=ceiling
+  const a=ratioLabel(live?view.scale/fitScale():view.scale)
+  const b=otherScale&&Math.abs(otherScale-1)>.0001?' · 右 '+ratioLabel(view.scale*otherScale):''
+  const label=(b?'左 ':'')+a+b
+  if(percent.textContent!==label)percent.textContent=label
+  percent.title=live?'临时分块相对适应视图的缩放比例':ratioHint
  }
- function scaleAt(e,factor){
-  e.preventDefault()
-  paint(zoomImage(view,factor,e.clientX-innerWidth/2,e.clientY-innerHeight/2))
+ function reset(){
+  fitMode=true
+  paint({scale:size?fitScale():1,x:0,y:0})
  }
- reset.onclick=img.ondblclick=()=>paint({scale:1,x:0,y:0})
+ function setSize(next,keep=false){
+  const old=size
+  size=next
+  media.hidden=false
+  sizeInfo.hidden=live
+  if(!live)sizeInfo.textContent=rightSize?'左 '+pixelDimensions(...size)+'　·　右 '+pixelDimensions(...rightSize):pixelDimensions(...size)
+  if(keep&&old&&!fitMode){
+   paint({...view,scale:view.scale*old[0]/size[0]})
+  }else reset()
+ }
+ function status(text){
+  if(message.textContent!==text)message.textContent=text
+  message.hidden=!text
+ }
+ function scaleAt(factor,x=0,y=0){
+  if(!size)return
+  fitMode=false
+  paint(zoomImage(view,factor,x,y,floor(),ceiling))
+ }
+ function point(e){
+  const bounds=stage.getBoundingClientRect()
+  return [e.clientX-bounds.left-bounds.width/2,e.clientY-bounds.top-bounds.height/2]
+ }
+ fit.onclick=reset
+ actual.onclick=()=>{
+  if(actual.disabled)return
+  fitMode=false
+  paint({scale:1,x:0,y:0})
+ }
+ out.onclick=()=>scaleAt(.8)
+ into.onclick=()=>scaleAt(1.25)
+ seams.onclick=()=>{
+  const overlay=media.querySelector('.viewer-seams')
+  if(!overlay)return
+  const shown=overlay.hasAttribute('hidden')
+  overlay.toggleAttribute('hidden',!shown)
+  seams.setAttribute('aria-pressed',shown)
+ }
+ function resetSeams(){
+  seams.hidden=true
+  seams.setAttribute('aria-pressed','false')
+ }
  save.onclick=()=>output({format:'原图'},images[index]).catch(err=>toast(err.message))
  close.onclick=()=>d.close()
  stage.onclick=e=>{if(e.target===stage)d.close()}
  stage.onwheel=e=>{
-  if(pinch){e.preventDefault();return}
-  scaleAt(e,wheelZoomFactor(e,.002))
+  if(e.target.closest('.viewer-tools'))return
+  e.preventDefault()
+  if(!pinch)scaleAt(wheelZoomFactor(e,.002),...point(e))
  }
  stage.addEventListener('gesturestart',e=>{e.preventDefault();pinch=view.scale})
- stage.addEventListener('gesturechange',e=>{if(pinch)scaleAt(e,pinch*e.scale/view.scale)})
+ stage.addEventListener('gesturechange',e=>{if(pinch){e.preventDefault();scaleAt(pinch*e.scale/view.scale,...point(e))}})
  stage.addEventListener('gestureend',e=>{e.preventDefault();pinch=null})
- img.onpointerdown=e=>{
-  if(e.button!==0)return
-  img.setPointerCapture(e.pointerId)
-  pan={x:e.clientX-view.x,y:e.clientY-view.y}
+ media.ondblclick=e=>{if(e.target.type!=='range')reset()}
+ media.onpointerdown=e=>{
+  if(e.button!==0||e.target.type==='range'||pan||!size)return
+  e.preventDefault()
+  media.setPointerCapture(e.pointerId)
+  pan={id:e.pointerId,x:e.clientX-view.x,y:e.clientY-view.y}
+  media.classList.add('is-panning')
  }
- img.onpointermove=e=>{
-  if(pan&&!pinch)paint({scale:view.scale,x:e.clientX-pan.x,y:e.clientY-pan.y})
+ media.onpointermove=e=>{
+  if(!pan||e.pointerId!==pan.id||pinch)return
+  fitMode=false
+  paint({...view,x:e.clientX-pan.x,y:e.clientY-pan.y})
  }
- img.onlostpointercapture=()=>{pan=null}
- function display(step){
+ media.onpointerup=media.onpointercancel=media.onlostpointercapture=e=>{
+  if(e.pointerId!==pan?.id)return
+  pan=null
+  media.classList.remove('is-panning')
+ }
+ function fail(text){
+  resetSeams()
+  ticket++
+  live=false
+  size=null
+  media.hidden=true
+  media.replaceChildren()
+  if(!compare)save.hidden=true
+  stage.dataset.failed=''
+  status(text)
+  paint(view)
+ }
+ async function display(step,keep=false){
   index=(index+step+images.length)%images.length
-  pan=pinch=null
-  if(!labels||!view)reset.onclick()
-  img.src=previewURL(images[index])
+  const stamp=++ticket
+  resetSeams()
   if(counter)counter.textContent=labels?labels[index]:(index+1)+' / '+images.length
+  if(!keep){
+   media.hidden=true;size=null;paint(view)
+   status('正在加载原图…')
+  }
+  try{
+   // The unscaled image file (or full-size data blob), never the card thumbnail.
+   const img=await loadBitmap(previewURL(images[index]))
+   if(!d.open||stamp!==ticket)return
+   img.alt=labels?.[index]||'图片原图'
+   img.draggable=false
+   img.className='viewer-image'
+   media.replaceChildren(img)
+   live=false
+   save.hidden=false
+   const resolution=jobs.find(job=>job.image===images[index])?.resolution
+   const w=img.naturalWidth,h=img.naturalHeight
+   const overlay=resolutionSeamMarkup(resolution,w,h)
+   if(overlay){media.insertAdjacentHTML('beforeend',overlay);seams.hidden=false}
+   status(resolution?.tiles?'已合成完毕':'')
+   setSize([w,h],keep)
+  }catch(err){if(d.open&&stamp===ticket)fail(err.message)}
  }
- let counter
- if(images.length>1){
+ if(!compare&&!progress&&images.length>1){
   counter=document.createElement('span')
+  counter.className='viewer-counter'
   counter.setAttribute('role','status')
-  reset.before(counter)
+  stage.append(counter)
   for(const [step,name,arrow] of [[-1,'上一张','left'],[1,'下一张','right']]){
    const button=document.createElement('button')
    button.className='viewer-nav '+arrow
    button.title=name+(step<0?' ←':' →')
    button.setAttribute('aria-label',name)
    button.innerHTML=icon(arrow)
-   button.onclick=()=>display(step)
+   button.onclick=()=>display(step,!!labels)
    stage.append(button)
   }
-  d.onkeydown=e=>{
-   if(e.metaKey||e.ctrlKey||e.altKey||e.shiftKey||e.isComposing)return
-   if(e.key!=='ArrowLeft'&&e.key!=='ArrowRight')return
-   e.preventDefault()
-   display(e.key==='ArrowLeft'?-1:1)
-  }
  }
+ d.onkeydown=e=>{
+  if(e.metaKey||e.ctrlKey||e.altKey||e.isComposing)return
+  const hotkey={'0':fit,'1':actual,'+':into,'=':into,'-':out}[e.key]
+  if(hotkey){e.preventDefault();hotkey.click();return}
+  if(!counter||e.key!=='ArrowLeft'&&e.key!=='ArrowRight')return
+  e.preventDefault()
+  display(e.key==='ArrowLeft'?-1:1,!!labels)
+ }
+ const resize=()=>{if(size){if(fitMode)reset();else paint(view)}}
+ const observer=new ResizeObserver(resize)
  d.onclose=()=>{
-  d.className='';d.replaceChildren();d.onkeydown=d.onclose=null
+  observer.disconnect()
+  window.removeEventListener('resize',resize)
+  ticket++
+  if(resolutionViewer===controls)resolutionViewer=null
+  d.className='';d.removeAttribute('aria-label');d.replaceChildren();d.onkeydown=d.onclose=null
+  if(origin?.isConnected)origin.focus({preventScroll:true})
  }
- display(0)
  d.showModal()
+ observer.observe(stage)
+ window.addEventListener('resize',resize)
+ paint(view)
+ if(progress){
+  save.hidden=true
+  const grid=document.createElement('div')
+  grid.className='resolution-grid'
+  media.append(grid)
+  controls={
+   id:progress.id,
+   update(value){paintTileGrid(grid,value);status('临时预览 · '+tileStatus(value))},
+   finish(image,text){
+    if(!image){fail(text);return}
+    images=[image]
+    status('正在载入拼合结果…')
+    void display(0,true)
+   }
+  }
+  resolutionViewer=controls
+  setSize(progress.sourceSize)
+  controls.update(progress)
+ }else if(compare){
+  status('正在加载原图…')
+  // Use the full left and right files. Center the right one without stretching
+  // so the same framing remains easy to compare even when dimensions differ.
+  Promise.all(compare.map(a=>loadBitmap(previewURL(a.src)))).then(bitmaps=>{
+   if(!d.open||ticket)return
+   const [left,right]=bitmaps
+   rightSize=[right.naturalWidth,right.naturalHeight]
+   otherScale=Math.min(left.naturalWidth/rightSize[0],left.naturalHeight/rightSize[1])
+   media.append(compareFrame(compare,bitmaps))
+   status('')
+   setSize([left.naturalWidth,left.naturalHeight])
+  }).catch(err=>{if(d.open&&!ticket)fail(err.message)})
+ }else void display(0)
+}
+function compareFrame(assets,images){
+ const frame=document.createElement('div')
+ frame.className='viewer-compare'
+ frame.innerHTML='<div class="viewer-compare-right"></div><div class="viewer-compare-left"></div>'+
+  assets.map((a,i)=>'<span class="viewer-compare-label" title="'+esc(a.name)+'">'+(i?'右':'左')+' · '+esc(a.name)+'</span>').join('')+
+  '<input type="range" min="0" max="100" step="0.1" value="50" aria-label="移动两图分割线">'+
+  '<span class="viewer-compare-line" aria-hidden="true"></span><span class="viewer-compare-handle" aria-hidden="true">↔</span>'
+ for(const [i,image] of images.entries()){
+  image.alt=assets[i].name
+  image.draggable=false
+  frame.children[i?0:1].append(image)
+ }
+ const slider=frame.querySelector('input')
+ slider.oninput=()=>frame.style.setProperty('--split',slider.value+'%')
+ function track(e){
+  const {left,width}=frame.getBoundingClientRect()
+  slider.value=String(Math.max(0,Math.min(100,Math.round(1000*(e.clientX-left)/width)/10)))
+  slider.oninput()
+ }
+ slider.onpointerdown=e=>{
+  if(e.button!==0)return
+  e.preventDefault()
+  slider.focus({preventScroll:true})
+  slider.setPointerCapture(e.pointerId)
+  track(e)
+ }
+ slider.onpointermove=e=>{if(slider.hasPointerCapture(e.pointerId))track(e)}
+ return frame
 }
 function changePromptList(n,removeIndex){
  const count=promptCount(g,n),adding=removeIndex==null
@@ -2345,14 +2926,37 @@ function changePromptList(n,removeIndex){
  const fields=$('#n'+n.id+' .seriesFields')
  if(adding)fields.querySelector('[data-prompt="'+count+'"]').focus({preventScroll:true})
 }
+function removeAlbumImage(n,index){
+ const slots=albumSlots(n)
+ if(n.k!=='album'||!Number.isInteger(index)||!slots[index])return
+ if(runningTab===active)return toast('请先结束当前生成，再移除图片')
+ const linked=albumCapacity(g,n)
+ const removed=slots.slice(0,index).filter(Boolean).length
+ log()
+ if(linked)delete slots[index]
+ else slots.splice(index,1)
+ setAlbumSlots(n,slots)
+ for(const [from,to] of g.links){
+  const view=N(to)
+  if(from===n.id&&view?.k==='view'&&!view.pinned&&view.albumIndex>removed)view.albumIndex--
+ }
+ draw()
+ const key=linked?' [data-act="albumFill"][data-index="'+index+'"]':' [data-act="album"]'
+ $('#n'+n.id+key)?.focus({preventScroll:true})
+}
 let openTimer
 main.onclick=async e=>{
  if(e.target.hasAttribute('data-color-index'))return openColorEditor(e.target)
  let t=e.target.closest('[data-act]');if(!t)return;let n=get(t),a=t.dataset.act,url=n.src||'sample.png'
  if(a==='copyMetric'){
-  const value=t.textContent.replace(/^≈/,'')
+  const value=t.dataset.copyValue??t.textContent.replace(/^≈/,'')
   if(!navigator.clipboard)return toast('当前环境无法使用剪贴板')
   return navigator.clipboard.writeText(value).then(()=>toast('已复制 '+value),err=>toast('复制失败：'+err.message))
+ }
+ if(a==='openResolution'){
+  const draft=liveResolutionPreviews.get(active)
+  if(draft?.out===n.id)openImg([],0,null,{progress:draft.progress})
+  return
  }
  if(a==='compareClean')return openImg([n.generationCache.before,n.src],1,['修复前','修复后'])
  if(a==='psdPreview')return openImg(n.psd.layers[+t.dataset.index].image)
@@ -2365,7 +2969,7 @@ main.onclick=async e=>{
  }
  if(a==='addPrompt')return changePromptList(n)
  if(a==='removePrompt')return changePromptList(n,+t.dataset.index)
- if(['analyzePsd','generatePsd','psdLayer','exportPsd','styleUpload','migrate','refreshStyles','process','processInput','studio','transfer','collect','extract','describe','polish','translate','album'].includes(a))return nodeAction(n,a,t).catch(err=>toast(err.message))
+ if(['analyzePsd','generatePsd','psdLayer','exportPsd','styleUpload','refreshStyles','process','processInput','studio','transfer','collect','extract','describe','polish','translate','album'].includes(a))return nodeAction(n,a,t).catch(err=>toast(err.message))
  if(a=='collapse'){
   log();clearFocus()
   if(!selected.has(n.id))selected=new Set([n.id])
@@ -2374,10 +2978,21 @@ main.onclick=async e=>{
   $('#n'+n.id+' [data-act=collapse]').focus({preventScroll:true})
   return
  }
- if(a==='retryStyles'||a==='styles'){
-  if(!presets.length)await showLibraries()
-  if(a==='styles'&&presets.length&&g.ns.includes(n))browseStyles(n)
-  else if(catalogError)toast('预设加载失败：'+catalogError)
+ if(a==='retryStyles')return showLibraries()
+ if(a==='styles'){
+  let saved=[],error=''
+  try{saved=(await assetStore(collectionPrefix+'风格:')).sort((a,b)=>b.time-a.time)}
+  catch(err){error='无法读取收藏风格，'+err.message}
+  if(g.ns.includes(n)&&!$('dialog[open]'))browseStyles(n,saved,error)
+  return
+ }
+ if(a==='albumRemove')return removeAlbumImage(n,Number(t.dataset.index))
+ if(a==='albumFill')return choose('image/*',file=>upload([file],n,null,false,Number(t.dataset.index)))
+ if(a==='albumPreview'){
+  const index=Number(t.dataset.index)
+  if(n.k!=='album')return
+  const slots=albumSlots(n),visible=slots.slice(0,albumCapacity(g,n)||slots.length)
+  if(visible[index])openImg(visible.filter(Boolean),visible.slice(0,index).filter(Boolean).length)
   return
  }
  if(a=='generate')return run({target:n.id})
@@ -2398,9 +3013,7 @@ main.onclick=async e=>{
    }catch(err){toast(err.message)}
   },260)
  }
- if(a=='download'){
-  try{await output(n,await previewFile(n))}catch(err){toast(err.message)}
- }
+ if(a=='download')await downloadPreview(n)
  if(['prev','next'].includes(a)){
   const source=previewSource(g,n),images=n.results
   const album=source.k==='album'
@@ -2414,18 +3027,38 @@ main.onclick=async e=>{
 function restore(graph){
  const rebuildIds=new Set()
  for(const n of graph.ns){
+  if(n.k==='style'&&typeof n.style==='string'&&n.text===undefined){
+   n.text=''
+   n.presetPending=n.style!=='自定义'
+  }
   if(n.k==='extract'){
    if(n.preparationIds?.length)n.styleSourceKey??='unknown'
    if(Array.isArray(n.scope)&&n.scope.includes('文案'))n.scope=n.scope.filter(k=>k!=='文案')
   }
   if(n.k==='describe'){
    if(n.describeRole==='普通')n.describeRole=defaultRole
+   n.describeMode??=describeModes[0]
+   n.describeUiType=normalizeDescribeUiType(n.describeUiType)
+   if(n.uiDraft?.uiType!==undefined)n.uiDraft.uiType=normalizeDescribeUiType(n.uiDraft.uiType)
    n.fromImage??=n.describeRole!=null
   }
+  if(n.k==='gen'){
+   const {type,platform}=uiDesignSelection(n)
+   if(type!==n.uiType)n.uiType=type
+   if(platform!==n.uiPlatform)n.uiPlatform=platform
+  }
   if(n.k==='depthImage')n.k='restoreImage'
+  if(n.k==='resolution'){
+   // A previously local node must never start spending quota on an old graph.
+   n.resolutionTiles??='请选择'
+   n.resolutionGuide??=true
+   delete n.resolutionMode
+   delete n.resolutionTarget
+  }
   if(isRebuild(n)){
    rebuildIds.add(n.id)
    n.depthLevels??=defaultDepth()
+   n.preserveDetail??=false
    // Legacy local jobs must not start using a model on import.
    if(['本地去脏','语义重建','请选择'].includes(n.rebuildMode))n.execution='停用'
    delete n.rebuildMode
@@ -2571,13 +3204,14 @@ document.addEventListener('visibilitychange',readActiveTab)
 
 function taskFinished(owner,job){
  if(job.state==='cancel')return
+ if(job.historyError)toast(job.historyError+' · 可在队列中重试保存',8000)
  const success=job.state==='done'&&!!job.image
  if(success&&(owner!==active||document.hidden||!document.hasFocus())){
   owner.unread=(owner.unread||0)+1
   showTabCount(owner)
  }
  if(!window.mygo?.call)return
- window.mygo.call('TaskAlerts.Finished',success,prefs.notify,prefs.sound)
+ window.mygo.call('TaskAlerts.Finished',success,prefs.notify,prefs.sound,!!job.historyError)
   .catch(err=>toast('系统通知失败，'+err.message))
 }
 
@@ -2649,7 +3283,88 @@ function markActiveTab(){
  })
  revealActiveTab()
 }
-function activate(tab,rebuild=true){
+function workflowFingerprint(graph){
+ const ns=graph.ns.map(n=>{
+  const {advanced,positiveOpen,...data}=n
+  if(data.k==='view'&&!data.pinned){
+   delete data.albumIndex
+   // Linked previews are derived; looking at a different result does not edit a workflow.
+   if(data.direct)for(const key of ['src','sample','direct','results'])delete data[key]
+   else if(!data.src||data.results?.includes(data.src))delete data.src
+  }
+  if(data.k==='view'){if(!data.sample)delete data.sample;if(!data.direct)delete data.direct;if(!data.results?.length)delete data.results}
+  return data
+ })
+ return JSON.stringify({name:graph.name,ns,links:graph.links,groups:graph.groups||[]},(_,v)=>
+  v&&typeof v==='object'&&!Array.isArray(v)?Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])):v)
+}
+function captureFlowBaseline(tab,fingerprint=workflowFingerprint(tab.graph)){
+ const task=sha256(fingerprint).catch(()=>null).then(baseline=>{
+  if(tab.baselineTask===task&&tabs.includes(tab)){
+   tab.baseline=baseline
+   delete tab.baselineTask
+   persistTabs()
+  }
+  return baseline
+ })
+ tab.baselineTask=task
+ return task
+}
+function blankWorkflow(tab){
+ const {name,ns,links,groups}=tab.graph
+ return !tab.source&&!ns.length&&!links.length&&!groups?.length&&/^新工作流(?: \d+)?$/.test(name)
+}
+async function flowCloseState(tab){
+ const pending=tab.baselineTask
+ const baseline=pending?await pending:tab.baseline
+ const content=workflowFingerprint(tab.graph)
+ const clean=baseline?await sha256(content).catch(()=>null)===baseline:blankWorkflow(tab)&&!tab.undo.length
+ return {content,clean:clean&&!tab.failed&&workflowFingerprint(tab.graph)===content}
+}
+function fitNewExample(tab){
+ const graph=tab.graph
+ let layoutBaseline
+ const place=()=>{
+  arrangeExample(graph,n=>nodeBox(n).slice(2))
+  for(const n of graph.ns){
+   const el=$('#n'+n.id)
+   el.style.left=n.x+'px';el.style.top=n.y+'px'
+  }
+  if(narrow.matches)layout()
+  else frame(framePosition(...bounds([...graph.ns.map(nodeBox),...(graph.groups||[]).map(groupBox)]),1.06))
+  layoutBaseline=workflowFingerprint(graph)
+  captureFlowBaseline(tab,layoutBaseline)
+ }
+ place()
+ if(!all('#cards img').length)return
+ const cards=graph.ns.map(n=>$('#n'+n.id))
+ const sizes=()=>cards.map(el=>el.offsetWidth+'×'+el.offsetHeight).join()
+ let previous=sizes(),positions,camera
+ const remember=()=>{
+  positions=graph.ns.map(n=>[n,n.x,n.y])
+  camera=[x,y,z]
+ }
+ remember()
+ // Loaded assets can change card heights even when the image was already cached.
+ // Only settle the initial layout; never move the canvas after a user edit or pan.
+ const observer=new ResizeObserver(()=>{
+  if(active!==tab||g!==graph||drag||tab.closing||tab.undo.length||runningTab===tab||
+     graph.ns.length!==positions.length||x!==camera[0]||y!==camera[1]||z!==camera[2]||
+     positions.some(([n,left,top],i)=>graph.ns[i]!==n||n.x!==left||n.y!==top)||
+     workflowFingerprint(graph)!==layoutBaseline){
+   observer.disconnect();return
+  }
+  const next=sizes()
+  if(next===previous)return
+  previous=next
+  place()
+  remember()
+  save()
+ })
+ for(const el of cards)observer.observe(el)
+ setTimeout(()=>observer.disconnect(),2500)
+}
+function activate(tab,rebuild=true,example=false){
  closeSelect()
  clearFocus()
  if(active!==tab)active.view={x,y,z,selected,width:main.clientWidth,height:main.clientHeight}
@@ -2657,10 +3372,11 @@ function activate(tab,rebuild=true){
  readActiveTab()
  g=tab.graph
  selected=tab.view?.selected||new Set()
- if(panel&&panel!='flows')show('',false)
+ if(panel&&(panel!='flows'||panelOverlay.matches))show('',false)
  if(rebuild)renderTabs()
  else markActiveTab()
  draw(false)
+ if(example){fitNewExample(tab);return}
  if(tab.view&&tab.view.width===main.clientWidth&&tab.view.height===main.clientHeight){
   x=tab.view.x;y=tab.view.y;z=tab.view.z
   transform()
@@ -2668,30 +3384,88 @@ function activate(tab,rebuild=true){
 }
 function switchTab(tab){
  if(tab===active)return
+ flushInput()
  activate(tab,false)
  return persistTabs()
 }
-function openTab(graph,source=null){
+function openTab(graph,source=null,example=false,clean=false){
  valid(graph)
+ flushInput()
  const base=String(graph.name||'新工作流').trim()||'新工作流'
  let i=2
  graph.name=base
  while(tabs.some(t=>t.graph.name===graph.name))graph.name=base+' '+i++
  const tab=workflowTab(graph,undefined,source)
  tabs.push(tab)
- activate(tab)
+ activate(tab,true,example)
+ if(!example&&(clean||source||blankWorkflow(tab)))captureFlowBaseline(tab)
  return save()
 }
+function busyWorkflow(tab){
+ return tab===runningTab||assisting||tab.graph.ns.some(n=>
+  psdBusy.has(n)||extracting.has(n)||descriptionRuns.has(tab.id+':'+n.id))
+}
+function readyToClose(tab){
+ if(!tabs.includes(tab)||document.body.inert||$('dialog[open]')||drag)return false
+ if($('.studio:not([inert])')){toast('请先返回工作流画布');return false}
+ if(busyWorkflow(tab)){toast('请等这个标签的任务结束后再关闭');return false}
+ return true
+}
+async function requestFlowClose(){
+ const tab=active
+ if(tab.closing||!readyToClose(tab))return false
+ if(blankWorkflow(tab)){
+  const {clean,content}=await flowCloseState(tab)
+  if(active!==tab||tab.closing||!readyToClose(tab)||content!==workflowFingerprint(tab.graph))return false
+  if(clean&&tabs.length===1){
+   if(tabs.some(t=>t.failed||t.closing||busyWorkflow(t))||jobs.some(j=>['waiting','running'].includes(j.state))){
+    toast('还有任务运行中或草稿未能保存，暂不关闭窗口')
+    return false
+   }
+   try{for(const t of tabs)if(t.saveTimer)await committed(persistTabs(t))}
+   catch(err){toast(err.message);return false}
+   return active===tab&&tabs.length===1&&readyToClose(tab)&&content===workflowFingerprint(tab.graph)
+  }
+ }
+ void closeTab(tab)
+ return false
+}
 async function closeTab(tab){
- if(tab===runningTab)return toast('请先停止该标签的生成任务')
- if((tab.graph.ns.length||tab.undo.length||tab.failed)&&!await ask('关闭「'+tab.graph.name+'」并丢弃此标签的草稿？已保存的工作流会保留。','关闭'))return
- const index=tabs.indexOf(tab)
- tabs.splice(index,1)
- const last=!tabs.length
- if(last)tabs.push(workflowTab(blankFlow()))
- if(tab===active)activate(tabs[Math.min(index,tabs.length-1)])
- else renderTabs()
- persistTabs(last?active:null,tab)
+ if(tab.closing||!readyToClose(tab))return
+ if(!db)return toast('本地保存不可用，请先导出工作流 JSON')
+ const renaming=document.activeElement
+ if(renaming?.matches('.tab-name'))renaming.blur()
+ tab.closing=true
+ try{
+  if(tab.saveTimer)await committed(persistTabs(tab)).catch(()=>{})
+  const {content,clean}=await flowCloseState(tab)
+  if(!readyToClose(tab))return
+  if(!clean){
+   const answer=await ask('保存「'+tab.graph.name+'」的更改？','保存',undefined,'不保存')
+   if(answer==null||!readyToClose(tab))return
+   if(answer){
+    if(!await saveNamedFlow(tab,true))return
+    if(!(await flowCloseState(tab)).clean)return toast('保存后仍有新的更改，已保留这个标签')
+   }else if(content!==workflowFingerprint(tab.graph))return toast('确认期间工作流又有变更，请重新关闭')
+  }else if(content!==workflowFingerprint(tab.graph))return toast('工作流刚有变更，请重新关闭')
+  if(!readyToClose(tab))return
+  const index=tabs.indexOf(tab),wasActive=tab===active
+  tabs.splice(index,1)
+  const welcome=tabs.length?null:workflowTab(blankFlow())
+  if(welcome)tabs.push(welcome)
+  if(wasActive)activate(tabs[Math.min(index,tabs.length-1)])
+  else renderTabs()
+  const next=active
+  try{await committed(persistTabs(welcome,tab))}
+  catch(err){
+   tabs.splice(Math.min(index,tabs.length),0,tab)
+   if(wasActive&&active===next)activate(tab)
+   else renderTabs()
+   throw err
+  }
+  if(welcome)captureFlowBaseline(welcome)
+ }catch(err){toast(err.message||'关闭失败，已保留工作流')}
+ finally{delete tab.closing}
 }
 function openSaved(key){
  const req=db.transaction('flows').objectStore('flows').get(key)
@@ -2703,15 +3477,31 @@ function openSaved(key){
  }
  req.onerror=()=>toast('读取工作流失败')
 }
-function exportFlow(){
- const data=snap()
+async function portableFlow(data){
+ const embedded=new Map(),missing=[]
  for(const n of data.ns){
   delete n.psd
   delete n.generationCache
   delete n.preparationIds
   if(n.k=='view'&&!n.pinned){delete n.src;delete n.results;delete n.direct}
+  if(!n.src||n.src.startsWith('data:'))continue
+  if(!embedded.has(n.src)){
+   try{embedded.set(n.src,await imageData(n.src))}
+   catch(err){embedded.set(n.src,null)}
+  }
+  if(!embedded.get(n.src))missing.push('#'+n.id)
+  else n.src=embedded.get(n.src)
  }
- let url=URL.createObjectURL(new Blob([JSON.stringify(data)],{type:'application/json'}));download(url,g.name+'.json');setTimeout(()=>URL.revokeObjectURL(url),5000)
+ if(missing.length)throw Error('无法读取节点 '+missing.join('、')+' 的原图，请重新载入后再导出')
+ return data
+}
+async function exportFlow(){
+ try{
+  const data=await portableFlow(snap())
+  const url=URL.createObjectURL(new Blob([JSON.stringify(data)],{type:'application/json'}))
+  download(url,data.name+'.json')
+  setTimeout(()=>URL.revokeObjectURL(url),5000)
+ }catch(err){toast('导出失败 · '+err.message,7000)}
 }
 function importFlow(){choose('.json',openFlowFile)}
 async function openFlowFile(file){
@@ -2719,7 +3509,7 @@ async function openFlowFile(file){
   const graph=restore(JSON.parse(await file.text()))
   graph.ns=graph.ns.map(n=>{
    const fresh=node(n.k,n.x,n.y,n.id)
-   for(const key of [...Object.keys(fresh),'src','images','albumIndex','manualRatio','title','sample','model','effort','useGlobalModel','edit','requiredEdit','pinned','collapsed','size','uiType','uiPlatform','uiDensity','uiCopy','uiText','uiSmart','uiPixels','uiRatio','styleSourceKey']){
+   for(const key of [...Object.keys(fresh),'src','images','albumIndex','manualRatio','title','sample','model','effort','useGlobalModel','edit','requiredEdit','pinned','collapsed','size','uiType','uiPlatform','uiDensity','uiCopy','uiText','uiSmart','uiExact','uiPixels','uiRatio','styleSourceKey','uiDraft']){
     if(Object.hasOwn(n,key))fresh[key]=n[key]
    }
    if(n.k==='style'&&!n.presetPending&&Object.hasOwn(n,'text')){
@@ -2731,23 +3521,38 @@ async function openFlowFile(file){
   openTab(graph)
  }catch(err){toast('无法导入工作流 · '+file.name+' · '+err.message)}
 }
-async function storeFlow(){
- if(!db)return toast('本地存储不可用，请导出 JSON')
- const name=(await ask('工作流名称','保存',g.name))?.trim()
- if(!name)return
- const key='user:'+name,tab=active
- if(nameTaken(tab,name))return toast('已有同名标签，请使用其他名称')
- const req=db.transaction('flows').objectStore('flows').getKey(key)
- req.onerror=()=>toast('无法检查工作流名称')
- req.onsuccess=async()=>{
-  if(req.result&&!await ask('「'+name+'」已存在，覆盖已保存的版本？','覆盖'))return
-  if(active!==tab)return
-  g.name=name
-  tab.source=key
-  renderTabs()
-  persistTabs(tab,null,key)
+async function saveNamedFlow(tab,closing=false){
+ if(!db)throw Error('本地存储不可用，请导出 JSON')
+ const updateOwn=closing&&tab.source==='user:'+tab.graph.name
+ const name=updateOwn?tab.graph.name:(await ask('工作流名称','保存',tab.graph.name))?.trim()
+ if(!name)return false
+ if(nameTaken(tab,name))throw Error('已有同名标签，请使用其他名称')
+ const key='user:'+name
+ if(!updateOwn){
+  const exists=await new Promise((resolve,reject)=>{
+   const req=db.transaction('flows').objectStore('flows').getKey(key)
+   req.onsuccess=()=>resolve(!!req.result)
+   req.onerror=()=>reject(Error('无法检查工作流名称'))
+  })
+  if(exists&&!await ask('「'+name+'」已存在，覆盖已保存的版本？','覆盖'))return false
  }
+ if(!tabs.includes(tab)||(!closing&&active!==tab)||(closing&&!readyToClose(tab)))return false
+ const originalName=tab.graph.name,originalSource=tab.source
+ tab.graph.name=name
+ tab.source=key
+ renderTabs()
+ const content=workflowFingerprint(tab.graph)
+ try{await committed(persistTabs(tab,null,key))}
+ catch(err){
+  if(tab.graph.name===name)tab.graph.name=originalName
+  if(tab.source===key)tab.source=originalSource
+  renderTabs()
+  throw err
+ }
+ await captureFlowBaseline(tab,content)
+ return true
 }
+function storeFlow(){return saveNamedFlow(active).catch(err=>toast(err.message))}
 const jsonActions=[['导入 JSON',importFlow,'upload'],['导出 JSON',exportFlow,'download']]
 function workflowMenu(e,tab,button){
  const onTab=action=>()=>{switchTab(tab);action()}
@@ -2755,11 +3560,29 @@ function workflowMenu(e,tab,button){
   ['重命名',()=>editTabName(tab,button),'text'],
   ['另存为工作流',onTab(storeFlow),'save'],
   jsonActions[0],['导出 JSON',onTab(exportFlow),'download'],
-  ['新建空白画布',newFlow,'plus']
+  ['新建空白画布',newFlow,'plus'],['关闭标签',()=>closeTab(tab),'close']
  ])
 }
 function blankFlow(){return {name:'新工作流',ns:[],links:[]}}
 function newFlow(){openTab(blankFlow())}
+$('#startText').onclick=()=>{
+ show('')
+ insertNodes(template({name:'文生图',text:''}),0,0)
+ selectNodes([])
+ layout()
+ $('#cards textarea')?.focus({preventScroll:true})
+}
+$('#startImage').onclick=()=>choose('image/png,image/jpeg,image/webp',async file=>{
+ const tab=active
+ try{
+  const src=await fileImage(file,true)
+  if(active!==tab)return toast('已切换标签，请在原画布重新添加图片')
+  show('')
+  await editor(src)
+ }catch(err){toast(err.message||'无法编辑图片')}
+})
+$('#startTemplate').onclick=()=>show('flows')
+$('#startImport').onclick=importFlow
 function setRail(compact){
  document.body.classList.toggle('compact',compact)
  const toggle=$('#railToggle')
@@ -2774,33 +3597,33 @@ function animateRail(compact){
  const body=document.body
  const from=Number(getComputedStyle(body).getPropertyValue('--rail-progress'))
  const to=compact?0:1
+ const center=canvasCenter()
  setRail(compact)
  const duration=matchMedia('(prefers-reduced-motion: reduce)').matches?0:220*Math.abs(to-from)
  body.style.removeProperty('--rail-progress')
- if(!duration)return layout()
- clearFocus()
- // Measure the fitted canvas once. Nodes and wires move together during the transition.
- const [endX,endY,endZ]=framePosition(...bounds(),1.06)
- const [startX,startY,startZ]=[x,y,z]
+ // Keep the same graph point at the center, including when a transition reverses.
+ const shift=canvasCenter()-center
  const tab=active
- let start
+ let start,previous=0
  function step(now){
   start??=now
-  const t=Math.min(1,(now-start)/duration)
-  if(t===1||active!==tab||narrow.matches){
-   body.style.removeProperty('--rail-progress')
-   return layout()
-  }
+  const t=duration?Math.min(1,(now-start)/duration):1
   const ease=t*t*(3-2*t)
+  if(t===1||active!==tab||narrow.matches){
+   const current=canvasCenter()
+   body.style.removeProperty('--rail-progress')
+   x+=canvasCenter()-current
+   return moveViewport()
+  }
   body.style.setProperty('--rail-progress',from+(to-from)*ease)
-  x=startX+(endX-startX)*ease
-  y=startY+(endY-startY)*ease
-  z=startZ+(endZ-startZ)*ease
+  x+=shift*(ease-previous)
+  previous=ease
   applyViewport()
   railFrame=requestAnimationFrame(step)
  }
  body.style.setProperty('--rail-progress',from)
- railFrame=requestAnimationFrame(step)
+ if(duration)railFrame=requestAnimationFrame(step)
+ else step(0)
 }
 $('#railToggle').onclick=()=>{
  const compact=!document.body.classList.contains('compact')
@@ -2813,6 +3636,12 @@ let assisting=0
 async function api(path,body){
  if(path==='assist')assisting++
  try{
+  if((path==='assist'||path==='describe')&&config.accessMode==='api'){
+   const saved=await api('image-api/settings')
+   const profile=saved.profiles[saved.baseUrl]
+   if(!profile?.configured||!profile.textModel)throw Error('请在「模型 → API 接入」保存 Key 并选择调度模型')
+   body={...body,provider:'api',apiRevision:profile.revision}
+  }
   const r=await fetch('/'+path,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{}),data=await r.json()
   if(!r.ok)throw Error(data.error||'服务异常')
   return data
@@ -2820,17 +3649,31 @@ async function api(path,body){
 }
 async function deleteHistory(id){
  await api('delete',{id})
+ for(const tab of tabs)if(tab.retry?.jobId===id)tab.retry=null
  localStorage.removeItem('quota:'+id)
 }
-let accountInfo,appVersion,cliVersion='',imageModels=[]
+let accountInfo,appVersion,cliVersion='',imageModels=[],apiConfig
 function connection(label,online,description,info){
  const status=$('#status')
+ const wasOnline=status.classList.contains('online')
  status.classList.toggle('online',online)
  status.title=description
  status.setAttribute('aria-label',(online?'已连接，':'')+label+'，打开模型面板')
  $('#account').textContent=label
  accountInfo=info
+ paintApiAccess()
  renderAccount()
+ if(!online){
+  styleModels=[]
+  renderStyleModels()
+ }else if(!wasOnline){
+  styleModels=undefined
+  if(panel!=='models'&&$('.modelChoice'))fetchStyleModels()
+ }
+ if(panel==='models'&&online!==wasOnline&&$('.model-settings')){
+  if(online)loadModels()
+  else $('.model-settings').replaceChildren()
+ }
 }
 function quotaMarkup(w){
  const label=windowLabel(w.minutes)
@@ -2846,7 +3689,15 @@ function renderAccount(){
  if(!accountInfo){
   box.textContent=$('#account').textContent
   const detail=$('#status').title
-  if(detail&&(detail!==cliVersion||!$("#status.online")))box.append(document.createElement('br'),detail)
+  if(detail&&(detail!==cliVersion||!$("#status.online"))){
+   box.append(document.createElement('br'))
+   const [intro,command,after,...extra]=detail.split('\n')
+   if(command&&after&&!extra.length&&/^(npm install |codex login$)/.test(command)){
+    const code=document.createElement('code')
+    code.textContent=command
+    box.append(intro,code,after)
+   }else box.append(detail)
+  }
   return
  }
  const {email,name,windows}=accountInfo
@@ -2894,20 +3745,35 @@ async function check(loadAccount=true){
   contentReviewAvailable=r.contentReview
   depthAvailable=r.depthRebuild
   syncGifControls()
-  if(!r.ok)connection('需登录',false,r.version)
+  if(r.reason==='missing')connection('需要安装',false,'请在终端安装 Codex CLI\nnpm install -g @openai/codex@latest\n安装后点击右上角刷新。')
+  else if(r.reason==='cli')connection('CLI 不可用',false,'请检查 Codex CLI 是否能运行并刷新。'+r.detail)
+  else if(!r.ok)connection('需要登录',false,'请在终端运行\ncodex login\n选择 ChatGPT 登录后刷新。')
   else{
    if(!$('#status.online'))connection('ChatGPT 已登录',true,r.version)
    if(loadAccount)await refreshAccount()
   }
   return r.ok
- }catch(err){connection('服务未连接',false,err.message);return null}
+ }catch(err){connection('服务未连接',false,'请重新启动 PixFlow 后刷新。'+err.message);return null}
 }
-async function refresh(){
+async function refresh(watch){
  const previous=jobs
- jobs=await api('jobs')
+ if(watch){
+  const {items,total}=await api('jobs/'+encodeURIComponent(watch))
+  const updates=new Map(items.map(j=>[j.id,j]))
+  const merged=[]
+  // Keep submission order when a newer queued job was cancelled before the watched job finished.
+  for(const job of jobs){
+   const update=updates.get(job.id)
+   if(update)updates.delete(job.id)
+   else if(inProgress(job)||job.id===watch||job.requestId===watch)return refresh()
+   merged.push(update||job)
+  }
+  if(merged.length+updates.size!==total)return refresh()
+  jobs=updates.size?[...updates.values(),...merged]:merged
+ }else jobs=await api('jobs')
  if(panel==='settings'&&previous.filter(j=>j.image).length!==jobs.filter(j=>j.image).length)refreshStorageUsage()
  await refreshStyleWarnings()
- $('#count').textContent=jobs.filter(j=>['running','waiting'].includes(j.state)).length+tasks.length
+ $('#count').textContent=jobs.filter(inProgress).length+pendingCount()
  showTokens()
  if(['queue','history'].includes(panel))list()
 }
@@ -2922,7 +3788,7 @@ function showTokens(){
  if(!info)return
  const text=(runAttempts.length?'本次合计 ':'最近任务 ')+info.label+'\n'+info.detail
  if(el.textContent!==text)el.textContent=text
- el.title='Codex 会话用量，包含缓存输入。图像工具内部用量未单独返回。'
+ el.title=records.some(j=>j.provider==='api')?'用量由 API 服务返回，以服务账单为准。':'Codex 会话用量，包含缓存输入。图像工具内部用量未单独返回。'
 }
 function isGif(src){return typeof src==='string'&&(src.startsWith('data:image/gif;')||src.endsWith('.gif'))}
 // ImageGen edits accept a still frame grid, never the GIF bytes.
@@ -2964,7 +3830,8 @@ function compile(graph,target){
  function text(n,iteration=0,terms){
  if(!n)return ''
  if(n.k==='describe'||n.k==='extract')checkAnalysis(n.text,n.id)
- if(n.k==='describe'&&!n.text.trim())throw Object.assign(Error('请先反推提示词或填写画面内容'),{nodeId:n.id})
+  if(n.k==='describe'&&!n.text.trim())throw Object.assign(Error(n.describeMode==='UI 复刻'?
+   '请先在「UI 复刻」节点点「反推提示词」或手动填写内容':'请先反推提示词或填写画面内容'),{nodeId:n.id})
  if(n.k==='extract'&&n.styleSourceKey)terms.styles.set(n.id,n.styleSourceKey)
  if(n.k==='extract'&&!n.text.trim())throw Object.assign(Error('请先点击提取风格或填写风格词'),{nodeId:n.id})
  const read=nodeDefs[n.k].read
@@ -3000,9 +3867,10 @@ function compile(graph,target){
  function invalid(message,source){
   throw Object.assign(Error(round+message),{nodeId:n.id,sourceId:source?.id})
  }
- const rebuild=isRebuild(n)
- const refs=inputs(n,rebuild?0:2).concat(promptReferences(graph,n,iteration))
- const {ui,ratioFrom,ratio:selectedRatio}=generatorSpec(graph,n,refs.length>0)
+ const rebuild=isRebuild(n),resolution=n.k==='resolution'
+ const refs=inputs(n,rebuild||resolution?0:2).concat(promptReferences(graph,n,iteration))
+ const {ui,ratioFrom,ratio:selectedRatio,recreate,originalDesign,draft,draftMode}=generatorSpec(graph,n,refs.length>0)
+ if(recreate&&uiRecreationInputs(graph,n).length>1)invalid('请只连接一份 UI 复刻稿到提示词端口')
  if(rebuild&&!refs.length)invalid('请连接待修复图')
  const edits=[]
  if(n.mode=='编辑'&&!refs.length)invalid('编辑模式需要参考图')
@@ -3011,12 +3879,16 @@ function compile(graph,target){
   const ref=previewSource(graph,input)
   if(ref.k==='album'){
    if(!ref.images?.length)invalid('请先选择批量图片',ref)
-   if(input.k!=='view')return [ref.images]
+   if(input.k!=='view'){
+    const src=albumSlots(ref)[iteration]
+    if(!src)invalid('请补上「'+(ref.title||'批量图片')+'」的第 '+(iteration+1)+' 张图',ref)
+    return [src]
+   }
    return [albumSelection(ref,previewRoot(graph,input))]
   }
   const edited=input.edit||input.pinned?input:ref
-  if(!ratioOnly&&ref.src&&ref.requiredEdit==='repaint'&&!ref.edit?.items.length)invalid('请在原图点「编辑」，添加标注并填写要求后点「应用」',ref)
-  if(!ratioOnly&&ref.src&&ref.requiredEdit==='expand'&&(!ref.edit||!expansionPlan(ref.edit.w,ref.edit.h,ref.edit.box)))invalid('请在原图点「编辑」，向外拖动画布边或角后点「应用」',ref)
+  if(!resolution&&!ratioOnly&&ref.src&&ref.requiredEdit==='repaint'&&!ref.edit?.items.length)invalid('请在原图点「编辑」，添加标注并填写要求后点「应用」',ref)
+  if(!resolution&&!ratioOnly&&ref.src&&ref.requiredEdit==='expand'&&(!ref.edit||!expansionPlan(ref.edit.w,ref.edit.h,ref.edit.box)))invalid('请在原图点「编辑」，向外拖动画布边或角后点「应用」',ref)
   if((edited.edit||edited.pinned)&&!cropOnly(edited.edit)){
    if(!edited.src)invalid('编辑节点缺少原图',edited)
    if(!ratioOnly&&edited.edit)edits.push(editPrompt(edited.edit,sources.length+1))
@@ -3024,7 +3896,8 @@ function compile(graph,target){
   }
   if(!ratioOnly&&ref.k==='ref'&&referenceRoles.includes(ref.role)&&ref.role!==defaultRole){
    const role='参考图 '+(sources.length+1)+' 仅用于'+ref.role+'参考'
-   if(ref.role==='UI 布局'&&ui?.preserve)layoutRoles.push('参考图 '+(sources.length+1)+' 保留原文并参考 UI 模块层级、栅格、间距、对齐和尺寸比例。')
+   if(ref.role==='UI 布局'&&recreate)layoutRoles.push(role+'，仅核对与原稿对应的布局和可辨原文，不合并其他图的内容。')
+   else if(ref.role==='UI 布局'&&ui?.preserve)layoutRoles.push('参考图 '+(sources.length+1)+' 保留原文并参考 UI 模块层级、栅格、间距、对齐和尺寸比例。')
    else if(ref.role==='UI 布局')layoutRoles.push(role+'，仅参考模块层级、栅格、间距、对齐和尺寸比例，不复制原图文案、品牌、配色或图像。')
    else roles.push(role)
   }
@@ -3050,7 +3923,7 @@ function compile(graph,target){
    return [ref.id]
   }
   if(ref.k==='recent'){
-   const count=rebuild||input.k==='view'?1:Number(ref.last??1)
+   const count=rebuild||resolution||input.k==='view'?1:Number(ref.last??1)
    const recent=recentImages(count)
    if(recent.length!==count)invalid('历史图片数量不足',ref)
    return recent
@@ -3061,7 +3934,7 @@ function compile(graph,target){
  for(const input of refs)sources.push(...imageInputs(input))
  const batchItem=(src,i)=>Array.isArray(src)?src[i%src.length]:src
  const batchSources=sources.map(src=>batchItem(src,iteration))
- return nodeDefs[n.k].build(n,{ui,sources,edits,roles,layoutRoles,selectedRatio,ratioFrom,iteration,batchSources,invalid,inputs,portText,imageInputs,find,batchItem})
+ return nodeDefs[n.k].build(n,{ui,recreate,originalDesign,draft,draftMode,sources,edits,roles,layoutRoles,selectedRatio,ratioFrom,iteration,batchSources,invalid,inputs,portText,imageInputs,find,batchItem})
  }
  graph.ns.filter(n=>isGenerator(n)&&(target==null||n.id==target)).forEach(walk)
  if(!plan.length&&graph.ns.some(isGenerator))throw Error('没有需要生成的节点，请检查执行方式')
@@ -3124,12 +3997,29 @@ function saveRun(key,record){
   tx.onabort=()=>reject(Error('无法保存运行进度，已暂停提交'))
  })
 }
-async function waitForJob(requestId,update){
+let cancellation
+function stopWorkflow(){
+ if(!runningTab)return
+ const first=!stop
+ stop=true
+ if(first&&db&&sessionStorage.flowRun){
+  const token=JSON.parse(sessionStorage.flowRun)
+  sessionStorage.flowRun=JSON.stringify({...token,stopped:true})
+ }
+ // The POST may still be in flight. waitForJob calls us again once the ID is known.
+ if(current&&!cancellation)cancellation=api('cancel',{id:current}).then(()=>null,err=>err)
+ return cancellation
+}
+async function waitForJob(requestId,update,onImage,onResolutionPreview){
  // A reload can interrupt the POST response before the server returns its job ID.
  const lookupUntil=Date.now()+10000
+ let cancelError
  while(true){
-  try{await refresh()}
+  // Check the final job state after a cancellation race before reporting a failure.
+  const failure=stop&&await stopWorkflow()
+  try{await refresh(current||requestId)}
   catch(err){
+   if(failure)throw Error('已停止后续提交，取消当前任务失败 · '+failure.message+'，无法确认状态 · '+err.message)
    if(stop||!(err instanceof TypeError))throw err
    update('等待服务重连')
    await new Promise(resolve=>setTimeout(resolve,2000))
@@ -3143,12 +4033,27 @@ async function waitForJob(requestId,update){
   if(!job)throw Error('未找到原任务，请检查队列和历史记录')
   current=job.id
   if(job.state!='waiting'&&job.state!='running')return job
-  if(stop)await api('cancel',{id:current})
-  else if(job.state=='running'){
+  if(job.image)onImage?.(job)
+  else if(onResolutionPreview&&!job.resolutionPreview&&!stop)onResolutionPreview(null)
+  if(job.image){
+   update(job.msg||'图片已就绪',undefined,'done')
+  }else if(stop){
+   if(failure&&!job.saving&&!cancelError){
+    cancelError=failure
+    toast('已停止后续提交，取消当前任务失败 · '+failure.message)
+   }
+   if(!cancellation)continue
+   update(cancelError?'等待当前任务结束':'正在停止')
+  }else if(job.resolutionPreview&&onResolutionPreview){
+   const p=job.resolutionPreview
+   onResolutionPreview(p)
+   const all=p.grid[0]*p.grid[1]
+   update(tileStatus(p),undefined,'busy',p.received===all?null:Math.round(100*p.received/all))
+  }else if(job.state=='running'){
    const elapsed=Math.max(0,Math.floor((Date.now()-(job.startedAt??job.time))/1000))
    update(job.msg||'生成中',elapsed)
-  }else update(job.msg||'排队中')
-  await new Promise(resolve=>setTimeout(resolve,1000))
+  }else update(job.msg||'排队中',undefined,'waiting')
+  await new Promise(resolve=>setTimeout(resolve,job.resolution?350:1000))
  }
 }
 function resolveSource(src,results){
@@ -3194,26 +4099,35 @@ async function prepareTaskSources(graph,plan){
 function generationKey(task,settings,hashes){
  const {prompt,alpha,gif,localGif}=task
  const inputs=[prompt,alpha,gif,localGif,settings.model,settings.effort,settings.imageModel,hashes]
+ if(settings.provider==='api')inputs.push(['api',settings.apiRevision])
  if(task.outputSize)inputs.push({requestedSize:task.outputSize})
  if(task.targetRatio)inputs.push(task.targetRatio)
  if(task.uiSource&&task.referenceRatio)inputs.push('referenceRatio')
  if(task.rebuild)inputs.push(task.rebuild)
+ if(task.resolution)inputs.push(task.resolution)
  if(task.depthLevels)inputs.push(task.depthLevels)
+ if(task.preserveDetail)inputs.push('preserveDetail')
  if(task.contentReview)inputs.push('contentReview')
  if(task.uiSource)inputs.push(task.uiSource)
  if(task.uiLayout)inputs.push(task.uiLayout)
+ if(task.uiExact)inputs.push(['uiExact',task.uiPlan])
  return sha256(JSON.stringify(inputs))
 }
 // Plans are topological. A missing result invalidates only the slots that consume it.
-async function cachedPlan(graph,plan,settings,target){
- const outputs={},hashes=new Map(),ratios=new Map()
+async function cachedPlan(graph,plan,settings,target,results={}){
+ const outputs=structuredClone(results),hashes=new Map(),ratios=new Map()
+ async function checkImage(src,method){
+  const response=await fetch(src,{method,cache:'no-store'})
+  if(response.status===404)return null
+  if(!response.ok)throw Error('无法检查缓存图片 · '+response.status)
+  return response
+ }
  async function fingerprint(src){
   if(!hashes.has(src)){
    let response
    if(!src.startsWith('data:')){
-    response=await fetch(src,{cache:'no-store'})
-    if(response.status===404)return null
-    if(!response.ok)throw Error('无法检查缓存图片 · '+response.status)
+    response=await checkImage(src,'GET')
+    if(!response)return null
    }
    hashes.set(src,await sourceHash(src,response))
   }
@@ -3232,7 +4146,8 @@ async function cachedPlan(graph,plan,settings,target){
   const inputs=[]
   for(const src of sources)inputs.push(await fingerprint(src))
   if(inputs.includes(null)||cache.key!==await generationKey(task,settings,inputs))continue
-  if(!await fingerprint(view.src))continue
+  // Hash an output only if a later task actually consumes its contents.
+  if(!view.src.startsWith('data:')&&!hashes.has(view.src)&&!await checkImage(view.src,'HEAD'))continue
   task.cached=view.src
   task.cachedOutput=out
   slots[slots.length-1]=view.src
@@ -3248,79 +4163,145 @@ function checkTaskInputs(graph,live,task,iteration){
  if(!n)throw Error('节点已移除，请重新运行工作流')
  if(task.sources.length&&!hasImageInput(live,n,iteration))throw Error('任务中有未连接的图片，请重新运行工作流')
 }
-// Manual retries keep original references and completed slots, but use current prompt and UI ratio edits.
+function runSettings(graph,task){
+ if(config.accessMode==='api'){
+  const profile=apiConfig?.profiles[apiConfig.baseUrl]
+  return {provider:'api',apiRevision:profile?.revision,imageModel:profile?.model||'',textModel:profile?.textModel||''}
+ }
+ const settings=modelValues()
+ if(task.layerIndex!=null)Object.assign(settings,nodeModelSettings(graph.ns.find(n=>n.id===task.id)))
+ return settings
+}
+// Only text and UI aspect ratio edits can be merged into a partially completed batch.
+// A null plan requires an explicit choice between the two complete sets of inputs.
 function retryPlan(saved,live){
  const {graph,results}=saved
  checkRunLinks(graph,live)
- if(saved.tasks[0].layerIndex!=null)return saved.tasks
+ const first=saved.tasks[0]
  const nodes=new Map(live.ns.map(n=>[n.id,n]))
- const ns=graph.ns.map(n=>{
+ const completed=new Map()
+ for(const [id,images] of Object.entries(results)){
+  const outputs=previewIds(graph,+id)
+  images.forEach((image,i)=>completed.set(outputs[i],image))
+ }
+ for(const n of graph.ns){
   const current=nodes.get(n.id)
   if(!current||current.k!==n.k||isGenerator(n)&&current.batch!==n.batch)throw Error('节点或张数已变化，请重新运行工作流')
-  if(isRebuild(n)||hasPromptFields(n.k)||['branch','join','style','extract'].includes(n.k))return current
-  if(isGenerator(n))return {...n,avoid:current.avoid,keep:current.keep,uiRatio:current.uiRatio,uiPixels:current.uiPixels}
-  return n
- })
- const pending=new Map()
- return saved.tasks.map(task=>{
-  const id=task.id
-  if(!pending.has(id)){
-   const batch=compile({...graph,ns},id).filter(t=>t.id===id)
-   pending.set(id,batch.slice(results[id]?.length||0))
+  if(isGenerator(n)){
+   const fields=Object.keys(nodeDefs[n.k].fields()).filter(k=>!['avoid','keep','uiRatio','uiPixels','uiText'].includes(k))
+   if(n.manualRatio!==current.manualRatio||fields.some(k=>JSON.stringify(n[k])!==JSON.stringify(current[k])))return null
   }
-  const next=pending.get(id).shift()
-  if(!next)throw Error('任务顺序已变化，请重新运行工作流')
+  if(completed.has(n.id)){
+   if(current.src!==completed.get(n.id)||current.pinned||current.edit)return null
+   continue
+  }
+  if(n.k==='view'&&!n.pinned&&!current.pinned&&previewRoot(graph,n)!==n)continue
+  if(n.src!==current.src||n.role!==current.role||n.last!==current.last||n.albumIndex!==current.albumIndex||
+     !!n.pinned!==!!current.pinned||JSON.stringify(n.edit)!==JSON.stringify(current.edit)||
+     n.images?.length!==current.images?.length||n.images?.some((src,i)=>src!==current.images[i]))return null
+ }
+ if(saved.settings){
+  const settings=runSettings(live,first)
+  if(Object.keys(settings).some(k=>settings[k]!==saved.settings[k]))return null
+ }
+ if(first.layerIndex!=null)return saved.tasks
+ // Compile in the original scope. A full run must still follow upstream output slots.
+ const ns=graph.ns.map(n=>n.k==='view'?n:nodes.get(n.id))
+ const counts={}
+ const pending=compile({...graph,ns},saved.target).filter(({id})=>{
+  counts[id]=(counts[id]||0)+1
+  return counts[id]>(results[id]?.length||0)
+ })
+ if(pending.length!==saved.tasks.length||pending.some((t,i)=>t.id!==saved.tasks[i].id))throw Error('任务顺序已变化，请重新运行工作流')
+ // “最近生成” can change without a single canvas edit.
+ if(pending.some((t,i)=>t.sources.some((src,j)=>typeof src==='string'&&src!==saved.tasks[i].sources[j])))return null
+ return saved.tasks.map((task,i)=>{
+  const next=pending[i]
   if(next.sources.length!==task.sources.length)return next
-  if(next.referenceRatio===task.referenceRatio&&String(next.targetRatio)===String(task.targetRatio)&&
+  if(next.ratioFrom==null&&next.referenceRatio===task.referenceRatio&&String(next.targetRatio)===String(task.targetRatio)&&
      next.prompt===task.prompt&&next.uiSource===task.uiSource&&next.contentReview===task.contentReview&&
      JSON.stringify(next.styleInputs)===JSON.stringify(task.styleInputs)&&
      JSON.stringify(next.preparationIds)===JSON.stringify(task.preparationIds))return task
-  return {...next,sources:task.sources}
+  return next
  })
 }
 async function run({target,resume=false,recovery=null,owner=active,prepared=null}={}){
  if(runningTab){show('queue');return}
- const btn=$('#run'),idle=btn.innerHTML
+ if(resume&&!owner.retry)return toast('无可继续的失败任务')
+ if(owner.saveTimer)persistTabs(owner)
+ const btn=$('#run')
  const {feedback}=owner
- const saved=recovery||(resume?owner.retry:null)
+ let saved=recovery||(resume?owner.retry:null)
+ if(saved)target=saved.target
  const liveNode=id=>owner.graph.ns.find(n=>n.id==id)
  let {graph,results}=saved||{graph:clone(owner.graph),results:{}}
  let nodeId=saved?saved.tasks[0].id:target??graph.ns.find(isGenerator)?.id
  const runKey=recovery?.key||'running:'+crypto.randomUUID()
  let checkpoint=!!recovery
- let layerName='',layerIndex
+ let layerName='',layerIndex,activeOut
  let usedCodex=false
  let total=0,completed=Object.values(results).flat().length
- function update(label,elapsed){
+ function markReused(out,image,label){
+  const view=liveNode(out)
+  if(!view?.src)return
+  feedback.set(out,view.src===image&&!view.pinned&&!view.edit?
+   {phase:'done',label,percent:100}:{phase:'previous',label:'当前预览与本批次结果不同'})
+ }
+ function update(label,elapsed,phase='busy',actualPercent){
   const batch=Number(graph.ns.find(n=>n.id==nodeId)?.batch)
   const count=results[nodeId]?.length||0
   const suffix=layerName?' · '+psdImageLabel(count,batch,layerName):batch>1?' · '+(count+1)+'/'+batch:''
-  const percent=total?progressPercent(count,batch,elapsed):0
-  feedback.set(nodeId,{phase:'busy',label:label+suffix,percent,elapsed,layerIndex})
+  const realProgress=actualPercent!==undefined
+  const percent=realProgress?actualPercent:phase==='done'?100:phase==='waiting'?undefined:total?progressPercent(count,batch,elapsed):0
+  feedback.set(nodeId,{phase,label:label+suffix,percent,elapsed,layerIndex})
+  if(activeOut!=null&&phase!=='done')feedback.set(activeOut,{phase,label,percent:realProgress?percent:phase==='busy'?progressPercent(0,1,elapsed):undefined,elapsed})
   if(active===owner){paintFeedback();highlightLinks()}
   const overall=total?progressPercent(completed,total,elapsed):0
-  btn.textContent=label+(total>1?' '+(completed+1)+'/'+total:'')+' · '+(elapsed!=null?'预估 ':'')+overall+'%'
+  btn.textContent=label+(total>1?' '+(completed+1)+'/'+total:'')+(realProgress?(percent==null?'':' · '+percent+'%'):' · '+(elapsed!=null?'预估 ':'')+overall+'%')
  }
  runningTab=owner
  stop=false
+ cancellation=null
  $('#toast').hidden=true
  btn.classList.add('busy')
- feedback.clear()
  try{
-  update('检查中')
-  if(!recovery)await refresh()
-  const plan=recovery?recovery.tasks:saved?retryPlan(saved,owner.graph):prepared||compile(graph,target)
-  await checkStyleInputs(owner.graph,recovery?plan.slice(1):plan)
+  if(!resume)update('检查中')
+  if(!recovery){
+   await refresh()
+   if(config.accessMode==='api')await readApiSettings()
+  }
+  let plan=recovery?.tasks||prepared
+  let original=recovery?.original
+  if(resume){
+   plan=retryPlan(saved,owner.graph)
+   if(!plan){
+    if(saved.tasks[0].layerIndex!=null)throw Error('图片或模型已变化，请在 PSD 拆层节点重新生成素材')
+    const restart=await ask('参考图或生成设置已变化。沿用原批次会使用原提示词、原图和原设置继续。按当前画布运行会重新计算并复用有效缓存。','按当前画布运行',undefined,'沿用原批次')
+    if(restart==null||stop)return
+    if(restart){
+     saved=null
+     graph=clone(owner.graph)
+     results={}
+     completed=0
+    }else{
+     plan=saved.tasks
+     original=true
+    }
+   }
+  }
+  plan??=compile(graph,target)
+  if(saved&&!recovery)plan=plan.map(({cached,cachedOutput,...task})=>task)
+  await checkStyleInputs(original?graph:owner.graph,recovery?plan.slice(1):plan)
   await prepareTaskSources(graph,plan)
   const psdRun=plan[0].layerIndex!=null
   if(prepared)graph.ns.find(n=>n.id===target).batch=String(plan.length)
-  const settings=saved?.settings||config
-  const {imageModel=''}=settings
-  const {model='',effort=''}=psdRun&&!recovery?nodeModelSettings(graph.ns.find(n=>n.id===plan[0].id)):settings
-  const requestSettings={model,effort,imageModel}
-  if(!saved&&!psdRun){
+  const requestSettings=saved?.settings||runSettings(graph,plan[0])
+  const {imageModel}=requestSettings
+  const useApi=requestSettings.provider==='api'
+  if(useApi!==(config.accessMode==='api'))throw Error('接入方式已切换，请按当前方式重新运行，未提交新任务。')
+  if(!recovery&&!psdRun){
    update('检查缓存')
-   await cachedPlan(graph,plan,requestSettings,target)
+   await cachedPlan(graph,plan,requestSettings,target,results)
    if(stop)return
   }
   const pending=plan.filter(task=>!task.cached)
@@ -3331,34 +4312,70 @@ async function run({target,resume=false,recovery=null,owner=active,prepared=null
   for(const task of plan)feedback.set(task.id,{phase:'waiting',label:'等待执行'})
   const order=[...new Set(plan.map(task=>task.id))]
   const generators=order.map(id=>graph.ns.find(n=>n.id===id))
+  // Keep previous images and cache keys intact until a replacement has been saved.
+  let overwrite=false
+  for(const {id,batch} of generators){
+   for(const out of previewIds(graph,id).slice(results[id]?.length||0,+batch)){
+    const view=liveNode(out)
+    if(view?.pinned&&!plan.some(task=>task.cachedOutput===out))overwrite=true
+    if(view?.src&&!view.sample)feedback.set(out,{phase:'previous',label:'上次结果'})
+   }
+  }
   if(!recovery&&pending.length){
    update('检查连接')
-   const online=await check(false)
-   if(online==null)throw Error('无法连接 Codex PixFlow 服务，请检查本地服务')
-   if(!online){show('models');throw Error('请先登录 Codex')}
-   if(imageModel&&!imageModels.includes(imageModel)){
-    show('models')
-    throw Error('生图模型已不可用，请重新选择或切换为「跟随 Codex」')
+   const detail=pending.find(task=>task.resolution)
+   if(useApi&&detail)throw Object.assign(Error('「重构分辨率」仅支持 Codex 接入。未提交任务。'),{nodeId:detail.id})
+   const connected=pending.filter(task=>!task.uiPlan)
+   const imageTasks=connected.filter(task=>!task.uiExact)
+   const imageCalls=imageTasks.reduce((count,task)=>count+(task.resolution?.tiles||1),0)
+   if(useApi&&connected.length){
+    const profile=apiConfig?.profiles[apiConfig.baseUrl]
+    if(!profile?.configured||profile.revision!==requestSettings.apiRevision){show('models');throw Error('请先保存 API 配置，或按当前接入方式重新运行')}
+    if(imageTasks.length&&!imageModel){show('models');throw Error('请选择 API 生图模型')}
+    if(pending.some(t=>t.rebuild||t.contentReview||t.uiLayout)&&!profile.textModel){
+     show('models')
+     throw Error('这个流程包含文本处理，请选择 API 调度模型')
+    }
+    await loadApiCapabilities()
+   }else if(connected.length){
+    const online=await check(false)
+    if(!online){show('models');throw Error($('#status').title)}
+    if(imageTasks.length&&imageModel&&!imageModels.includes(imageModel)){
+     show('models')
+     throw Error('生图模型已不可用，请重新选择或切换为「跟随 Codex」')
+    }
    }
    const readings=pending.filter(t=>t.rebuild==='depthImage').length
    if(readings&&!depthAvailable)throw Error('画质重建需要最新版 Mac 应用和 Pillow，请完全退出后重新打开')
    const reviews=pending.filter(t=>t.contentReview).length
    if(reviews&&!contentReviewAvailable)throw Error('当前服务不支持内容检查，请完全退出后打开最新版 PixFlow')
-   if(!uiLayoutAvailable&&pending.some(t=>t.uiSource))throw Error('当前服务不支持 UI 规划，请完全退出后打开最新版 PixFlow')
-   const unavailable=pending.find(task=>task.gif&&!(task.localGif?localGifAvailable:gifAvailable))
+   if(!useApi&&!uiLayoutAvailable&&pending.some(t=>t.uiSource))throw Error('当前服务不支持 UI 规划，请完全退出后打开最新版 PixFlow')
+   const unavailable=pending.find(task=>task.gif&&!(useApi||task.localGif?localGifAvailable:gifAvailable))
    if(unavailable)throw Object.assign(Error(unavailable.localGif?'本地合成需要 Pillow，请安装后重启应用':'当前 CLI 不支持 GIF 直出，请选择本地合成'),{nodeId:unavailable.id})
    if(stop)return
-   if(generators.some(n=>previewIds(graph,n.id).some(id=>liveNode(id)?.pinned))&&
-      !await ask('重新生成会覆盖已编辑的预览。只想使用编辑数据时，请在下游 ImageGen 点击生成。','覆盖预览'))return
-   if(pending.length>1||psdRun){
-    const calls=[...new Set(pending.map(t=>t.id))]
+   if(overwrite&&!await ask('重新生成会覆盖已编辑的预览。只想使用编辑数据时，请在下游 ImageGen 点击生成。','覆盖预览'))return
+   if(useApi&&connected.length){
+    const service=apiConfig.baseUrl?new URL(apiConfig.baseUrl).host:'OpenAI 官方'
+    const textSteps=reviews+readings+pending.filter(t=>t.uiLayout).length
+    const action=connected.some(task=>task.uiExact)?
+     (imageTasks.length?'生成 '+imageTasks.length+' 张':'不调用生图，只规划版面')+(textSteps?'，最多 '+textSteps+' 次文本处理':''):
+     '生成 '+imageTasks.length+' 张'+(textSteps?'，另有最多 '+textSteps+' 次文本处理':'')
+    if(!await ask('通过 '+service+' '+action+'。由该 API 单独计费。',imageTasks.length?'使用 API 生成':'规划版面'))return
+   }else if(connected.length&&(connected.length>1||imageCalls>1||psdRun||connected.some(t=>t.uiExact))){
+    const calls=[...new Set(connected.map(t=>t.id))]
     const multiple=calls.length>1
-    let title='本次工作流将调用 Codex '+pending.length+' 次'
-    if(multiple)title='是否按顺序连续生成？ImageGen '+calls.map(id=>'#'+id).join(' → ')+'，共调用 Codex '+pending.length+' 次'
+    let title='本次工作流将调用 Codex '+imageCalls+' 次'
+    if(multiple)title='是否按顺序连续生成？ImageGen '+calls.map(id=>'#'+id).join(' → ')+'，共调用 Codex '+imageCalls+' 次'
     const layouts=pending.filter(t=>t.uiLayout).length
     const steps=[reviews&&reviews+' 次内容检查',readings&&readings+' 次滤镜、明亮度与文字识别',layouts&&'最多 '+layouts+' 次布局规划'].filter(Boolean)
-    if(steps.length)title='ImageGen 生成 '+pending.length+' 张，另需 '+steps.join('、')+'。是否继续？'
+    if(steps.length)title=(imageCalls?'ImageGen '+(detail?'调用 '+imageCalls+' 次':'生成 '+imageTasks.length+' 张')+'，另需 ':'不调用生图，仅需 ')+steps.join('、')+'。是否继续？'
     if(psdRun)title='生成 PSD 素材将调用 ImageGen '+plan.length+' 次'
+    if(detail){
+     const extra=imageTasks.reduce((n,t)=>n+(t.resolution?2*(t.resolution.tiles-1):0),0)
+     const retry='只有共边不合才重试当前块，最多追加 2 次；本次最多 '+(imageCalls+extra)+' 次生图。回图齐全就合成。'
+     if(imageTasks.length===1&&connected.length===1)title='每块先调用 Codex 一次，共 '+imageCalls+' 次。'+retry
+     else title+='。分块任务中，'+retry
+    }
     if(psdRun)update('等待确认生成')
     if(!await ask(title,multiple?'连续生成':'继续运行'))return
    }
@@ -3377,31 +4394,30 @@ async function run({target,resume=false,recovery=null,owner=active,prepared=null
     log()
     for(const gen of missing)syncPreviews(g,liveNode(gen.id))
     graph=snap()
+    draw()
    }
-   const keep=new Set(plan.filter(t=>t.cached).map(t=>t.cachedOutput))
-   for(const generator of generators){
-    // Keep previous previews until reconstruction saves a new image.
-    if(isRebuild(generator))break
-    const {id,batch}=generator
-    for(const out of previewIds(graph,id).slice(0,batch)){
-     const view=liveNode(out)
-     if(view&&!view.pinned&&!keep.has(out)&&owner.graph.links.some(([a,b])=>a===id&&b===out))Object.assign(view,{src:'',sample:false,results:[]})
-    }
-   }
-   if(active===owner)draw()
-   else persistTabs(owner)
   }else if(saved){
    for(const [id,images] of Object.entries(results)){
     if(images.length===+graph.ns.find(n=>n.id===+id).batch)feedback.set(+id,{phase:'done',label:'已完成',percent:100})
-    for(const out of previewIds(graph,+id).slice(0,images.length))feedback.set(out,{phase:'done',label:'已完成',percent:100})
+    const outputs=previewIds(graph,+id)
+    images.forEach((image,i)=>markReused(outputs[i],image,'已完成'))
    }
   }
-  owner.retry=null
   tasks=plan.slice()
+  if(!psdRun){
+   const slots=new Map()
+   for(const task of tasks){
+    const slot=slots.get(task.id)??(results[task.id]?.length||0)
+    slots.set(task.id,slot+1)
+    const id=previewIds(graph,task.id)[slot]
+    if(id!=null)feedback.set(id,{phase:'waiting',label:'排队中'})
+   }
+  }
   const ratios=new Map()
   while(tasks.length&&!stop){
    const task=tasks.shift(),refs=[],directions=[],hashes=[]
    nodeId=task.id
+   activeOut=psdRun?undefined:previewIds(graph,task.id)[results[task.id]?.length||0]
    if(psdRun){
     const layout=liveNode(nodeId)?.psd
     if(layout?.id!==task.layoutId)throw Error('拆层方案已变化，已停止生成')
@@ -3413,18 +4429,19 @@ async function run({target,resume=false,recovery=null,owner=active,prepared=null
     const out=task.cachedOutput
     images.push(task.cached)
     completed++
-    feedback.set(out,{phase:'done',label:'已复用缓存',percent:100})
+    markReused(out,task.cached,'已复用缓存')
     if(images.length===+graph.ns.find(n=>n.id===nodeId).batch){
      const count=plan.filter(t=>t.id===nodeId&&t.cached).length
      feedback.set(nodeId,{phase:'done',label:'已完成 · 复用 '+count+' 张',percent:100})
     }
     continue
    }
-   usedCodex=true
+   usedCodex||=!useApi&&!task.uiPlan
    const reconnect=recovery&&task===plan[0]
    const requestId=reconnect?recovery.requestId:crypto.randomUUID()
    if(reconnect){
     current=recovery.jobId||''
+    if(recovery.stopped)stopWorkflow()
     update('恢复任务')
    }else{
     if(recovery&&task.rebuild==='depthImage'&&!await ensureDepthModel())return
@@ -3442,7 +4459,7 @@ async function run({target,resume=false,recovery=null,owner=active,prepared=null
      }
      if(!psdRun)hashes.push(await sourceHash(src,blob))
      const gif=isGif(src)
-     if(task.rebuild&&gif)throw Error('画质重建仅支持静态图')
+     if((task.rebuild||task.resolution)&&gif)throw Error((task.resolution?'重构分辨率':'画质重建')+'仅支持静态图')
      if(blob&&!gif)src=await read(blob)
      // A reconstruction source may be an upstream result that only exists now.
      if(task.rebuild)targetRatio=await imageTargetRatio(src)
@@ -3463,54 +4480,86 @@ async function run({target,resume=false,recovery=null,owner=active,prepared=null
     update('提交中')
     if(!psdRun)task.key=await generationKey(task,requestSettings,hashes)
     if(db){
-     await saveRun(runKey,{requestId,tabId:owner.id,graph,results,tasks:[task,...tasks],attempts:owner.attempts,settings:requestSettings})
+     await saveRun(runKey,{requestId,tabId:owner.id,graph,results,tasks:[task,...tasks],attempts:owner.attempts,settings:requestSettings,target,original})
      checkpoint=true
      if(stop)break
-     sessionStorage.flowRun=JSON.stringify({key:runKey,requestId})
     }
-    await checkStyleInputs(owner.graph,[task])
+    await checkStyleInputs(original?graph:owner.graph,[task])
+    if(stop)break
     checkTaskInputs(graph,owner.graph,task,results[task.id]?.length||0)
-    const payload={...task,...requestSettings,targetRatio,key:undefined,referenceRatio:undefined,styleInputs:undefined,requestId,prompt:[task.prompt,...directions].join('\n'),sources:undefined,refs}
+    const workflow={tabId:owner.id,name:[...graph.name].slice(0,256).join(''),nodeId:task.id}
+    const payload={...task,...requestSettings,workflow,targetRatio,key:undefined,referenceRatio:undefined,styleInputs:undefined,uiChecks:undefined,requestId,prompt:[task.prompt,...directions].join('\n'),sources:undefined,refs}
+    if(db)sessionStorage.flowRun=JSON.stringify({key:runKey,requestId})
     try{
      const submitted=await api('run',payload)
      current=submitted.id
+     owner.retry=null
     }catch(err){
      if(!(err instanceof TypeError))throw err
      update('提交响应中断，正在查找任务')
     }
-    if(db&&current)sessionStorage.flowRun=JSON.stringify({key:runKey,requestId,jobId:current})
+    if(db&&current&&!stop)sessionStorage.flowRun=JSON.stringify({key:runKey,requestId,jobId:current})
    }
-   const j=await waitForJob(requestId,update)
+   let shownImage
+   const outputWarning=job=>job.resolution?.tiles?
+    (job.resolution.resourceLimited?'超过安全像素上限，已等比缩小':''):job.warning
+   function showResult(job,label){
+    if(task.resolution)clearResolutionPreview(owner,job.image)
+    const out=activeOut
+    const view=liveNode(out)
+    const detail=job.historyError||job.sizeWarning||(job.resolution?outputWarning(job):'')
+    const imageFeedback={phase:'done',label,detail,jobId:job.id,percent:100}
+    let result
+    if(view?.k=='view'&&owner.graph.links.some(([a,b])=>a===task.id&&b===out)){
+     if(shownImage!==job.image){
+      view.generationCache=task.key&&!job.sizeWarning&&!job.resolution?.degraded?{key:task.key,image:job.image}:null
+      result=Object.assign(view,{src:job.image,sample:false,results:[],edit:null,pinned:false})
+      shownImage=job.image
+     }
+     feedback.set(out,imageFeedback)
+    }
+    return {result,imageFeedback}
+   }
+   const j=await waitForJob(requestId,update,job=>{
+    if(shownImage===job.image||psdRun)return
+    const {result}=showResult(job,task.resolution?'已合成完毕':'已收到图片')
+    if(result){
+     if(active===owner)draw(true,result)
+     else persistTabs(owner)
+    }
+   },task.resolution?progress=>{
+    if(!progress){clearResolutionPreview(owner,null,'本次未合成');return}
+    liveResolutionPreviews.set(owner,{out:activeOut,progress})
+    if(resolutionViewer?.id===progress.id)resolutionViewer.update(progress)
+   }:null)
    taskFinished(owner,j)
    current=''
-   owner.attempts.push({nodeId:task.id,usage:j.usage,usagePartial:j.usagePartial})
+   owner.attempts.push({nodeId:task.id,usage:j.usage,usagePartial:j.usagePartial,...(j.provider==='api'?{provider:'api'}:{})})
    if(j.state=='cancel'){stop=true;break}
    if(j.state!='done'||!j.image){
-    owner.retry={tasks:[task,...tasks],results,graph,settings:requestSettings}
+    owner.retry={jobId:j.id,tasks:[task,...tasks],results,graph,settings:requestSettings,target}
     throw Error(jobError(j)||'未收到生成图片')
    }
-   if(j.sizeWarning||j.warning)toast(j.sizeWarning||j.warning)
+   if(!j.historyError&&(j.sizeWarning||outputWarning(j)))toast(j.sizeWarning||outputWarning(j))
    const images=results[task.id]??=[]
    images.push(j.image)
    completed++
-   const imageFeedback={phase:'done',label:j.sizeWarning?'已保存原图':'已完成',detail:j.sizeWarning,percent:100}
+   const outputSize=j.resolution?.outputSize
+   const resultLabel=j.resolution?.tiles?'已合成完毕':outputSize?'已放大 · '+outputSize.join(' × '):j.sizeWarning?'已保存原图':'已完成'
+   let {result,imageFeedback}=showResult(j,resultLabel)
    if(images.length==graph.ns.find(n=>n.id==task.id).batch){
-    feedback.set(task.id,task.rebuild?imageFeedback:{phase:'done',label:psdRun?'素材已完成 · '+images.length+' 张':'已完成',percent:100})
+    feedback.set(task.id,task.rebuild||task.resolution?imageFeedback:{phase:'done',label:psdRun?'素材已完成 · '+images.length+' 张':'已完成',percent:100})
    }
    if(psdRun){
-    const layout=liveNode(task.id)?.psd
+    result=liveNode(task.id)
+    const layout=result?.psd
     if(layout?.id!==task.layoutId)throw Error('拆层方案已变化，已生成的素材可在历史查看')
     layout.layers[task.layerIndex].image=j.image
    }
-   const out=previewIds(graph,task.id)[images.length-1]
-   if(liveNode(out)?.k=='view'&&owner.graph.links.some(([a,b])=>a===task.id&&b===out)){
-    liveNode(out).generationCache=task.key&&!j.sizeWarning?{key:task.key,image:j.image}:null
-    Object.assign(liveNode(out),{src:j.image,sample:false,results:[],edit:null,pinned:false})
-    feedback.set(out,imageFeedback)
-   }
-   if(active===owner)draw()
+   if(active===owner)draw(true,result)
    else persistTabs(owner)
   }
+  owner.retry=null
   if(stop&&feedback.get(nodeId)?.phase!='done')feedback.set(nodeId,{phase:'cancel',label:layerName?'已停止 · 已完成 '+completed+'/'+total+' 张':'已停止'})
   if(!stop&&hits)toast('已复用 '+hits+' 张缓存，生成 '+pending.length+' 张')
   else if(!stop&&psdRun)toast('PSD 素材已生成')
@@ -3521,12 +4570,19 @@ async function run({target,resume=false,recovery=null,owner=active,prepared=null
   const failed=liveNode(err.nodeId??nodeId)
   if(failed){
    feedback.set(failed.id,failure)
-   if(active===owner&&narrow.matches)focusNode(failed)
+   if(active===owner)requestAnimationFrame(()=>revealError(failed))
    if(active!==owner)toast(owner.graph.name+' · '+detail)
   }else toast(detail.slice(0,150))
+  if(activeOut!=null)feedback.set(activeOut,liveNode(nodeId)?.k==='resolution'&&liveNode(activeOut)?.src?
+   {...failure,label:'本次未合成 · 下方为上次结果'}:failure)
   if(err.sourceId!=null)feedback.set(err.sourceId,failure)
  }finally{
-  for(const [id,state] of feedback)if(['busy','waiting'].includes(state.phase))feedback.delete(id)
+  clearResolutionPreview(owner,null,stop?'已停止，未合成新图':'本次未合成')
+  for(const [id,state] of feedback)if(['busy','waiting'].includes(state.phase)){
+   const view=liveNode(id)
+   if(view?.k==='view'&&view.src&&!view.sample)feedback.set(id,{phase:'previous',label:'上次结果'})
+   else feedback.delete(id)
+  }
   if(checkpoint){
    const tx=db.transaction('flows','readwrite')
    tx.objectStore('flows').delete(runKey)
@@ -3539,29 +4595,51 @@ async function run({target,resume=false,recovery=null,owner=active,prepared=null
   runningTab=null
   current=''
   btn.classList.remove('busy')
-  btn.innerHTML=idle
+  renderRunAction()
   paintFeedback()
   transform()
   if((active===owner&&owner.retry)||panel=='queue')show('queue')
   else refresh().catch(err=>connection('服务未连接',false,err.message))
   if(usedCodex)refreshAccount()
+  if(config.accessMode==='api')readApiSettings().catch(()=>{})
  }
 }
-$('#run').onclick=()=>run()
+function primaryAction(graph){
+ if(!graph.ns.length)return {label:'从模板开始',icon:'nodes',execute:()=>show('flows')}
+ const view=localExportView(graph)
+ if(view){
+  const ref=graph.ns.find(n=>n.k==='ref')
+  if(!view.src&&!view.sample)return {label:'选择原图',icon:'upload',execute:()=>choose('image/*',file=>upload([file],ref))}
+  const format=isGif(view.src)?'GIF':view.format
+  return {label:'下载 '+format,icon:'download',execute:()=>downloadPreview(view)}
+ }
+ return {label:'运行工作流',title:graph.ns.some(n=>n.k==='resolution')?'执行工作流中的生成与处理':'执行全部 ImageGen 节点',icon:'play',execute:()=>run()}
+}
+function renderRunAction(){
+ if(runningTab)return
+ const button=$('#run'),action=primaryAction(g)
+ button.innerHTML=icon(action.icon)+esc(action.label)+' <kbd>⌘ ↵</kbd>'
+ button.title=action.title||action.label
+}
+async function downloadPreview(n){
+ try{await output(n,await previewFile(n))}catch(err){toast(err.message)}
+}
+$('#run').onclick=()=>runningTab?show('queue'):primaryAction(g).execute()
 function usageRow(key,value){
  return '<div><dt>'+esc(key)+'</dt><dd>'+esc(value)+'</dd></div>'
 }
 function jobTokens(job){
- if((!prefs.tokens&&!prefs.prices)||job.localClean||!['done','error','cancel'].includes(job.state))return ''
- const image='<details class="job-usage image-rates"><summary>GPT Image 2<strong>参考单价</strong></summary><div></div></details>'
+ if((!prefs.tokens&&!prefs.prices)||job.localClean||job.resolution?.mode==='local'||!['done','error','cancel'].includes(job.state))return ''
+ const image=job.provider==='api'?'':'<details class="job-usage image-rates"><summary>GPT Image 2<strong>参考单价</strong></summary><div></div></details>'
  const card=body=>'<div class="job-meter">'+body+(prefs.prices?image:'')+'</div>'
  const info=tokenSummary([job])
 
  const section=(title,total,body)=>'<details class="job-usage"><summary>'+title+'<strong>'+esc(total)+'</strong></summary>'+body+'</details>'
  const steps=job.usageSteps||[]
  const breakdown=steps.length>1?'<dl class="copyable">'+steps.map(step=>usageRow(step.stage,step.tokens==null?'未返回':step.tokens.toLocaleString('zh-CN')+' Token')).join('')+'</dl>':''
- const usage=!prefs.tokens?'':section('用量',info.label,breakdown+(info.metrics?'<dl class="copyable">'+info.metrics.map(([key,value])=>usageRow(key,value)).join('')+'</dl>':'<p>Codex 未返回用量，无法估价</p>')+
+ const usage=!prefs.tokens?'':section('用量',info.label,breakdown+(info.metrics?'<dl class="copyable">'+info.metrics.map(([key,value])=>usageRow(key,value)).join('')+'</dl>':'<p>'+ (job.provider==='api'?'API 服务未返回用量':'Codex 未返回用量，无法估价')+'</p>')+
   (job.usagePartial?'<p>部分步骤未返回用量</p>':''))
+ if(job.provider==='api')return card(usage+'<p>API 费用以对应服务账单为准</p>')
  if(!prefs.prices||!job.usage)return card(usage)
  if(steps.some(step=>step.usage)){
   const title=job.usagePartial?'已知 Codex API 估价':'Codex API 估价'
@@ -3643,37 +4721,78 @@ function jobError(j){
  return j.msg||''
 }
 function jobMessage(j){
- const message=jobError(j)||[j.sizeWarning,j.warning].filter(Boolean).join(' · ')
+ const warning=j.resolution?.tiles?(j.resolution.resourceLimited?'超过安全像素上限，已等比缩小':''):j.warning
+ const message=jobError(j)||[j.sizeWarning,warning].filter(Boolean).join(' · ')
  if(!message)return ''
  const original=j.state==='error'&&j.msg&&message!==j.msg?
   '<details><summary>原始错误</summary><p class="copyable">'+esc(j.msg)+'</p></details>':''
  return '<div class="job-message"><p class="copyable">'+esc(message)+'</p>'+original+'</div>'
 }
-function jobMarkup(j){
+function inProgress(j){return j.state==='running'||j.state==='waiting'}
+function pendingCount(){return stop?0:tasks.filter(task=>!task.cached).length}
+function visibleJobs(items,queue,retries,query='',state=''){
+ if(queue)return items.filter(j=>inProgress(j)||j.historyError||retries.has(j.id))
+ return items.filter(j=>['done','error','cancel'].includes(j.state)&&(!state||state===j.state)&&
+  (!query||[j.workflow?.name,j.workflow&&'#'+j.workflow.nodeId,j.prompt,j.image,j.rebuildStyle,j.originalText,j.revised,jobError(j),j.historyError,j.state==='error'?j.msg:null]
+   .some(value=>value?.toLowerCase().includes(query))))
+}
+function jobMarkup(j,{managed=false,retry=false,linked=false}={}){
  const date=new Date(j.time).toLocaleString('zh-CN',{hour12:false})
  const state={running:j.localClean?'修复中':'生成中',waiting:'等待中',error:'失败',cancel:'已取消'}[j.state]
- const active=['running','waiting'].includes(j.state)
- const image=j.image?'<button class="thumb" data-act="open" aria-label="放大预览 '+date+'"><img loading="lazy" alt="" src="'+esc(j.image)+'"></button>':''
+ const active=inProgress(j)
+ const image=j.image?'<button class="thumb" data-act="open" aria-label="放大预览 '+date+'"><img data-loading loading="lazy" alt="" src="'+esc(j.image)+'"></button>':''
  const symbol=image?'':'<span class="task-symbol">'+icon(j.gif?'film':'image')+'</span>'
  const format=j.localClean?'本地去脏':j.gif?'GIF 动图':j.image?esc(j.image.split('.').pop().toUpperCase()):'图片'
  const badge=state?'<span class="task-state">'+state+'</span>':''
+ const origin=j.workflow?'<span>'+esc(j.workflow.name)+'</span><b>#'+esc(j.workflow.nodeId)+'</b>':''
+ const title=linked?'<button class="job-origin" data-act="locate" title="定位到画布节点">'+origin+icon('search')+'</button>':
+  origin?'<div class="job-origin">'+origin+'</div>':''
+ const problem=j.historyError?'<div class="history-problem"><p class="copyable">'+esc(j.historyError)+'</p>'+
+  btn('saveHistory','重试保存记录','save')+(j.image?btn('folder','打开所在目录','folder'):'')+'</div>':''
+ const control=retry?btn('retry',j.resolution?.tiles?'重新生成全部 '+j.resolution.tiles+' 块':'从失败任务继续','play'):active&&!managed?btn('cancel','停止任务','stop'):''
+ const snippet=esc((j.prompt||format).trim().slice(0,100))
+ return '<div class="job-item" data-id="'+esc(j.id)+'" data-state="'+esc(j.state)+'">'+title+image+
+  '<details class="history-info"><summary title="任务详情">'+symbol+'<span class="job-heading"><strong>'+snippet+'</strong><span>'+format+badge+'</span>'+
+  '<time data-time="'+Number(j.time)+'" title="'+date+'">'+relativeTime(j.time,Date.now())+'</time></span></summary>'+
+  '</details>'+control+problem+'</div>'
+}
+function jobProvider(job){
+ return job.provider==='api'?'<div class="job-spec"><span>API 接入</span>'+esc(job.imageModel||'')+'</div>':''
+}
+function jobDetail(j){
+ const active=inProgress(j)
  const gif=j.gif?'<div class="job-spec"><span>合成方式</span>'+(j.localGif?'本地合成':'Codex 直出')+'</div><div class="job-spec"><span>帧参数</span>'+esc(j.gif.frame_count)+' 帧 · '+esc(j.gif.frame_duration_ms)+' ms/帧</div>':''
- const prompt='<div class="job-prompt"><span>'+(j.localClean?'修复参数':'提示词')+'</span><p class="copyable">'+esc(j.prompt)+'</p></div>'
+ const origin=jobProvider(j)
+ const prompt='<div class="job-prompt"><span>'+(j.localClean?'修复参数':j.resolution?'放大参数':'提示词')+'</span><p class="copyable">'+esc(j.prompt)+'</p></div>'
+ const refs=Number.isInteger(j.referenceCount)?'<div class="job-spec"><span>提交参考图</span>'+j.referenceCount+' 张</div>':''
+ const ui=jobUiLabel(j)
+ const scale=j.resolution
+ const dimensions=scale?.sourceSize?'<div class="job-spec"><span>原图'+(scale.outputSize?' → 输出':'')+'</span>'+
+  esc(scale.sourceSize.join(' × ')+(scale.outputSize?' → '+scale.outputSize.join(' × '):''))+'</div>':''
+ const stats=scale?.stats
+ const comparison=stats?'<div class="job-spec"><span>邻边参考</span>'+esc(scale.neighborGuide?'开启 · '+stats.guidedCalls+' 次实际带邻边':'关闭')+'</div>'+
+  '<div class="job-spec"><span>首轮通过</span>'+esc(stats.firstPass+'/'+stats.tiles)+'</div>'+
+  '<div class="job-spec"><span>重试次数</span>'+esc(stats.retries+' 次')+'</div>':''
+ const resolutionInfo=!scale?'':dimensions+(scale.grid?'<div class="job-spec"><span>分块</span>'+esc(scale.grid.join(' 列 × ')+' 行')+'</div>':'')+comparison+
+  (scale.mode==='local'?'<div class="job-spec"><span>处理方式</span>本地保真 · 历史记录</div>':
+   scale.blocks?.length?'<details><summary>分块结果</summary>'+scale.blocks.map(b=>'<div class="job-spec"><span>'+esc(b.side)+'</span>'+
+    esc(b.accepted?(scale.tiles?'已采用':'已对齐 · 采用纹理'):j.state==='error'?(b.reason||'未完成'):'未完成')+
+    (b.returnedSize?' · '+esc(b.returnedSize.join(' × ')):'')+
+    (b.attempts?.length>1?' · '+b.attempts.length+' 次'+(b.selectedAttempt?'，采用第 '+b.selectedAttempt+' 次':''):'')+'</div>').join('')+'</details>':'')
+ const sent=j.generationPrompt?'<details><summary>提交生图文案</summary><p class="copyable">'+esc(j.generationPrompt)+'</p></details>':''
  const review=j.reviewedPrompt?'<details><summary>内容检查改写稿</summary><p class="copyable">'+esc(j.reviewedPrompt)+'</p></details>':j.contentReviewed?'<p>内容检查通过，沿用原稿</p>':''
  const rebuildStyle=j.rebuildStyle?'<details><summary>滤镜与明亮度</summary><p class="copyable">'+esc(j.rebuildStyle)+'</p></details>':''
  const originalText=j.originalText?'<details><summary>原图文字</summary><p class="copyable">'+esc(j.originalText)+'</p></details>':''
  const semantic=j.semanticPrompt?'<details><summary>语义重建描述</summary><p class="copyable">'+esc(j.semanticPrompt)+'</p></details>':''
  const planned=j.uiPrompt?'<details><summary>UI 规划结果</summary><p class="copyable">'+esc(j.uiPrompt)+'</p></details>':''
  const revised=j.revised?'<details><summary>修订提示词</summary><p class="copyable">'+esc(j.revised)+'</p></details>':''
- const actions=active?'':'<div class="job-actions toolRow">'+(j.localClean?'':toolButton('reuse','text','提示词','用作提示词'))+
+ const actions=active?'':'<div class="job-actions toolRow">'+(j.localClean||scale?'':toolButton('reuse','text','提示词','用作提示词'))+
   (j.image?toolButton('ref','image','参考图','用作参考图')+(/\.gif$/.test(j.image)?'':toolButton('studio','edit','编辑','编辑图片')):'')+
   toolButton('delete','trash','','删除记录与原图')+'</div>'
- return '<div class="job-item" data-id="'+esc(j.id)+'" data-state="'+esc(j.state)+'">'+image+
-  '<details class="history-info"><summary title="任务详情">'+symbol+'<span class="job-heading"><span>'+format+badge+'</span>'+
-  '<time data-time="'+Number(j.time)+'" title="'+date+'">'+relativeTime(j.time,Date.now())+'</time></span></summary>'+
-  '<div class="job-detail">'+jobMessage(j)+gif+(j.alpha?'<div class="job-spec"><span>背景</span>请求透明</div>':'')+
-  jobTokens(j)+prompt+review+rebuildStyle+originalText+semantic+planned+revised+actions+'</div></details>'+(active?btn('cancel','停止任务','stop'):'')+'</div>'
+ return '<div class="job-detail">'+jobMessage(j)+origin+gif+(scale?resolutionInfo:ui?'<p>'+esc(ui)+'</p>':refs)+(j.alpha?'<div class="job-spec"><span>背景</span>请求透明</div>':'')+
+  jobTokens(j)+prompt+sent+review+rebuildStyle+originalText+semantic+planned+revised+actions+'</div>'
 }
+const historyPageSize=40
 let jobClock
 function updateJobTimes(){
  clearTimeout(jobClock)
@@ -3694,40 +4813,109 @@ function updateJobTimes(){
 }
 document.addEventListener('visibilitychange',updateJobTimes)
 window.addEventListener('focus',updateJobTimes)
+function jobNode(j){
+ const tab=tabs.find(tab=>tab.id===j.workflow?.tabId)
+ const node=tab?.graph.ns.find(n=>n.id===j.workflow.nodeId)
+ if(node&&(isGenerator(node)||node.k==='psd'))return {tab,node}
+}
 function list(){
  const box=$('#list');if(!box)return
- const query=$('#historySearch')?.value.toLowerCase()||''
- const data=jobs.filter(j=>panel=='queue'||['done','error'].includes(j.state)&&[j.prompt,j.image,j.rebuildStyle,j.originalText,j.revised,jobError(j),j.state==='error'?j.msg:null].some(v=>v?.toLowerCase().includes(query)))
- const pending=panel=='queue'?tasks.length:0
- const signature=pending+':'+data.map(j=>j.id+j.state).join(',')
+ const queue=panel==='queue'
+ const query=$('#historySearch')?.value.trim().toLowerCase()||''
+ const retries=new Map(tabs.filter(tab=>tab.retry).map(tab=>[tab.retry.jobId,tab]))
+ const filtered=visibleJobs(jobs,queue,retries,query,$('#historyState')?.value)
+ const data=queue?filtered:filtered.slice(0,Number(box.dataset.limit)||historyPageSize)
+ box.onscroll=data.length===filtered.length?null:()=>{
+  if(panel!=='history'||!box.isConnected||box.scrollHeight-box.scrollTop-box.clientHeight>480)return
+  box.dataset.limit=data.length+historyPageSize
+  list()
+ }
+ // Keep the viewer's navigation order independent of the number of rows mounted.
+ bindJobActions(box,filtered)
+ const pending=queue?pendingCount():0
+ const stopButton=$('#stopWorkflow')
+ if(stopButton){
+  stopButton.hidden=!runningTab
+  stopButton.disabled=stop
+  stopButton.textContent=stop?'整批已停止提交':'停止整个工作流'
+ }
+ const options=data.map(j=>({
+  managed:!!runningTab&&(j.id===current||j.workflow?.tabId===runningTab.id),
+  retry:queue&&!runningTab&&retries.has(j.id),linked:!!jobNode(j)
+ }))
+ const keys=data.map((j,i)=>JSON.stringify([j.id,j.state,j.historyError,options[i]]))
+ const signature=pending+':'+keys.join(',')
  if(box.dataset.signature===signature)return
  box.dataset.signature=signature
  const keep=new Map([...box.querySelectorAll('.job-item')].map(el=>[el.dataset.id,el]))
- const rows=data.map(j=>{
+ const rows=data.map((j,i)=>{
   const old=keep.get(j.id)
-  if(old?.dataset.state===j.state)return old
+  if(old?.dataset.key===keys[i])return old
   const template=document.createElement('template')
-  template.innerHTML=jobMarkup(j)
+  template.innerHTML=jobMarkup(j,options[i])
   const row=template.content.firstElementChild
-  const codexRates=row.querySelector('.codex-rates')
-  if(codexRates)codexRates.ontoggle=showCodexRates
-  const rates=row.querySelector('.image-rates')
-  if(rates)rates.ontoggle=showImageRates
-  if(old?.querySelector('details').open)row.querySelector('details').open=true
+  row.dataset.key=keys[i]
+  const details=row.querySelector('.history-info')
+  details.ontoggle=()=>{
+   if(!details.open)return
+   details.insertAdjacentHTML('beforeend',jobDetail(j))
+   details.ontoggle=null
+   const codexRates=row.querySelector('.codex-rates')
+   if(codexRates)codexRates.ontoggle=showCodexRates
+   const rates=row.querySelector('.image-rates')
+   if(rates)rates.ontoggle=showImageRates
+  }
+  if(old?.querySelector('.history-info').open)details.open=true
   return row
  })
- box.replaceChildren(...rows)
+ const count=box.childElementCount
+ if(!queue&&count&&rows.length>count&&rows.slice(0,count).every((row,i)=>box.children[i]===row))box.append(...rows.slice(count))
+ else box.replaceChildren(...rows)
  updateJobTimes()
  if(pending||!rows.length){
   const note=document.createElement('p')
-  note.textContent=pending?'后续还有 '+pending+' 次调用':'暂无任务'
+  note.textContent=pending?'后续还有 '+pending+' 次调用':queue?(runningTab?'正在处理当前工作流':'暂无待处理任务'):'暂无匹配的记录'
   box.prepend(note)
  }
+}
+function bindJobActions(box,filtered){
  box.onclick=async e=>{
- let t=e.target.closest('[data-act]');if(!t)return
- let j=jobs.find(j=>j.id==t.closest('.job-item').dataset.id),a=t.dataset.act
+ const t=e.target.closest('[data-act]');if(!t)return
+ const id=t.closest('.job-item').dataset.id,a=t.dataset.act
+ const j=filtered.find(item=>item.id===id)
  try{
- if(a=='cancel'){await api('cancel',{id:j.id});await refresh()}
+ if(!j||!jobs.some(item=>item.id===id))return toast('任务已不存在')
+ if(a==='locate'){
+  const target=jobNode(j)
+  if(!target)return toast('原工作流已关闭或节点已移除')
+  switchTab(target.tab)
+  locateNode(target.node)
+ }
+ if(a==='retry'){
+  const owner=tabs.find(tab=>tab.retry?.jobId===j.id)
+  if(!owner||runningTab)return toast('任务状态已变化，请刷新队列')
+  switchTab(owner)
+  show('')
+  return run({resume:true,owner})
+ }
+ if(a==='folder')await api('history/folder',{id:j.id})
+ if(a==='saveHistory'){
+  t.disabled=true
+  try{
+   await api('history/save',{id:j.id})
+   for(const tab of tabs)for(const state of tab.feedback.values()){
+    if(state.jobId===j.id)state.detail=j.sizeWarning
+   }
+   paintFeedback()
+   await refresh()
+   toast('历史记录已保存')
+  }
+  finally{t.disabled=false}
+ }
+ if(a=='cancel'){
+  if(j.id===current)return stopWorkflow()
+  await api('cancel',{id:j.id});await refresh()
+ }
  if(a=='delete'&&await ask('删除本地记录和对应原图？引用该文件的预览将失效。','删除')){await deleteHistory(j.id);await refresh()}
  if(a=='reuse')add('text',null,{text:j.prompt})
  if(a=='ref'){
@@ -3736,7 +4924,7 @@ function list(){
   add('ref',null,{src})
  }
  if(a=='studio')await editor(j.image)
- if(a=='open')openImageList(t,box.querySelectorAll('.thumb'))
+ if(a=='open')openImageList(j,filtered.filter(item=>item.image),item=>item.image)
  }catch(err){toast(err.message)}
  }
 }
@@ -3917,8 +5105,225 @@ function writeModels(changes,models){
  renderGlobalModelName()
  return modelValues()
 }
+function apiHealth(profile){
+ if(!profile?.configured)return {state:'idle',label:'待配置',detail:'保存 Key 后测试连接。'}
+ const {connection,generation}=profile.health||{}
+ if(connection?.ok&&!profile.model)return {state:'connected',label:'已连接，待选模型',detail:'请选择生图模型。',time:connection.time}
+ if(connection&&!connection.ok&&(!generation||connection.time>=generation.time)){
+  return {state:'error',label:'连接失败',detail:connection.error,time:connection.time}
+ }
+ if(generation?.ok)return {state:'verified',label:'已验证可生图',detail:'已实际出图。',time:generation.time}
+ if(generation)return {state:'error',label:'最近生图失败',detail:'在生成历史查看错误。',time:generation.time}
+ if(connection?.ok){
+  return {state:connection.listed?'connected':'warning',label:connection.listed?'已连接，生图待验证':'已连接，模型未列出',
+   detail:connection.listed?'模型已列出，尚未实际出图。':'请核对模型 ID。',time:connection.time}
+ }
+ return {state:'idle',label:'已保存，未测试',detail:'先测试连接。'}
+}
+function renderApiHealth(box,profile){
+ if(!box)return
+ const health=apiHealth(profile)
+ box.dataset.state=health.state
+ const date=health.time?new Date(health.time).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}):''
+ box.innerHTML='<div><strong>'+esc(health.label)+'</strong>'+(date?'<time>'+esc(date)+'</time>':'')+'</div><p>'+esc(health.detail||'')+'</p>'
+}
+async function loadApiCapabilities(){
+ const r=await api('image-api/status')
+ appVersion=r.appVersion
+ depthAvailable=r.depthRebuild
+ localGifAvailable=r.localGif
+ gifAvailable=r.localGif
+ uiLayoutAvailable=r.uiPlanning
+ contentReviewAvailable=true
+ syncGifControls()
+ if(panel==='about')renderAbout()
+}
+function paintApiAccess(){
+ const status=$('#status')
+ const isApi=config.accessMode==='api'
+ status.dataset.access=isApi?'api':'codex'
+ if(!isApi)return
+ const profile=apiConfig?.profiles[apiConfig.baseUrl]
+ const health=apiHealth(profile)
+ status.dataset.apiHealth=health.state
+ const label='API '+health.label
+ $('#account').textContent=label
+ status.title=profile?.configured?(apiConfig.baseUrl||'OpenAI 官方')+' · '+profile.model+'\n'+health.detail:health.detail
+ status.setAttribute('aria-label',label+'，打开模型面板')
+ const card=$('#api-health')
+ if(card)renderApiHealth(card,apiConfig?.profiles[card.dataset.profile])
+}
+async function readApiSettings(){
+ apiConfig=await api('image-api/settings')
+ paintApiAccess()
+ renderGlobalModelName()
+ return apiConfig
+}
+let apiTrial=false
+async function tryApiImage(profile,onProgress){
+ if(apiTrial)throw Error('已有 API 试生图在进行')
+ if(runningTab)throw Error('请等当前工作流结束后再试生图')
+ apiTrial=true
+ try{
+  const job=await api('run',{provider:'api',apiRevision:profile.revision,refs:[],alpha:false,
+   prompt:'API 试生图：白底中央一个纯蓝色方块，无文字。',requestId:crypto.randomUUID()})
+  for(let i=0;i<240;i++){
+   const {items}=await api('jobs/'+job.id)
+   const item=items.find(j=>j.id===job.id)
+   if(!item)throw Error('未找到试生图任务，请检查队列')
+   if(item.state==='done'&&item.image)return item
+   if(!inProgress(item))throw Error(jobError(item)||item.msg||'试生图未完成，请查看生成历史')
+   onProgress(item.state==='waiting'?'试生图排队中…':'正在试生成一张图…')
+   await new Promise(resolve=>setTimeout(resolve,1000))
+  }
+  throw Error('试生图仍未完成，请在队列查看；不会自动重试')
+ }finally{
+  apiTrial=false
+  readApiSettings().catch(()=>{})
+  refresh().catch(()=>{})
+ }
+}
+function normalizeApiField(value){
+ value=value.trim().replace(/\/+$/,'')
+ if(!value)return ''
+ try{
+  const url=new URL(value)
+  const base=url.origin+(url.pathname==='/'?'/v1':url.pathname)
+  return base==='https://api.openai.com/v1'?'':base
+ }catch{return value}
+}
+async function renderApiForm(box){
+ const fallback='gpt-image-2.6-flare'
+ box.innerHTML=loadingRows('正在读取 API 配置',2)
+ let settings
+ try{settings=await readApiSettings()}
+ catch(err){if(box.isConnected)box.textContent=err.message;return}
+ if(!box.isConnected)return
+ const qualities=[['auto','自动'],['low','低'],['medium','中'],['high','高'],['xhigh','超高'],['max','最高']]
+ const strengths=['','none','minimal','low','medium','high','xhigh']
+ const picker=(label,field)=>'<label>'+label+'<select class="input" aria-label="'+label+'" data-api-pick="'+field+'" hidden></select>'+
+  '<input class="input" name="'+field+'" autocomplete="off" spellcheck="false" placeholder="填写模型 ID"></label>'
+ box.innerHTML='<div id="api-health" class="api-health" role="status"></div><form class="image-api-form"><label>Base URL'+
+  '<input class="input" name="baseUrl" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://api.openai.com/v1"></label>'+
+  '<div class="api-key-row"><div class="api-key-title"><label for="image-api-key">API Key</label>'+
+  '<button class="btn" type="button" data-variant="ghost" data-clear-key>移除 Key</button></div>'+
+  '<input class="input" id="image-api-key" name="key" type="password" autocomplete="off" spellcheck="false"></div>'+
+  picker('调度模型','textModel')+picker('生图模型','model')+
+  '<div class="api-model-options"><label>推理强度<select class="input" name="effort">'+strengths.map(v=>'<option value="'+v+'">'+(v||'默认')+'</option>').join('')+'</select></label>'+
+  '<label>画质<select class="input" name="quality">'+qualities.map(([v,l])=>'<option value="'+v+'">'+l+'</option>').join('')+'</select></label></div>'+
+  '<div class="image-api-controls"><button class="btn" type="button" data-variant="secondary" data-test-api>刷新模型</button>'+
+  '<button class="btn" type="submit">保存</button></div>'+
+  '<div class="image-api-controls api-trial"><button class="btn" type="button" data-variant="ghost" data-trial-api>试生成 1 张（计费）</button></div><p role="status" class="api-form-status"></p></form>'
+ const form=box.querySelector('form'),{baseUrl,key,model,quality,textModel,effort}=form.elements
+ const status=form.querySelector('[role=status]'),test=form.querySelector('[data-test-api]'),clear=form.querySelector('[data-clear-key]')
+ const card=box.querySelector('#api-health'),trial=form.querySelector('[data-trial-api]')
+ const controls=[...form.querySelectorAll('button')]
+ const imageLike=id=>/(image|dall.?e|flux|seedream|stable.diffusion|sdxl|ideogram|imagen|recraft)/i.test(id)
+ function fillPickers(profile){
+  const models=profile?.health?.connection?.models||[]
+  for(const [input,items] of [[model,models.slice().sort((a,b)=>Number(imageLike(b))-Number(imageLike(a))||a.localeCompare(b))],
+   [textModel,models.slice().sort((a,b)=>Number(imageLike(a))-Number(imageLike(b))||a.localeCompare(b))]]){
+   const select=form.querySelector('[data-api-pick="'+input.name+'"]')
+   const known=items.includes(input.value)
+   select.hidden=!items.length
+   select.innerHTML='<option value="">选择模型</option>'+items.map(m=>'<option value="'+esc(m)+'">'+esc(m)+'</option>').join('')+
+    '<option value="__custom__">手动填写</option>'
+   select.value=known?input.value:input.value?'__custom__':''
+   input.hidden=items.length>0&&(known||!input.value)
+   if(!input.value&&!items.length)input.hidden=false
+   select.onchange=()=>{
+    const custom=select.value==='__custom__'
+    input.hidden=!custom
+    if(custom)input.focus()
+    else input.value=select.value
+   }
+  }
+ }
+ let selected
+ const update=(force=false)=>{
+  const next=normalizeApiField(baseUrl.value)
+  if(next===selected&&!force)return
+  selected=next
+  const saved=settings.profiles[next]
+  card.dataset.profile=next
+  renderApiHealth(card,saved)
+  key.value=''
+  key.placeholder=saved?.configured?'已保存，留空保持不变':'输入此地址对应的 API Key'
+  model.value=saved?.model??(next?'':fallback)
+  textModel.value=saved?.textModel||''
+  effort.value=saved?.effort||''
+  quality.value=saved?.quality||'auto'
+  fillPickers(saved)
+  clear.disabled=!saved?.configured
+  status.textContent=''
+ }
+ baseUrl.value=settings.baseUrl
+ update(true)
+ baseUrl.addEventListener('change',()=>update())
+ const savedProfile=()=>{
+  const profile=settings.profiles[settings.baseUrl]
+  if(!profile?.configured||settings.baseUrl!==selected||model.value.trim()!==profile.model||
+     quality.value!==profile.quality||textModel.value.trim()!==(profile.textModel||'')||
+     effort.value!==(profile.effort||'')||key.value.trim())throw Error('先保存当前配置。')
+  return profile
+ }
+ const action=async kind=>{
+  if(normalizeApiField(baseUrl.value)!==selected)update()
+  controls.forEach(b=>b.disabled=true)
+  status.textContent=kind==='test'?'正在刷新模型…':'正在保存…'
+  try{
+   if(kind==='test'){
+    const profile=savedProfile()
+    const result=await api('image-api/check',{revision:profile.revision})
+    status.textContent='已刷新 '+result.models.length+' 个模型。'
+   }else{
+    settings=apiConfig=await api('image-api/settings',{baseUrl:baseUrl.value,model:model.value.trim(),quality:quality.value,
+     key:key.value.trim(),textModel:textModel.value.trim(),effort:effort.value,clearKey:kind==='clear'})
+    baseUrl.value=settings.baseUrl
+    paintApiAccess()
+    update(true)
+    status.textContent=kind==='clear'?'已移除此地址的 Key。':'已保存到本机。'
+   }
+  }catch(err){status.textContent=err.message}
+  finally{
+   if(kind==='test')try{settings=await readApiSettings();fillPickers(settings.profiles[selected])}catch{}
+   controls.forEach(b=>b.disabled=false)
+   clear.disabled=!settings.profiles[selected]?.configured
+  }
+ }
+ trial.onclick=async()=>{
+  try{
+   const profile=savedProfile()
+   if(!profile.model)throw Error('先选择生图模型。')
+   const provider=settings.baseUrl?new URL(settings.baseUrl).host:'OpenAI 官方'
+   if(!await ask('用 '+provider+' 的 '+profile.model+' 生成一张测试图。会产生一次实际 API 调用并按服务商计费。','确认试生成'))return
+   controls.forEach(b=>b.disabled=true)
+   status.textContent='正在提交试生图…'
+   const item=await tryApiImage(profile,message=>{status.textContent=message})
+   status.textContent='试生图成功，图片已保存到生成历史。'
+   const link=document.createElement('button')
+   link.type='button'
+   link.className='btn'
+   link.dataset.variant='ghost'
+   link.textContent='查看测试图'
+   link.onclick=()=>openImg(item.image)
+   status.append(' ',link)
+  }catch(err){status.textContent=err.message}
+  finally{
+   try{settings=await readApiSettings()}catch{}
+   controls.forEach(b=>b.disabled=false)
+   clear.disabled=!settings.profiles[selected]?.configured
+  }
+ }
+ form.onsubmit=e=>{e.preventDefault();action('save')}
+ test.onclick=()=>{if(form.reportValidity())action('test')}
+ clear.onclick=async()=>{
+  if(await ask('只移除当前 API 地址的 Key，不会影响其他地址。','移除 Key'))action('clear')
+ }
+}
 function renderImageModel(){
  const box=$('#image-model')
+ if(!box)return
  const follow='跟随 Codex'
  const current=config.imageModel||follow
  if(!imageModels.length&&!config.imageModel){
@@ -3935,7 +5340,7 @@ function renderImageModel(){
 }
 async function loadModels(){
  const box=$('.model-settings')
- box.textContent='正在读取 Codex 模型…'
+ box.innerHTML=loadingRows('正在读取 Codex 模型',2)
  let models
  try{models=await api('models');styleModels=models;renderStyleModels()}
  catch(err){box.textContent=err.message;return}
@@ -3963,13 +5368,29 @@ async function loadModels(){
  }
  render()
 }
-function show(key,refit=true){
+function nodeSearchText(kind){
+ return (kinds[kind][0]+' '+kind+(kind==='extract'?' 提取风格 风格提取 迁移 transfer':'')).toLowerCase()
+}
+function canvasMatches(query){
+ const number=/^#?(\d+)$/.exec(query)
+ if(number)return g.ns.filter(n=>n.id===Number(number[1]))
+ return g.ns.filter(n=>String(n.title??'').normalize('NFKC').toLowerCase().includes(query)||nodeSearchText(n.k).includes(query))
+}
+function loadingRows(label,count=5){
+ const row='<div aria-hidden="true"><span class="skeleton"></span><span class="skeleton"></span><span class="skeleton"></span></div>'
+ return '<div class="loading-rows" role="status" aria-label="'+esc(label)+'">'+row.repeat(count)+'</div>'
+}
+function show(key,preserveCenter=true){
  clearTimeout(jobClock)
  closeSelect()
- const previousWidth=main.clientWidth
+ const center=canvasCenter()
  $('#queueBtn').classList.toggle('active',key=='queue')
  panel=key;side.hidden=!key;all('nav [data-panel]').forEach(b=>b.classList.toggle('active',key==b.dataset.panel))
- if(refit&&main.clientWidth!=previousWidth)fit()
+ const shift=canvasCenter()-center
+ if(preserveCenter&&shift){
+  x+=shift
+  moveViewport()
+ }
  if(!key)return
  side.innerHTML='<h3>'+(key==='queue'?'任务队列':$('nav [data-panel].active').title)+'<em></em><button>'+icon('close')+'</button></h3><div class="panel-body"></div>'
  const content=side.querySelector('.panel-body')
@@ -3979,15 +5400,36 @@ function show(key,refit=true){
  function button(label,fn,i,parent=content){let b=document.createElement('button');b.innerHTML=(i?icon(i):'')+esc(label);b.onclick=fn;parent.append(b);return b}
  function html(s){content.insertAdjacentHTML('beforeend',s)}
  if(key=='nodes'){
- html('<input class="input" type="search" placeholder="搜索节点…" id="search">')
+ html('<input class="input" type="search" id="search" aria-label="搜索节点名称、类型或编号" aria-keyshortcuts="Meta+F Control+F" placeholder="搜索节点名、类型或编号（如 #3）">'+
+  '<section id="canvasMatches" hidden></section><h4 id="addHeading" hidden>添加节点</h4>')
+ const search=$('#search'),matches=$('#canvasMatches')
  for(const [k,[title,symbol]] of Object.entries(kinds)){
   const entry=button(title,()=>k==='extract'?openStyleNode(''):add(k),symbol)
   nodeEntryTip(entry,k)
   bindNodeDrag(entry,k)
   if(betaKind(k))entry.insertAdjacentHTML('beforeend',psdBeta)
-  entry.dataset.search=title+k+(k==='extract'?'提取风格风格提取迁移transfer':'')
+  entry.dataset.search=nodeSearchText(k)
  }
- $('#search').oninput=e=>all('[data-search]').forEach(b=>b.hidden=!b.dataset.search.toLowerCase().includes(e.target.value.toLowerCase()))
+ search.oninput=event=>{
+  const query=search.value.normalize('NFKC').trim().toLowerCase()
+  const entries=all('[data-search]')
+  for(const b of entries)b.hidden=!b.dataset.search.includes(query)
+  const results=query?canvasMatches(query):[]
+  $('#addHeading').hidden=!query||entries.every(b=>b.hidden)
+  matches.hidden=!query
+  matches.innerHTML=results.length?'<h4>当前画布 · 点击定位</h4>':'<p>画布中没有匹配的节点</p>'
+  for(const n of results){
+   const [type,symbol]=kinds[n.k]
+   const entry=button('#'+n.id+' '+(n.title||type),()=>locateNode(n),symbol,matches)
+   entry.title='定位到 '+type+' #'+n.id
+  }
+  if(event)content.scrollTop=0
+ }
+ search.onkeydown=e=>{
+  if(e.key!=='Enter'||e.isComposing||e.metaKey||e.ctrlKey||!search.value.trim())return
+  e.preventDefault()
+  matches.querySelector('button')?.click()
+ }
  }
  if(key=='flows'){
  const tools=document.createElement('div')
@@ -4016,41 +5458,69 @@ function show(key,refit=true){
  renderTemplateList()
  }
  if(['history','queue'].includes(key)){
- if(key=='queue'&&active.retry&&!runningTab)button('从失败任务继续',()=>{show('');run({resume:true})},'play')
- if(key=='queue'&&runningTab)button('停止整个工作流',async()=>{
-  if(!current){stop=true;return}
-  try{await api('cancel',{id:current})}
-  catch(err){toast('停止失败 · '+err.message)}
- },'stop')
- if(key==='history'){
-  html('<input id="historySearch" class="input" type="search" placeholder="搜索提示词、文件名或错误信息">')
-  $('#historySearch').oninput=list
+ if(key==='queue'){
+  const stopButton=button('停止整个工作流',()=>{stopWorkflow();list()})
+  stopButton.id='stopWorkflow'
+  stopButton.hidden=true
  }
- html('<div id="list"></div>');list();refresh().catch(()=>toast('服务不可用'))
+ if(key==='history'){
+  html('<div class="history-tools"><input id="historySearch" class="input" type="search" aria-label="搜索生成历史" placeholder="工作流、提示词或文件">'+
+   '<select id="historyState" class="input" aria-label="任务状态"><option value="">全部</option><option value="done">完成</option><option value="error">失败</option><option value="cancel">已取消</option></select></div>')
+  $('#historySearch').oninput=$('#historyState').onchange=()=>{
+   const box=$('#list')
+   box.scrollTop=0
+   delete box.dataset.limit
+   list()
+  }
+ }
+ html('<div id="list"></div>')
+ const box=$('#list')
+ if(jobs.length||tasks.length||runningTab)list()
+ else box.innerHTML=loadingRows(key==='queue'?'正在加载任务队列':'正在加载生成历史')
+ refresh().catch(err=>{
+  if(!box.isConnected||panel!==key)return
+  if(box.querySelector('.loading-rows'))box.textContent='读取任务失败 · '+err.message
+  else toast('刷新任务失败 · '+err.message)
+ })
  }
  if(key==='models'){
- html('<div class="modes model-source" role="radiogroup" aria-label="模型来源">'+
-  '<label><input type="radio" name="modelSource" value="codex" checked><span>Codex</span></label>'+
-  '<label><input type="radio" name="modelSource" value="api"><span>API</span></label></div>'+
-  '<div id="codex-panel"><section class="account-card"><button id="refresh-account" class="btn" data-size="icon-sm" data-variant="ghost" aria-label="刷新账号和模型">'+icon('refresh')+'</button>'+
-  '<div id="accountDetails"></div><div id="tokens" class="copyable" hidden></div></section>'+
-  '<div class="model-settings"></div><div id="image-model"></div></div>'+
-  '<p id="api-planned" hidden>正在策划中</p>')
- $('.model-source').onchange=e=>{
-  closeSelect()
-  const apiSelected=e.target.value==='api'
-  $('#codex-panel').hidden=apiSelected
-  $('#api-planned').hidden=!apiSelected
+ const isApi=config.accessMode==='api'
+ html('<div class="access-capsule" role="group" aria-label="模型接入方式">'+
+  '<button type="button" data-access-pick="codex" aria-pressed="'+!isApi+'">Codex 接入</button>'+
+  '<button type="button" data-access-pick="api" aria-pressed="'+isApi+'">API 接入</button></div>')
+ for(const button of content.querySelectorAll('[data-access-pick]'))button.onclick=()=>{
+  if(config.accessMode===button.dataset.accessPick)return
+  config.accessMode=button.dataset.accessPick
+  localStorage.flowConfig=JSON.stringify(config)
+  if(config.accessMode==='api'){
+   paintApiAccess()
+   loadApiCapabilities().catch(err=>toast(err.message))
+  }else{
+   $('#status').dataset.access='codex'
+   $('#account').textContent='检查连接…'
+   check()
+  }
+  draw(false)
+  show('models')
  }
+ if(isApi){
+  html('<section id="image-api-panel"></section>')
+  renderApiForm($('#image-api-panel'))
+ }else{
+ html('<section class="account-card"><button id="refresh-account" class="btn" data-size="icon-sm" data-variant="ghost" aria-label="刷新账号和模型">'+icon('refresh')+'</button>'+
+  '<div id="accountDetails" class="copyable"></div><div id="tokens" class="copyable" hidden></div></section>'+
+  '<div class="model-settings"></div><div id="image-model"></div>')
  const refresh=$('#refresh-account')
  refresh.onclick=async()=>{
   refresh.disabled=true
-  try{await Promise.all([check(),loadModels()])}finally{refresh.disabled=false}
+  const wasOnline=!!$('#status.online')
+  try{if(await check()&&wasOnline&&refresh.isConnected)await loadModels()}finally{refresh.disabled=false}
  }
  renderAccount()
  showTokens()
  renderImageModel()
- loadModels()
+ if($('#status.online'))loadModels()
+ }
  }
  if(key=='settings'){
  html('<div class="storage-heading">图片保存位置'+
@@ -4075,10 +5545,18 @@ function show(key,refit=true){
 }
 all('nav [data-panel]').forEach(b=>b.onclick=()=>show(panel==b.dataset.panel?'':b.dataset.panel))
 $('#queueBtn').onclick=()=>show(panel=='queue'?'':'queue')
-$('#status').onclick=()=>show(panel==='models'&&$('.model-source input[value=codex]').checked?'':'models')
+$('#status').onclick=()=>show(panel==='models'?'':'models')
 window.onkeydown=e=>{
  let k=e.key.toLowerCase(),mod=e.ctrlKey||e.metaKey
  if(document.body.inert||$('dialog[open]')||e.defaultPrevented||drag)return
+ // The desktop menu owns this shortcut on macOS. Browser hosts may reserve it themselves.
+ if(mod&&k==='w'&&!e.shiftKey&&!e.altKey&&!e.isComposing&&!window.mygo?.call){
+  if(tabs.length>1||!blankWorkflow(active)||active.baselineTask||active.undo.length||active.failed){
+   e.preventDefault()
+   void closeTab(active)
+  }
+  return
+ }
  const page=$('.studio:not([inert])')
  if(page){
   if(mod&&k==='z'&&!e.shiftKey&&!e.altKey&&!e.isComposing){
@@ -4105,8 +5583,16 @@ window.onkeydown=e=>{
   return
  }
  if(k=='escape'){menu.hidden=true;selectNodes([]);show('');return}
- if(mod&&k=='enter'){e.preventDefault();run();return}
+ if(mod&&k=='enter'){e.preventDefault();$('#run').click();return}
  if(e.target.closest('textarea,input,[contenteditable],.select:has([aria-expanded=true])'))return
+ if(mod&&k==='f'&&!e.shiftKey&&!e.altKey&&!e.isComposing){
+  e.preventDefault()
+  menu.hidden=true
+  if(panel!=='nodes')show('nodes')
+  $('#search').focus()
+  $('#search').select()
+  return
+ }
  if(mod&&k==='c'&&!e.altKey&&!e.shiftKey&&selected.size&&window.getSelection().isCollapsed){
   e.preventDefault()
   return copyNodes()
@@ -4146,13 +5632,13 @@ function loadWorkspace(){
   let entries
   manifest.onsuccess=()=>{
    const saved=manifest.result?.tabs||[{id:'draft'}]
-   entries=saved.map(({id,source})=>({id,source,read:store.get(id)}))
+   entries=saved.map(({id,source,baseline})=>({id,source,baseline,read:store.get(id)}))
   }
   tx.onabort=failed
   tx.oncomplete=()=>{
    if(manifest.result&&entries.some(e=>!e.read.result))return failed()
    for(const key of bookmarks.result)collectionKeys.add(key)
-   tabs=entries.map(e=>workflowTab(e.read.result?restore(e.read.result):g,e.id,e.source))
+   tabs=entries.map(e=>workflowTab(e.read.result?restore(e.read.result):g,e.id,e.source,e.baseline))
    document.body.inert=false
    db=req.result
    if(!prefs.restore&&manifest.result&&!pending){
@@ -4172,7 +5658,7 @@ function loadWorkspace(){
     const owner=tabs.find(tab=>tab.id===record?.tabId)
     if(owner){
      const jobId=record.requestId===token.requestId?token.jobId:null
-     run({owner,recovery:{...record,key:token.key,jobId}})
+     run({owner,recovery:{...record,key:token.key,jobId,stopped:token.stopped}})
     }else{
      sessionStorage.removeItem('flowRun')
      toast('未找到原工作流，请在队列或历史中查看任务')
@@ -4182,18 +5668,40 @@ function loadWorkspace(){
  }
 }
 $('#libraryOpen').onclick=()=>assetLibrary().catch(err=>toast(err.message))
-document.addEventListener('error',e=>{
+function finishImageLoad(e){
  const img=e.target
- if(img.tagName!=='IMG'||!img.matches('.browse-styles img,.style-grid img'))return
- img.alt='暂无预览'
- img.title='预览图未能加载，请联网后重新打开风格库'
-},true)
+ if(img.tagName!=='IMG')return
+ if(e.type==='error'&&img.hasAttribute('data-original-only')){
+  img.outerHTML=missingStyleCover(!!img.closest('.style-grid'))
+  return
+ }
+ if(!img.hasAttribute('data-loading'))return
+ if(e.type==='error'&&img.dataset.fallback){
+  const fallback=img.dataset.fallback
+  delete img.dataset.fallback
+  img.classList.remove('original-cover')
+  if(img.alt)img.alt='本地风格示意'
+  img.src=fallback
+  return
+ }
+ img.removeAttribute('data-loading')
+ if(e.type==='error'){
+  img.alt='暂无预览'
+  img.title=img.matches('.browse-styles img,.style-grid img')?'预览图未能加载，请联网后重新打开风格库':'图片加载失败，请检查原图'
+  if(img.matches('.preview'))img.parentElement.dataset.error=img.alt
+ }else img.removeAttribute('title')
+}
+document.addEventListener('load',finishImageLoad,true)
+document.addEventListener('error',finishImageLoad,true)
 document.body.inert=true
 loadPreferences()
 restoreNodes().then(()=>{
  loadWorkspace()
  initLibraries()
 })
-check().then(()=>{if(prefs.updates&&appVersion&&window.mygo?.call&&!updateMessage&&!release.version)changeVersion()})
-refresh().catch(()=>{})
-setInterval(()=>{if(!runningTab&&jobs.some(j=>['waiting','running'].includes(j.state)))refresh().catch(()=>{})},2500)
+if(config.accessMode==='api')readApiSettings().catch(()=>paintApiAccess())
+;(config.accessMode==='api'?loadApiCapabilities().catch(()=>{}):check()).then(()=>{if(prefs.updates&&appVersion&&window.mygo?.call&&!updateMessage&&!release.version)changeVersion()})
+refresh().catch(err=>console.error('读取任务失败',err))
+setInterval(()=>{
+ if(!runningTab&&jobs.some(inProgress))refresh('active').catch(err=>console.error('同步队列失败',err))
+},2500)

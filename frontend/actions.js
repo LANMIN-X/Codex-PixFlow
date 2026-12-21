@@ -75,6 +75,7 @@ function matchesField(rule,value){
  if(rule==='images')return Array.isArray(value)&&value.length>0&&value.length<=maxPrompts
  if(rule==='image'||rule==='preset')return typeof value==='string'
  if(rule==='number')return Number.isFinite(value)
+ if(rule==='boolean')return typeof value==='boolean'
  if(typeof rule==='object'){
   actionKeys(value,rule)
   return true
@@ -238,12 +239,14 @@ const appActions={
   checkCanvas(active)
   const item=source===undefined?null:templates.find(t=>t.name===source)
   if(source!==undefined&&!item)throw Error('找不到工作流模板')
-  const graph=item?template(item):blankFlow()
+  if(item&&catalogRequest){await catalogRequest.catch(()=>{});checkCanvas(active)}
+  const graph=item?await exampleGraph(item):blankFlow()
+  checkCanvas(active)
   if(name!==undefined){
    if(typeof name!=='string'||!name.trim()||name.length>100)throw Error('标签名称无效')
    graph.name=name.trim()
   }
-  const saved=committed(openTab(graph)),tab=active
+  const saved=committed(openTab(graph,null,false,!!item)),tab=active
   await saved
   return tabInfo(tab)
  }],

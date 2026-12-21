@@ -102,8 +102,13 @@
 .assetMain .input{background:var(--raised);border:0;box-shadow:none;border-radius:10px;height:38px;padding:0 12px}
 .assetToolbar .input{padding-left:39px}
 .assetGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(258px,100%),1fr));gap:20px;flex:1;align-content:start;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;padding:3px var(--gutter) var(--gutter)}
+.assetGrid[aria-busy]{pointer-events:none;overflow:hidden}
+.assetPlaceholder{padding-bottom:55px}
+.assetPlaceholder .skeleton:first-child{aspect-ratio:16/10;border-radius:14px}
+.assetPlaceholder .skeleton+.skeleton{width:56%;height:14px;margin:16px 15px 0}
+.assetPlaceholder .skeleton:last-child{width:34%;height:11px;margin-top:9px}
 .assetEmpty{grid-column:1/-1;display:grid;justify-items:center;gap:12px;padding:15vh 0;color:var(--muted-foreground);font-size:14px}
-.assetEmpty svg{width:32px;height:32px}
+.assetEmpty>svg{width:32px;height:32px}
 .assetTile{container-type:inline-size;min-width:0;display:flex;flex-direction:column;border-radius:14px;background:var(--card)}
 .assetMarquee{position:fixed;z-index:3;pointer-events:none;border:1px solid var(--update-accent);background:rgb(116 228 198 / 14%)}
 .studio #menu .assetDelete{color:var(--destructive)}
@@ -165,7 +170,7 @@
 .node [data-act=collect][aria-pressed=true] svg{fill:currentColor;color:inherit}
 .recipeSource svg{width:15px;height:15px}
 .editSummary,.linkedStyle{display:flex;align-items:center;justify-content:space-between;color:var(--muted-foreground);font-size:12px;font-variant-numeric:tabular-nums}
-.body>.editSummary{margin-top:10px}
+.body>.editSummary,.preview-controls>.editSummary{margin-top:10px}
 .editSummary span:first-child,.linkedStyle{color:#86dbbf}
 .editSummary span:first-child:before{content:'';display:inline-block;width:6px;height:6px;background:currentColor;border-radius:50%;margin:0 6px 2px 0}
 .styleModels{display:grid;gap:10px;min-width:0}
@@ -195,6 +200,11 @@
 .recipeHeading .select{width:52%}
 .node .recipeNode .textarea{height:145px;line-height:1.7;padding:12px;margin:0}
 .recipeNode p,.styleModels p{font-size:12px;color:var(--muted-foreground)}
+.ui-draft-status{display:grid;gap:4px;margin-top:11px}
+.ui-draft-status .row{margin:0;white-space:nowrap}
+.ui-draft-value{flex:0 0 62%;padding-inline:var(--field-inset);color:var(--foreground)}
+.node .ui-draft-status .ui-draft-spec,.ui-draft-spec .ui-draft-value{font-size:12px;color:var(--muted-foreground)}
+.ui-draft-note{margin:2px 0 0;color:#f6c968;font-size:12px;line-height:1.5;word-break:keep-all}
 .palette{display:flex;gap:4px}
 .palette:empty{display:none}
 .palette button{flex:1;min-width:0;height:30px;border-radius:6px;padding:0;box-shadow:inset 0 0 0 1px #ffffff18}
@@ -206,7 +216,6 @@
 .colorEditor input::-webkit-color-swatch-wrapper{padding:0}
 .colorEditor input::-webkit-color-swatch{border:none;border-radius:5px}
 .recipeFooter{margin-top:3px}
-.recipeFooter .btn{font-size:13px;height:37px;border-radius:9px}
 .recipeNode .analysisActions .btn{background:var(--secondary);color:var(--foreground)}
 .recipeNode .analysisActions .btn:hover{background:var(--accent)}
 @media(max-width:900px){.inspector{padding-inline:16px}}
@@ -226,3 +235,5 @@
 .uiSpec small{margin-left:auto;color:var(--muted-foreground);font-variant-numeric:tabular-nums}
 .uiSpec p{font-size:12px;color:var(--muted-foreground);line-height:1.5;margin-top:6px}
 .node .uiSpec textarea{height:84px;margin:0 0 10px}
+
+.studioTop .btn[data-do=compare]:disabled{opacity:.45;cursor:not-allowed}

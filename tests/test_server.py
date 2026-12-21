@@ -1,6 +1,6 @@
 """Offline integration test. Never connects to a live subscription."""
 from PIL import Image
-import re,os,tempfile,sys,time,json,subprocess,urllib.request,urllib.error,base64
+import re,os,tempfile,sys,time,json,subprocess,urllib.request,urllib.error,base64,hashlib,io
 from pathlib import Path
 from backend import ui_layout
 
@@ -32,7 +32,7 @@ elif '--output-last-message' in sys.argv:
     if not ('ui.json' in sys.argv or 'review.json' in sys.argv):
         assert '--json' in sys.argv
         print(json.dumps(dict(type='turn.completed',usage=dict(input_tokens=200,output_tokens=20))))
-    if prompt.endswith('ui-alone'):assert '-i' not in sys.argv
+    if prompt.endswith('ui-alone') or 'ui-flat.json' in sys.argv:assert '-i' not in sys.argv
     else:assert '-i' in sys.argv
     assert sys.argv[sys.argv.index('-m')+1]=='model-b'
     assert 'model_reasoning_effort="minimal"' in sys.argv
@@ -66,7 +66,7 @@ elif '--output-last-message' in sys.argv:
         assert '按钮文字单独使用 body' in prompt
         if prompt.endswith('preserve-smart'):
             assert '逐条原样保留' in prompt and '首屏' not in prompt and '只有设计规范提供' not in prompt
-            assert '不沿用原稿中的字号' in prompt
+            assert '平台规则只补未指定项' in prompt and '不沿用原稿中的字号' not in prompt
         else:assert '单屏 UI 线框' in prompt
         assert '--enable' not in sys.argv
         with (pathlib.Path(__file__).parent/'ui-calls').open('a') as f:f.write('x')
@@ -78,6 +78,14 @@ elif '--output-last-message' in sys.argv:
         assert '原稿：四张卡片，每张两行说明' in prompt
         pathlib.Path('plan.json').write_text(json.dumps(dict(direction='青色音乐首页',items=items)))
         print(json.dumps(dict(type='turn.completed',usage=dict(input_tokens=100,output_tokens=20))))
+        sys.exit()
+    if 'ui-flat.json' in sys.argv:
+        assert '--enable' not in sys.argv and '原稿明确指定' in prompt
+        flat=dict(supported=True,background='#F6F8FA',items=[
+            dict(kind='rect',x=50,y=50,w=900,h=900,color='#FFFFFF',radius=8,text='',size=0,weight=0,align='left',ellipsis=False),
+            dict(kind='text',x=120,y=160,w=700,h=96,color='#254680',radius=0,text='今日应用',size=19,weight=700,
+                 align='left',ellipsis=False)])
+        pathlib.Path('ui-flat-result.json').write_text(json.dumps(flat))
         sys.exit()
     if '排版清单' in prompt:
         assert '--disable' in sys.argv and 'image_generation' in sys.argv
@@ -99,6 +107,39 @@ elif '--output-last-message' in sys.argv:
         pathlib.Path('answer.txt').write_text(json.dumps(dict(subjects=['商品'] if (pathlib.Path(__file__).parent/'missing-subject').exists() else [product],layers=layers,base=dict(kind='rect'))))
         sys.exit()
     assert '只输出适合全年龄的中性视觉信息' in prompt and '文案整块跳过' in prompt
+    if 'ui-recreate.json' in sys.argv:
+        assert sys.argv.count('-i')==1 and '逐格抄录' in prompt and '不做重新设计' in prompt
+        assert '1920×1032 像素' in prompt and '这不是生成尺寸' in prompt
+        if prompt.endswith('hint-desktop'):
+            assert 'UI 类型提示：桌面网页' in prompt and '不套平台默认字号、字重、颜色、布局、比例' in prompt
+            assert '类型和原图冲突时以原图为准' in prompt and '1440' not in prompt
+        elif prompt.endswith('hint-mobile'):
+            assert 'UI 类型提示：手机 App。' in prompt and '手机 App ·' not in prompt
+        else:assert 'UI 类型提示：' not in prompt
+        schema=json.loads(pathlib.Path('ui-recreate.json').read_text())
+        assert set(schema['required'])=={'appearance','design','modules','flatPlan'}
+        assert set(schema['properties']['design']['required'])=={'typography','spacing','iconBoxes'}
+        module=schema['properties']['modules']['items']
+        assert set(module['required'])=={'name','box','rows','cols','detail','cells'}
+        assert set(module['properties']['cells']['items']['required'])=={'row','col','detail','text'}
+        cells=[dict(row=2,col=2,detail='灰色说明',text=['PDF转Word','原样保留 · 01!']),
+               dict(row=1,col=2,detail='橙色图标',text=['Claude(海外)','逐字小说明']),
+               dict(row=1,col=1,detail='灰色图标',text=[])]
+        if prompt.endswith('bad-position'):cells[0]['row']=3
+        if prompt.endswith('blocked-words'):cells[0]['text']=['Ｒ－１８']
+        design=dict(typography=[dict(scope='应用副说明',size=12,lineHeight=16,weight=400,color='#808894',lines=1,overflow='省略')],
+                    spacing=[dict(scope='应用卡',paddingX=20,paddingY=16,columnGap=16,rowGap=12,itemGap=12,align='文字左对齐',dividers='无')],
+                    iconBoxes=[dict(scope='应用图标',width=40,height=40,align='垂直居中')])
+        if prompt.endswith('bad-design'):design['iconBoxes'][0]['width']=-40
+        words=[text for item in cells for text in item['text']]
+        flat=dict(supported=True,background='#EEEEEE',items=[
+            dict(kind='text',x=120,y=100+60*i,w=600,h=50,color='#303030',radius=0,text=text,size=14,weight=400,
+                 align='left',ellipsis=False) for i,text in enumerate(words)])
+        answer=dict(appearance='浅蓝白 UI',design=design,flatPlan=flat,modules=[dict(name='应用卡',detail='白底',
+                   box=dict(left=100,top=400,right=950,bottom=900),rows=2,cols=2,cells=cells)])
+        with (pathlib.Path(__file__).parent/'ui-recreate-calls').open('a') as f:f.write('x')
+        pathlib.Path('answer.txt').write_text(json.dumps(answer))
+        sys.exit()
     if prompt.endswith('check-characters'):
         assert '按角色反推' in prompt and '固定人物编号' in prompt and '不重复计数' in prompt
         for term in ('人物数量','画面位置','眼神','视线落点','左右手手势','体态','重心','俯仰角度','头部转向','躯干朝向'):
@@ -188,6 +229,16 @@ elif 'app-server' in sys.argv:
 else:
     instruction=sys.stdin.read()
     opts=json.loads(instruction.splitlines()[-1])
+    if 'UI 复刻：' in opts['prompt']:
+        assert '逐字小说明' in opts['prompt'] and '2 行 × 2 列' in opts['prompt']
+        assert opts['prompt'].index('【原图设计规范】')<opts['prompt'].index('1. 应用卡')
+        assert '原生输出宽 1920' not in opts['prompt'] and '不是输出尺寸' in opts['prompt']
+        assert '字号约 12px，行高约 16px，字重约 400，文字色约 #808894，单行不换行' in opts['prompt']
+        assert '框约 40×40px' in opts['prompt'] and '无内部分隔线' in opts['prompt']
+        assert 'source' not in opts and '正在核对原文' not in instruction
+        if opts['prompt'].endswith('附图验证'):
+            assert sys.argv.count('-i')==1 and opts['referenced_image_paths']==[sys.argv[sys.argv.index('-i')+1]]
+        else:assert '-i' not in sys.argv and 'referenced_image_paths' not in opts
     if opts['prompt']=='webp-reference':
         ref=pathlib.Path(sys.argv[sys.argv.index('-i')+1])
         assert opts['referenced_image_paths']==[str(ref)] and ref.suffix=='.webp' and ref.read_bytes()[8:12]==b'WEBP'
@@ -212,9 +263,15 @@ else:
             assert json.loads(opts['prompt'].splitlines()[-1])==[dict(position='左侧竖排',text='山湖 01!')]
         from PIL import Image
         files=opts['referenced_image_paths']
-        assert [pathlib.Path(f).name for f in files]==['blurred.png','depth.png','outline.png']
+        detail='depth-test-detail' in opts['prompt']
+        assert [pathlib.Path(f).name for f in files]==['blurred.png','depth.png','outline.png']+(['detail.png'] if detail else [])
+        assert ('图 4 是与图 1 对齐' in opts['prompt'])==detail
         assert [sys.argv[i+1] for i,arg in enumerate(sys.argv) if arg=='-i']==files
-        blurred,depth,outline=map(Image.open,files)
+        blurred,depth,outline=map(Image.open,files[:3])
+        if detail:
+            with Image.open(files[3]) as reference:
+                assert reference.mode=='RGB' and reference.size==blurred.size
+                assert reference.tobytes()!=blurred.tobytes()
         assert depth.size==blurred.size==outline.size
         if 'depth-test-tall' in opts['prompt']:assert blurred.size==(852,1846)
         assert blurred.mode=='RGB' and blurred.tobytes()!=Image.open(pathlib.Path(__file__).parent/'expected.png').convert('RGB').tobytes()
@@ -228,13 +285,14 @@ else:
                 guide.save(buf,'JPEG',quality=92)
                 assert buf.getvalue()==(pathlib.Path(__file__).parent/(kind+'.jpg')).read_bytes()
     elif 'opaque-size' in opts['prompt']:assert '原生输出宽 2 像素、高 2 像素' in opts['prompt'] and not opts['transparent_background']
+    elif 'UI 复刻：' in opts['prompt']:assert not opts['transparent_background']
     else:assert opts['transparent_background']
     assert ('image_generation_animation' in sys.argv)==('gif' in opts)
     if pathlib.Path('review-result.json').exists():
         assert 'review-original' not in instruction
         assert opts['prompt'] in ('四张卡片，每张两行说明','review-keep','brief') or opts['prompt'].startswith('青色音乐首页')
     if opts['prompt']=='brief':
-        assert '禁止直接传递 source' in instruction and opts['source']=='四张卡片，每张两行说明'
+        assert '不要把 source 当作额外工具参数' in instruction and opts['source']=='四张卡片，每张两行说明'
     assert 'size' not in opts
     if 'ratio-tall' in opts['prompt']:
         assert opts['prompt'].startswith('最终画面宽高比 658:1553，竖向画布') and 'requested aspect ratio' in instruction
@@ -244,8 +302,8 @@ else:
     if 'preserve-' in opts['prompt']:
         assert opts['source'] not in opts['prompt'] and '逐条原样保留' in instruction
         assert '首屏' not in instruction and '画面仅允许' not in instruction
-        assert '不沿用原稿中的字号' in instruction and '禁止直接传递 source' in instruction
-        assert '设计规范原样置于生图提示词开头' in instruction
+        assert '平台规则只补未指定项' in instruction and '不要把 source 当作额外工具参数' in instruction
+        assert '先写明确的视觉要求' in instruction and '不沿用原稿中的字号' not in instruction
         if 'preserve-text-size' in opts['prompt']:
             assert opts['prompt'].startswith('最终画面宽高比 6:13') and '按钮文字 17' in opts['prompt']
             assert '20px' not in opts['prompt'] and opts['source']=='按钮字号 20px，文案「每日 20 分钟」'
@@ -336,6 +394,9 @@ else:
     elif 'preserve-text' in opts['prompt']:
         from PIL import Image
         Image.new('RGBA',(32,32)).save(im)
+    elif 'UI 复刻：' in opts['prompt'] and 'referenced_image_paths' not in opts:
+        from PIL import Image
+        Image.new('RGB',(26,14)).save(im)
     else:im.write_bytes(pathlib.Path(opts['referenced_image_paths'][0]).read_bytes())
     print(json.dumps(dict(item=dict(type='image_generation',saved_path=str(im)))))
 ''')
@@ -363,7 +424,7 @@ Batch
 | gpt-image-2 | Image | $3.50 | $11.00 | $0.75 |
 """
     start=f"""import runpy
-from backend import depth_model, pricing
+from backend import depth_model, pricing, generation
 from pathlib import Path
 from urllib.response import addinfourl
 def local_model(url,timeout):
@@ -376,6 +437,13 @@ def fetch():
     with open({str(Path(d)/'price-fetches')!r},'a') as calls:calls.write('x')
     return {table!r}
 pricing.fetch=fetch
+persist=generation.persist
+def write_history(job):
+    if job['state']=='done' and job.get('workflow') and not Path({d!r},'fault').exists():
+        Path({d!r},'fault').touch()
+        raise OSError('simulated full disk')
+    persist(job)
+generation.persist=write_history
 runpy.run_path('server.py',run_name='__main__')"""
     proc=subprocess.Popen([sys.executable,'-c',start,'--desktop'],stdin=subprocess.PIPE,cwd=ROOT,env=env,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
     try:
@@ -399,10 +467,27 @@ runpy.run_path('server.py',run_name='__main__')"""
         ]:
             with urllib.request.urlopen(url+'/'+path) as asset:
                 assert asset.headers.get_content_type()==mime and asset.read()
-        assert api('catalog')==dict(catalog=None,missing=0)
+        styles=api('catalog')
+        assert styles['catalog']['collection']=='pixflow-style-collection' and len(styles['catalog']['presets'])==250
+        assert styles['missing']==0 and styles['legacy']==[]
         flows=api('workflows')
-        assert flows['bundled'] and not flows['stale'] and len(flows['catalog']['templates'])==38
-        for blocked in ['presets.js','gallery.js','styles/001.webp','backend/generation.py','../server.py','vendor/../../server.py']:
+        assert flows['bundled'] and not flows['stale'] and len(flows['catalog']['templates'])==26
+        private=Path(d)/'Vane Local Previews'
+        folder=private/'images'
+        folder.mkdir(parents=True)
+        pic=io.BytesIO()
+        Image.new('RGB',(4,7),'#79ACBC').save(pic,format='WEBP',lossless=True)
+        data=pic.getvalue()
+        digest=hashlib.sha256(data).hexdigest()
+        (folder/(digest+'.webp')).write_bytes(data)
+        default=styles['catalog']['presets'][0]['image']
+        (private/'index.json').write_text(json.dumps(dict(styles={default:digest})))
+        assert api('catalog')['previews']=={default:digest}
+        assert api('catalog')['catalog']==styles['catalog']
+        with urllib.request.urlopen(url+'/local-previews/'+digest+'.webp') as local:
+            assert local.headers.get_content_type()=='image/webp' and local.headers['Cache-Control'].startswith('private')
+            assert local.read()==data
+        for blocked in ['presets.js','gallery.js','styles/001.webp','local-previews/index.json','local-previews/'+'a'*64+'.webp','backend/generation.py','../server.py','vendor/../../server.py']:
             try: api(blocked)
             except urllib.error.HTTPError as exc: assert exc.code==404
             else: raise AssertionError(blocked)
@@ -460,6 +545,43 @@ runpy.run_path('server.py',run_name='__main__')"""
             else:assert task['state']=='error' and task['error']
             assert api('describe',payload)==task
         payload=dict(mode='describe',src=source,model='model-b',effort='minimal')
+        ui_input=io.BytesIO()
+        Image.new('RGB',(1920,1032),'white').save(ui_input,'PNG')
+        recreate=dict(payload,id='e'*32,describeMode='UI 复刻',
+                      src='data:image/png;base64,'+base64.b64encode(ui_input.getvalue()).decode())
+        assert api('describe',recreate)['state']=='running'
+        for _ in range(120):
+            result=api('describe/'+recreate['id'])
+            if result['state']!='running':break
+            time.sleep(.05)
+        assert result['state']=='done' and result['preparationId']
+        assert result['uiDraft']['sourceSize']==[1920,1032] and result['uiDraft']['version']==2
+        assert result['uiDraft']['uiType']=='自动识别'
+        assert result['uiDraft']['flatPlan']['supported'] is True
+        saved_plan=dict(plan=result['uiDraft']['flatPlan'],sourceSize=result['uiDraft']['sourceSize'])
+        ui_recreated_text=result['text']
+        assert '2 行 × 2 列｜3 个可见条目' in ui_recreated_text and '(100,400) 到 (950,900)' in ui_recreated_text
+        assert '1920×1032px，不是输出尺寸' in ui_recreated_text and '原有截断和省略号' in ui_recreated_text
+        assert '图案等比完整置入（contain）' in ui_recreated_text and '列间距约 16px' in ui_recreated_text
+        assert ui_recreated_text.index('Claude(海外)')<ui_recreated_text.index('PDF转Word')
+        assert '"逐字小说明"' in ui_recreated_text and '"原样保留 · 01!"' in ui_recreated_text
+        assert api('describe',recreate)==result and (Path(d)/'ui-recreate-calls').read_text()=='x'
+        hinted=api('assist',dict(recreate,describeUiType='桌面网页',text='hint-desktop'))
+        assert hinted['uiDraft']['uiType']=='桌面网页' and hinted['text']==ui_recreated_text
+        for legacy in ('手机 App · iOS','手机 App · Android'):
+            hinted=api('assist',dict(recreate,describeUiType=legacy,text='hint-mobile'))
+            assert hinted['uiDraft']['uiType']=='手机 App' and hinted['text']==ui_recreated_text
+        for params,error in [(dict(text='bad-position'),'布局或文案'),
+                             (dict(text='bad-design'),'原图规范'),
+                             (dict(text='blocked-words'),'已拦截'),
+                             (dict(extraSources=[source]),'一张原图'),
+                             (dict(fields=['构图']),'不分项'),
+                             (dict(describeMode='invalid'),'反推模式无效'),
+                             (dict(describeUiType='手表'),'UI 类型无效'),
+                             (dict(describeMode='通用反推',describeUiType='桌面网页'),'UI 类型只用于 UI 复刻')]:
+            try:api('assist',dict(recreate,**params))
+            except urllib.error.HTTPError as err:assert err.code==400 and error in json.load(err)['error']
+            else:raise AssertionError('invalid UI reconstruction accepted')
         webp_analysis=dict(payload,src=webp_src,text='check-webp')
         assert api('assist',webp_analysis)['text']=='红色图片'
         assert api('assist',dict(webp_analysis,mode='style',scope=['文字排版']))['text']=='大字竖排'
@@ -559,14 +681,38 @@ runpy.run_path('server.py',run_name='__main__')"""
             raise AssertionError(j)
         a=submit('stop');wait(a,'running')
         request_id='12345678-1234-4123-8123-123456789abc'
-        b=submit('good',requestId=request_id)
+        workflow=dict(tabId='draft',name='旅行海报',nodeId=3)
+        try:submit('good',workflow=dict(workflow,nodeId=True))
+        except urllib.error.HTTPError as err:assert err.code==400
+        else:raise AssertionError('invalid workflow accepted')
+        b=submit('good',requestId=request_id,workflow=workflow)
         assert wait(b,'waiting')['requestId']==request_id
+        active_jobs=api('jobs/active')
+        assert active_jobs['total']==2 and [item['id'] for item in active_jobs['items']]==[b,a]
+        assert api('jobs/'+request_id)['items'][0]['id']==b
         assert submit('good',requestId=request_id)==b
         time.sleep(.25);api('cancel',dict(id=a));wait(a,'cancel')
         j=wait(b,'done')
+        assert api('jobs/active')==dict(items=[],total=2)
+        assert api('jobs/'+b)==api('jobs/'+request_id)==dict(items=[j],total=2)
+        assert api('jobs/'+'0'*32)==dict(items=[],total=2)
+        assert api('jobs/'+a)['items'][0]['state']=='cancel'
+        try:api('jobs/invalid')
+        except urllib.error.HTTPError as err:assert err.code==400
+        else:raise AssertionError('invalid task key accepted')
+        assert j['workflow']==workflow and '原图已保存，历史记录写入失败' in j['historyError']
+        image=Path(d)/j['image']
+        before=image.stat().st_mtime_ns
+        api('history/save',dict(id=b))
+        j=wait(b,'done')
+        assert 'historyError' not in j and image.stat().st_mtime_ns==before
+        try:api('history/save',dict(id=b))
+        except urllib.error.HTTPError as err:assert err.code==400
+        else:raise AssertionError('unneeded retry accepted')
         assert submit('good',requestId=request_id)==b
         assert j['usage']==dict(input_tokens=1000,cached_input_tokens=600,cache_write_input_tokens=50,output_tokens=123,reasoning_output_tokens=12)
         saved=json.loads((Path(d)/(b+'.json')).read_text())
+        assert saved['workflow']==workflow and 'historyError' not in saved and saved['image']==image.name
         assert saved['usage']==j['usage'] and 'pricing' not in saved and 'pricing' not in j
         assert saved['usageSteps']==j['usageSteps']
         def quote(job):return api('job-price/'+job['id'])
@@ -577,11 +723,28 @@ runpy.run_path('server.py',run_name='__main__')"""
         assert json.loads((Path(d)/(b+'.json')).read_text())==saved and 'pricing' not in wait(b,'done')
         assert re.fullmatch(r'[0-9]{21}\.png',j['image'])
         assert urllib.request.urlopen(url+'/'+j['image']).read().startswith(b'\x89PNG')
+        image_url=url+'/'+j['image']
+        with urllib.request.urlopen(urllib.request.Request(image_url,method='HEAD')) as response:
+            assert response.headers.get_content_type()=='image/png' and response.read()==b''
+            assert int(response.headers['Content-Length'])==image.stat().st_size
+        def blocked_image(method='HEAD',headers=None,code=404):
+            try:urllib.request.urlopen(urllib.request.Request(image_url,method=method,headers=headers or {}))
+            except urllib.error.HTTPError as err:assert err.code==code
+            else:raise AssertionError('unexpected image access')
+        blocked_image(headers={'Host':'example.org'},code=403)
+        original=image.rename(image.with_suffix('.original'))
+        blocked_image()
+        image.symlink_to(original)
+        blocked_image()
+        blocked_image('GET')
+        image.unlink()
+        original.rename(image)
         import zipfile
         req=urllib.request.Request(url+'/archive',headers={'Origin':url,'Content-Type':'application/json'},data=json.dumps(dict(ids=[b],prefix='样图')).encode())
         with zipfile.ZipFile(io.BytesIO(urllib.request.urlopen(req).read())) as bundle:
             assert bundle.read('样图-001.png')==png.getvalue()
         api('delete',dict(id=b))
+        blocked_image()
         assert len(api('jobs'))==1
         webp_job=api('run',dict(prompt='webp-reference',refs=[webp_src],alpha=True))
         webp_result=wait(webp_job['id'],'done')
@@ -635,6 +798,11 @@ runpy.run_path('server.py',run_name='__main__')"""
             assert bright['originalText']=='未识别到可辨文字'
             assert '明亮度：大面积柔亮，窗边高光仍有纹理' in bright['rebuildStyle']
             assert (Path(d)/'model-requests').read_text()=='xxx'
+            detail=depth_job([dict(position='左侧竖排',text='山湖 01!')],'depth-test-detail',preserveDetail=True)
+            assert detail['state']=='done'
+            try:api('run',dict(prompt='bad',refs=[sample],alpha=False,rebuild='depthImage',targetRatio=[1,1],preserveDetail='yes'))
+            except urllib.error.HTTPError as err:assert err.code==400 and '保留细节' in json.load(err)['error']
+            else:raise AssertionError('invalid preserveDetail accepted')
             bad=depth_job([dict(text='missing position')],state='error')
             assert '文字识别结果无效' in bad['msg'] and len(bad['usageSteps'])==1
             bad=depth_job([],grading=' ',state='error')
@@ -676,7 +844,32 @@ runpy.run_path('server.py',run_name='__main__')"""
         original='四张卡片，每张两行说明'
         assert wait(submit('brief',uiSource=original),'done')['prompt']==original
         assert not (Path(d)/'ui-calls').exists()
+        replica=wait(api('run',dict(prompt='UI 复刻：'+ui_recreated_text,refs=[],alpha=False,targetRatio=[13,7]))['id'],'done')
+        assert replica['referenceCount']==0 and '最终画面宽高比 13:7' in replica['generationPrompt']
+        assert '逐字小说明' in replica['generationPrompt'] and 'uiPrompt' not in replica
+        attached=wait(api('run',dict(prompt='UI 复刻：'+ui_recreated_text+'\n附图验证',refs=[source],alpha=False))['id'],'done')
+        assert attached['referenceCount']==1 and 'uiPrompt' not in attached
+        job_type=dict(kind='recreate',spec='original',version=2)
+        local=dict(prompt=ui_recreated_text,refs=[],alpha=False,uiTask=job_type,uiExact=True,uiPlan=saved_plan,
+                   targetRatio=[13,7],provider='api')
+        precise=wait(api('run',local)['id'],'done')
+        assert precise['referenceCount']==0 and precise['uiTask']==job_type and precise['uiPrecision']
+        assert [x['stage'] for x in precise['usageSteps']]==['本地精准文字']
+        assert precise['imageSize']==[1920,1032] and 'uiGuideCount' not in precise
+        with Image.open(Path(precise['folder'])/precise['image']) as image:
+            assert image.getpixel((1,1))==(238,238,238) and (48,48,48) in image.getdata()
+        try: api('run',dict(local,refs=[source]))
+        except urllib.error.HTTPError as err: assert err.code==400 and '不带参考图' in json.load(err)['error']
+        else: raise AssertionError('precise mode silently accepted an unused original')
         ui=dict(width=390,height=844,sizes=[28,20,17,13],labels=['音乐','列表'],limit=None)
+        design=api('run',dict(prompt='平台字号 17 只用于未指定处',uiSource='今日应用用 19px 粗体和 #254680',
+                              refs=[],alpha=False,uiExact=True,uiTask=dict(kind='design',profile='手机网页'),
+                              uiLayout=dict(ui,labels=['今日应用']),model='model-b',effort='minimal'))
+        design=wait(design['id'],'done')
+        assert design['uiPrecision'] and design['referenceCount']==0 and 'uiGuideCount' not in design
+        assert [x['stage'] for x in design['usageSteps']]==['精准文字布局规划']
+        with Image.open(Path(design['folder'])/design['image']) as image:
+            assert image.size==(390,844) and (37,70,128) in image.getdata()
         for width,ratio,height in [(390,(6,13),845),(390,(16,9),219),(1440,(6,13),3120)]:
             spec=dict(ui,width=width,labels=None)
             ui_layout.apply_ratio(spec,ratio)
@@ -863,7 +1056,17 @@ runpy.run_path('server.py',run_name='__main__')"""
         assert (target/result['image']).read_bytes()==png.getvalue()
         assert api('storage/usage')==dict(folder=str(target.resolve()),count=4,bytes=media_bytes+len(png.getvalue()))
         assert not (generated/'stalled').exists()
-        delayed=wait(submit('delayed'),'done',140)
+        delayed_id=submit('delayed')
+        for _ in range(60):
+            early=api('jobs/'+delayed_id)['items'][0]
+            if early.get('image'):break
+            assert early['state']=='running' or early['state']=='waiting'
+            time.sleep(.05)
+        assert early['state']=='running' and 'usage' not in early
+        assert urllib.request.urlopen(url+'/'+early['image']).read()==png.getvalue()
+        delayed=wait(delayed_id,'done',140)
+        assert delayed['image']==early['image']
+        assert api('storage/usage')['count']==5
         assert quote(delayed)['usd']==0.00015 and delayed['usage']['input_tokens']==100
         own=wait(submit('owned'),'done')
         assert (target/own['image']).read_bytes()==other.read_bytes()
@@ -877,6 +1080,7 @@ runpy.run_path('server.py',run_name='__main__')"""
         api('delete',dict(id=own['id']))
         assert not (target/own['image']).exists() and other.exists()
         with tempfile.TemporaryDirectory() as scratch:
+            from importlib.util import find_spec, module_from_spec
             from unittest.mock import patch
             interrupted=dict(id='a'*32,state='running',thread='recovery',time=int(time.time()*1000),folder=scratch)
             record=Path(scratch)/(interrupted['id']+'.json')
@@ -885,8 +1089,21 @@ runpy.run_path('server.py',run_name='__main__')"""
             source.parent.mkdir()
             source.write_bytes(png.getvalue())
             with patch.dict(os.environ,FLOW_DATA=scratch,CODEX_HOME=env['CODEX_HOME']):
-                from backend import generation
+                # Recovery runs on import. Other tests may already have imported the engine.
+                spec=find_spec('backend.generation')
+                generation=module_from_spec(spec)
+                spec.loader.exec_module(generation)
             restored=json.loads(record.read_text())
+            with patch.object(generation,'cli',side_effect=FileNotFoundError()):
+                assert generation.status()['reason']=='missing'
+            with patch.object(generation,'cli',side_effect=subprocess.TimeoutExpired('codex',12)):
+                assert generation.status()['reason']=='cli'
+            with patch.object(generation,'cli',return_value=subprocess.CompletedProcess([],0,'fixture','')),patch.object(generation,'codex',return_value=('codex',False)):
+                status=generation.status()
+                assert status['ok'] is False and status['version']=='fixture'
+            canceled=dict(state='cancel',folder=scratch)
+            generation.save_result(canceled,png.getvalue(),None)
+            assert 'image' not in canceled
             assert restored['state']=='done' and (Path(scratch)/restored['image']).read_bytes()==png.getvalue()
             assert not generation.complete_image(png.getvalue()[:-12],interrupted)
             folder=Path(scratch)
@@ -904,6 +1121,8 @@ runpy.run_path('server.py',run_name='__main__')"""
                 except ValueError as err:assert '重新选择目录' in str(err)
                 else:raise AssertionError('missing storage directory opened')
                 assert launch.call_count==1
+                assert generation.open_storage_folder(restored)['folder']==scratch
+                assert launch.call_count==2
                 generation.set_folder(scratch)
             scaled=dict(folder=scratch,outputSize=[688,922],targetRatio=[3,4])
             rebuilt=io.BytesIO()

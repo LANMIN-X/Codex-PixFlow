@@ -75,6 +75,15 @@
 <div id="canvasViewport">
 <main>
  <div id="world"><div id="groups"></div><svg id="lines"></svg><div id="cards"></div><svg id="guides" aria-hidden="true"></svg></div>
+ <div id="emptyCanvas" hidden>
+  <div>
+   <button data-i="gen" id="startText">文生图</button>
+   <button data-i="image" id="startImage">上传图片编辑</button>
+   <button data-i="nodes" id="startTemplate">从模板开始</button>
+   <button data-i="upload" id="startImport">导入工作流</button>
+  </div>
+  <p>双击画布或按 <kbd>A</kbd> 添加节点，也可拖入图片或工作流 JSON</p>
+ </div>
  <div id="zoom">
   <button id="previousNode" data-i="left" title="上一个节点"></button>
   <button data-i="minus" id="minus" title="缩小"></button>

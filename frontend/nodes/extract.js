@@ -15,6 +15,6 @@
   if(n.scope!==undefined)validateScopes(n.scope,scopeOptions,'提取范围')
  },
  render(n){
-  return styleCard(n,g.links.filter(([,id])=>id===n.id).length,g.links.some(([a,b,p])=>a===n.id&&p===1&&N(b).k==='gen'))
+  return styleCard(n,g.links.filter(([,id])=>id===n.id).length)
  }
 })

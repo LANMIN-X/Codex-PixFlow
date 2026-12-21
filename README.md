@@ -16,7 +16,7 @@
 </p>
 
 <p>
-  <a href="https://github.com/LANMIN-X/Codex-PixFlow/releases/download/v0.6.0/Codex-PixFlow-0.6.0-darwin-arm64.tar.gz"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD_Mac_%E7%89%88-v0.6.0-137F70?style=for-the-badge&logo=apple&logoColor=white&labelColor=181B20" width="254" alt="下载 Mac 版 v0.6.0（Apple 芯片）" /></a>
+  <a href="https://github.com/LANMIN-X/Codex-PixFlow/releases/download/v0.6.1/Codex-PixFlow-0.6.1-darwin-arm64.tar.gz"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD_Mac_%E7%89%88-v0.6.1-137F70?style=for-the-badge&logo=apple&logoColor=white&labelColor=181B20" width="254" alt="下载 Mac 版 v0.6.1（Apple 芯片）" /></a>
 </p>
 
 [🖼️ 示例工作流](#示例工作流) · [🧩 节点介绍](#节点介绍) · [🤖 接入智能体](#接入-ai-智能体) · [📖 使用手册](docs/GUIDE.md) · [💬 问题反馈](https://github.com/LANMIN-X/Codex-PixFlow/issues)
@@ -58,7 +58,7 @@
 
 ## 示例工作流
 
-应用内置 **38 个工作流模板**。想看看一组图如何共用风格，或同一份文案如何生成不同布局，可以从下面选一个示例。打开文件后点击 GitHub 的 **Download raw file**，把下载的 JSON 拖到画布上即可新建标签。
+应用内置 **26 个通用工作流模板**。想看看一组图如何共用风格，或同一份文案如何生成不同布局，可以从下面选一个示例。打开文件后点击 GitHub 的 **Download raw file**，把下载的 JSON 拖到画布上即可新建标签。
 
 | 想做什么 | 打开示例 | 试试看 |
 | --- | --- | --- |
@@ -71,7 +71,7 @@
 | 沿用画幅 | [只传比例生成新图](演示/只传比例生成新图.json) | 只连接「比例」端口，沿用宽高比，画面内容由新提示词决定。 |
 
 > [!TIP]
-> 只想缩放或转换图片格式时，打开「工作流 → 本地导出」，选中 PNG、JPEG 或 WebP 模板。载入图片后直接下载，无需运行生图任务。
+> 只想缩放或转换图片格式时，把「加载图片」连到「预览与保存」，在导出设置选择 PNG、JPEG 或 WebP。载入图片后直接下载，无需运行生图任务。
 
 ## 节点介绍
 
@@ -80,7 +80,7 @@
 | 节点 | 用法 |
 | :--- | :--- |
 | **加载图片** | 导入图片，查看尺寸。「图片」传画面，「比例」只传宽高比。 |
-| **批量图片** | 最多载入 8 张图。直连 ImageGen 的「参考图」，每轮按顺序使用一张。 |
+| **批量图片** | 直连 ImageGen 的「参考图」时，输入位置跟随生成器的张数（最多 8 张），每轮使用对应位置的一张。 |
 | **最近生成** | 复用最近 1–5 张图。按时间顺序反推，预览显示最新一张。 |
 | **提示词** | 写下主体、动作和场景，可补充正向和反向提示词。 |
 | **提示词列表** | 最多 8 条。每行可单独接参考图，共用图接到 ImageGen。 |
@@ -108,7 +108,7 @@
 接入后，可以把这段话发给智能体。
 
 ```text
-用 PixFlow 的「旅行海报」模板新建一个标签，保留原来的画风。
+用 PixFlow 的「文生图」模板新建一个标签，保留原来的画风。
 把画面改成海边灯塔亮起的傍晚，检查提示词、风格和预览的连线。
 告诉我改了哪些节点，留给我在画布上确认后再生成。
 ```
