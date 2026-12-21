@@ -64,8 +64,8 @@
   <tr>
     <td align="center" width="50%">
       <strong>重构分辨率</strong><br />
-      <a href="docs/images/resolution-reconstruction-comparison.png"><img src="docs/images/resolution-reconstruction-comparison.png" width="500" alt="重构分辨率局部对比：发丝、帽沿和肤质的放大细节" /></a><br />
-      <sub>分块重绘后拼合大图，放大对比发丝、织纹和肤质。</sub>
+      <a href="docs/images/resolution-reconstruction-comparison.gif"><img src="docs/images/resolution-reconstruction-comparison.gif" width="500" alt="重构分辨率动画对比：分割线移动时呈现发丝、织纹和肤质的变化" /></a><br />
+      <sub>分块重绘后拼合大图，动图放大对比发丝、织纹和肤质。</sub>
     </td>
     <td align="center" width="50%">
       <strong>画质重建</strong><br />
