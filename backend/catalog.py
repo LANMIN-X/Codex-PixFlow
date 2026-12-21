@@ -1,21 +1,19 @@
 """Remote presets are data only. Never import or execute a downloaded script."""
 import hashlib
-import io
 import json
 import os
 import re
 import sys
 import threading
-import zipfile
 from pathlib import Path
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
 from .generation import write_atomic
+from . import style_gallery
 
 BRANCH = 'resources'
 REMOTE = f'https://raw.githubusercontent.com/LANMIN-X/Codex-PixFlow/{BRANCH}/'
-ARCHIVE = f'https://codeload.github.com/LANMIN-X/Codex-PixFlow/zip/refs/heads/{BRANCH}'
 # Older applications continue reading resources/workflows.json. That file
 # must not receive the new schema or versions of the new collection.
 WORKFLOW_REMOTE = 'workflows-pixflow-general-2.json'
@@ -27,16 +25,15 @@ LOCAL_PREVIEWS = (Path(os.environ['FLOW_DATA']) if 'FLOW_DATA' in os.environ els
                   / 'Codex PixFlow') / 'Vane Local Previews'
 MAX_LOCAL_PREVIEW = 8 * 1024 * 1024
 PREVIEW_HASH = re.compile(r'[a-f0-9]{64}')
-image_slots = threading.BoundedSemaphore(5)
 
 
 def library_filename(name):
-    return WORKFLOW_REMOTE if name == 'workflows' else name + '.json'
+    return WORKFLOW_REMOTE if name == 'workflows' else style_gallery.FILENAME
 
 
 def remote_size(name):
     if name == 'catalog':
-        # GitHub streams the image bundle without a Content-Length.
+        # The source size is available once the user opts in and the directory is fetched.
         return 0
     if name not in LIBRARIES:
         raise ValueError('未知的内置库')
@@ -45,7 +42,7 @@ def remote_size(name):
 
 
 def download(path, limit, progress=None):
-    url = ARCHIVE if path == ARCHIVE else REMOTE + path
+    url = REMOTE + path
     with urlopen(url, timeout=18) as response:
         if urlparse(response.geturl()).scheme != 'https':
             raise ValueError('预设下载地址不安全')
@@ -178,9 +175,12 @@ def parse_workflows(data):
 
 FRONTEND = Path(__file__).resolve().parents[1] / 'frontend'
 BUNDLED_WORKFLOWS = FRONTEND / 'workflows.json'
-BUNDLED_CATALOG = FRONTEND / 'style-catalog.json'
 BUNDLED_STYLES = FRONTEND / 'style-thumbnails'
-LIBRARIES = {'catalog': parse, 'workflows': parse_workflows}
+def parse_style_gallery(data):
+    return style_gallery.validate(parse(data))
+
+
+LIBRARIES = {'catalog': parse_style_gallery, 'workflows': parse_workflows}
 refresh_locks = {name: threading.Lock() for name in LIBRARIES}
 
 
@@ -214,44 +214,21 @@ def local_workflows():
     return dict(catalog=local, stale=False, bundled=False)
 
 
-def bundled_catalog():
-    try:
-        return parse(BUNDLED_CATALOG.read_bytes())
-    except FileNotFoundError:
-        return None
-
-
-def catalog_cache(bundled):
-    return CACHE / ('style-catalog.json' if bundled else 'catalog.json')
-
-
-def compatible_catalog(local, incoming):
-    return not local or (incoming.get('collection') == local.get('collection') and
-                         (not local.get('originalOnly') or incoming.get('originalOnly')))
+def local_catalog():
+    return style_gallery.load(CACHE, parse_style_gallery)
 
 
 def current(name):
     if name == 'workflows':
         return local_workflows()['catalog']
-    bundled = bundled_catalog()
-    try:
-        local = parse(catalog_cache(bundled).read_bytes())
-    except FileNotFoundError:
-        return bundled
-    except (OSError, ValueError):
-        if not bundled:
-            raise
-        return bundled
-    if bundled and (not compatible_catalog(bundled, local) or version(local) < version(bundled)):
-        return bundled
-    return local
+    return local_catalog()[0]
 
 
 def legacy_presets():
     # Keep the previous library untouched. Old names resolve here but do not
     # populate the new gallery, and existing saved descriptions stay verbatim.
     presets = {}
-    for name in ('catalog.json', 'vane-catalog.json'):
+    for name in ('catalog.json', 'vane-catalog.json', 'style-catalog.json'):
         try:
             for item in parse((CACHE / name).read_bytes())['presets']:
                 presets[item['name']] = item
@@ -263,26 +240,26 @@ def legacy_presets():
 def check_update(name):
     # Compare content too, so corrections at the same version are detected.
     remote = LIBRARIES[name](download(library_filename(name), 8 * 1024 * 1024))
-    local = current(name)
-    same_collection = compatible_workflows(local, remote) if name == 'workflows' else compatible_catalog(local, remote)
-    changed = same_collection and (not local or (version(remote) >= version(local) and remote != local))
+    if name == 'catalog':
+        local, covers = local_catalog()
+        compatible = True  # The remote-only parser already checks its collection.
+    else:
+        local = current(name)
+        compatible = compatible_workflows(local, remote)
+    changed = compatible and (not local or (version(remote) >= version(local) and remote != local))
     result = dict(update=remote['version'] if changed else None)
     if name == 'catalog':
-        result['missing'] = len(missing_images(local)) if local else 0
+        result['missing'] = len(covers) - len(style_gallery.ready_covers(CACHE, covers))
     return result
 
 
 def cached(name='catalog'):
     if name == 'workflows':
         return local_workflows()
-    data = current(name)
-    response = dict(catalog=data, missing=len(missing_images(data)) if data else 0)
-    if data and data.get('collection'):
-        response['legacy'] = legacy_presets()
-        originals = installed_previews(styles=[p['image'] for p in data['presets']]).get('styles')
-        if originals:
-            response['previews'] = originals
-    return response
+    data, covers = local_catalog()
+    available = style_gallery.ready_covers(CACHE, covers)
+    return dict(catalog=data, bundled=False, legacy=legacy_presets(), previews=available,
+                coverCount=len(available), missing=len(covers)-len(available))
 
 
 def valid_image(digest, data):
@@ -299,29 +276,6 @@ def local_preview_path(digest, folder):
         if not path.is_symlink():
             return path
     return None
-
-
-def installed_previews(**allowed):
-    """Optional user-local originals; neither remote updates nor packaging include them."""
-    result = {}
-    for folder in local_preview_folders():
-        try:
-            with (folder / 'index.json').open('rb') as stream:
-                index = json.loads(stream.read(512 * 1024))
-        except (OSError, ValueError):
-            continue
-        if not isinstance(index, dict):
-            continue
-        for kind, keys in allowed.items():
-            values = index.get(kind)
-            if not isinstance(values, dict):
-                continue
-            for key in set(keys):
-                digest = values.get(key)
-                path = local_preview_path(digest, folder)
-                if path is not None and path.is_file():
-                    result.setdefault(kind, {}).setdefault(key, digest)
-    return result
 
 
 def local_preview(digest):
@@ -350,90 +304,35 @@ def cached_image(digest):
     return None
 
 
-def missing_images(data):
-    if data.get('originalOnly'):
-        return []  # Private originals are never downloaded by the public update service.
-    return [key for key in dict.fromkeys(p['image'] for p in data['presets']) if not cached_image(key)]
-
-
-def store_image(digest, data):
-    if not valid_image(digest, data):
-        raise ValueError('预设图片校验失败：' + digest[:12])
-    CACHE.mkdir(parents=True, exist_ok=True)
-    write_atomic(CACHE / (digest + '.webp'), data)
-
-
 def image(digest):
+    # Old saved styles may reuse their old local thumbnails, not reinstall the old library.
     if not re.fullmatch('[a-f0-9]{64}', digest):
         raise ValueError('预设图片标识无效')
-    with image_slots:
-        data = cached_image(digest)
-        if data is None:
-            data = download('styles/' + digest + '.webp', MAX_IMAGE)
-            store_image(digest, data)
-        return data
-
-
-def cache_images(keys, received, progress):
-    # Avoid hundreds of HTTPS requests on first install. Small updates fetch only the delta.
-    count = len(keys)
-    def report(done, total, **details):
-        if progress:
-            progress(done, total, **details)
-
-    if count <= 20:
-        for index, digest in enumerate(keys):
-            report(received, 0, images=index, count=count)
-            received += len(image(digest))
-    else:
-        archive = download(ARCHIVE, 128 * 1024 * 1024,
-                           lambda done, total: report(received + done, 0, stage='下载图片包'))
-        received += len(archive)
-        # Read only named WebP entries. Never extract repository paths to disk.
-        with zipfile.ZipFile(io.BytesIO(archive)) as bundle:
-            # GitHub replaces non-ASCII branch names in the archive's root directory.
-            roots = {name.partition('/')[0] for name in bundle.namelist()}
-            if len(roots) != 1 or roots.intersection({'', '.', '..'}):
-                raise ValueError('图片包目录结构无效')
-            prefix = roots.pop() + '/styles/'
-            for index, digest in enumerate(keys):
-                if index % 8 == 0:
-                    report(received, received, images=index, count=count)
-                try:
-                    entry = bundle.getinfo(prefix + digest + '.webp')
-                except KeyError as exc:
-                    raise ValueError('图片包缺少预览图，请稍后重试：' + digest[:12]) from exc
-                if entry.file_size > MAX_IMAGE:
-                    raise ValueError('预设图片过大')
-                store_image(digest, bundle.read(entry))
-    report(received, received, images=count, count=count)
+    return cached_image(digest)
 
 
 def refresh(name='catalog', progress=None):
     with refresh_locks[name]:
-        filename = name + '.json'
         on_chunk = progress
         if name == 'catalog' and progress:
             def on_chunk(done, total):
                 progress(done, 0, stage='下载目录')
         data = download(library_filename(name), 8 * 1024 * 1024, on_chunk)
         catalog = LIBRARIES[name](data)
-        try:
-            local = current(name)
-        except ValueError:
-            # A corrupt local index has already been reported by cached(). Allow repair.
-            if name != 'catalog':
-                raise
-            local = None
-        if name == 'catalog' and not compatible_catalog(local, catalog):
-            raise ValueError('线上目录属于旧风格库，已保留当前风格预设和原图策略')
-        if name == 'workflows' and not compatible_workflows(local, catalog):
-            raise ValueError('线上目录属于旧工作流集合或包含已下架示范，已保留当前模板')
-        if local and version(catalog) < version(local):
-            raise ValueError('线上版本较旧，已保留本地版本')
         if name == 'catalog':
-            cache_images(missing_images(catalog), len(data), progress)
-        # Publish the new index only after every referenced image has passed verification.
-        CACHE.mkdir(parents=True, exist_ok=True)
-        write_atomic(catalog_cache(bundled_catalog()) if name == 'catalog' else CACHE / filename, data)
+            try:
+                local, covers = local_catalog()
+            except ValueError:
+                local, covers = None, {}
+            if local and version(catalog)<version(local):
+                raise ValueError('线上版本较旧，已保留本地版本')
+            style_gallery.install(CACHE,catalog,local,covers,len(data),write_atomic,progress)
+        else:
+            local = current(name)
+            if not compatible_workflows(local, catalog):
+                raise ValueError('线上目录属于旧工作流集合或包含已下架示范，已保留当前模板')
+            if version(catalog)<version(local):
+                raise ValueError('线上版本较旧，已保留本地版本')
+            CACHE.mkdir(parents=True,exist_ok=True)
+            write_atomic(CACHE/'workflows.json',data)
         return catalog

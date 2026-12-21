@@ -16,7 +16,7 @@
 </p>
 
 <p>
-  <a href="https://github.com/LANMIN-X/Codex-PixFlow/releases/download/v0.6.1/Codex-PixFlow-0.6.1-darwin-arm64.tar.gz"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD_Mac_%E7%89%88-v0.6.1-137F70?style=for-the-badge&logo=apple&logoColor=white&labelColor=181B20" width="254" alt="下载 Mac 版 v0.6.1（Apple 芯片）" /></a>
+  <a href="https://github.com/LANMIN-X/Codex-PixFlow/releases/download/v0.6.2/Codex-PixFlow-0.6.2-darwin-arm64.tar.gz"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD_Mac_%E7%89%88-v0.6.2-137F70?style=for-the-badge&logo=apple&logoColor=white&labelColor=181B20" width="254" alt="下载 Mac 版 v0.6.2（Apple 芯片）" /></a>
 </p>
 
 [🖼️ 示例工作流](#示例工作流) · [🧩 节点介绍](#节点介绍) · [🤖 接入智能体](#接入-ai-智能体) · [📖 使用手册](docs/GUIDE.md) · [💬 问题反馈](https://github.com/LANMIN-X/Codex-PixFlow/issues)
@@ -56,6 +56,10 @@
   </tr>
 </table>
 
+## 内置库与风格预设
+
+节点库和工作流库随应用安装，也可在「关于 → 内置库」中检查更新。风格预设首次手动下载，共 250 项；封面来自对应的原始案例，下载后可离线使用。深度模型仍为可选下载。
+
 ## 示例工作流
 
 在应用左侧「工作流」直接打开 **26 个内置通用模板**。其中「UI 界面设计」含桌面设计图、移动端设计图、仅用提示词复刻和保留参考图复刻。下表是额外的可下载示例：打开文件后点击 GitHub 的 **Download raw file**，把 JSON 拖到画布上即可打开。
@@ -86,7 +90,7 @@
 | **提示词列表** | 最多 8 条。每行可单独接参考图，共用图接到 ImageGen。 |
 | **反推提示词** | 从图片提取角色、构图或风格描述，输出可编辑的文字。 |
 | **合并文本** | 按 A、B 的顺序拼接多段文字，可用换行、逗号或空格分隔。 |
-| **风格预设** | 从内置 250 项风格中按用途选择。点卡片即填入可编辑的风格词，示例图不参与生图。 |
+| **风格预设** | 首次使用时在「关于 → 管理内置库」下载 250 项风格和封面。点卡片填入可编辑风格词，封面不参与生图。 |
 | **风格迁移与提取** | 选择要提取的风格特征。勾选「配色」后可编辑七色色卡。 |
 | **ImageGen** | 根据提示词生成图片或 GIF，接入「参考图」可编辑原图。 |
 | **图片处理** | 用箭头或画笔标注修改位置，点「应用」后接到「参考图」。 |
@@ -134,7 +138,7 @@
 
 [MyGo](https://github.com/egoist/mygo) · [Basecoat](licenses/Basecoat-LICENSE.md) · [ag-psd](licenses/PSD-LICENSE.md) · [Depth Anything V2 Small](native/Depth-LICENSE.txt) · [Bootstrap Icons](licenses/Bootstrap-Icons-LICENSE.md)
 
-现行风格库参考 [VaneAi888](https://github.com/VaneAi888/vane-gpt-image-skills)、[xianyu110](https://github.com/xianyu110/awesome-gpt-images-2.6) 和 [ai-boost](https://github.com/ai-boost/awesome-image-video-prompts)。应用附带改写后的风格词和案例链接；第三方原图不随公开安装包分发。旧版风格库的来源也保留在[素材来源与许可](docs/GUIDE.md#风格素材来源)。
+现行风格库参考 [VaneAi888](https://github.com/VaneAi888/vane-gpt-image-skills)、[xianyu110](https://github.com/xianyu110/awesome-gpt-images-2.6) 和 [ai-boost](https://github.com/ai-boost/awesome-image-video-prompts)。风格词和案例索引单独下载。封面从对应的原始公开地址下载并缓存到本机，不由 PixFlow 转载或随安装包分发。旧版风格库的来源也保留在[素材来源与许可](docs/GUIDE.md#风格素材来源)。
 
 ---
 

@@ -1,4 +1,4 @@
-let presets=[],styleCategories=[],legacyPresets=[],styleByName=new Map(),styleExamples=Object.create(null),catalogVersion='',catalogError='',catalogRequest,catalogUpdate='',missingImages=0
+let presets=[],styleCategories=[],legacyPresets=[],styleByName=new Map(),styleExamples=Object.create(null),catalogVersion='',catalogBundled,catalogError='',catalogRequest,catalogUpdate='',missingImages=0
 
 // Text for the bundled workflows only. Credits and CC BY 4.0 sources in docs/GUIDE.md.
 const templateStyles=[
@@ -22,19 +22,22 @@ function indexStyles(){
  styleByName=new Map([...templateStyles,...legacyPresets,...presets].map(p=>[p.name,p]))
 }
 
-function localPreviewURL(digest){
- return typeof digest==='string'&&/^[a-f0-9]{64}$/.test(digest)?'local-previews/'+digest+'.webp':''
+const legacyImage=p=>({...p,image:'styles/'+p.image+'.webp'})
+
+function coverURL(digest,remote){
+ return typeof digest==='string'&&/^[a-f0-9]{64}$/.test(digest)?
+  (remote?'style-covers/':'local-previews/')+digest+'.webp':''
 }
 
-function useCatalog(data,missing=0,legacy,previews){
- const image=p=>({...p,image:'styles/'+p.image+'.webp'})
- presets=data.presets.map(p=>({...image(p),originalOnly:data.originalOnly===true,
-  originalImage:localPreviewURL(previews?.[p.image])}))
+function useCatalog(data,missing=0,legacy,previews,bundled){
+ presets=data.presets.map(p=>({...legacyImage(p),originalOnly:data.originalOnly===true,
+  originalImage:coverURL(previews?.[p.image],data.gallerySchema===1)}))
  styleCategories=data.categories||[...new Set(presets.map(p=>p.kind))]
- if(legacy)legacyPresets=legacy.map(image)
+ if(legacy)legacyPresets=legacy.map(legacyImage)
  indexStyles()
  styleExamples=Object.assign(Object.create(null),data.examples)
  catalogVersion=data.version
+ catalogBundled=bundled
  catalogUpdate=catalogError=''
  missingImages=missing
 }
@@ -59,7 +62,7 @@ function styleButton(n){
 }
 
 function galleryItems(kind,saved,recent){
- const available=presets.length?presets:templateStyles
+ const available=presets
  if(kind==='全部')return available
  if(kind!=='收藏'&&kind!=='最近使用')return available.filter(p=>p.kind===kind)
  // A renamed bookmark keeps its saved wording, even after a preset update.
@@ -103,8 +106,9 @@ function refreshCatalogNodes(){
 async function loadCatalog(){
  try{
   catalogRequest=api('catalog')
-  const {catalog,missing,legacy,previews}=await catalogRequest
-  if(catalog)useCatalog(catalog,missing,legacy,previews)
+  const {catalog,missing,legacy,previews,bundled}=await catalogRequest
+  if(catalog)useCatalog(catalog,missing,legacy,previews,bundled)
+  else if(legacy){legacyPresets=legacy.map(legacyImage);indexStyles()}
  }catch(err){
   catalogError=err.message
   console.warn('风格预设读取失败',err)

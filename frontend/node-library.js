@@ -1,6 +1,6 @@
 // One signed package owns all node types. The host owns graph traversal and storage.
 let activeNodes=bundledNodes,nodeUpdate=null,nodeCheckError=''
-const nodeCacheKey='pixFlowNodeLibrary'
+const nodeCacheKey='pixFlowNodeLibrary:'+bundledNodes.channel
 
 function nodeRegistry(pack,previous){
  const {nodes:nodeDefs,groups:nodeGroups}=pack
@@ -40,12 +40,13 @@ function newerNodes(version){
 }
 
 async function verifyNodes(pack){
- const {version,api,source,signature}=pack
- if(api!==bundledNodes.api)throw Error('节点库需要新版应用')
+ const {version,api,channel,source,signature}=pack||{}
+ if(channel!==bundledNodes.channel||api!==bundledNodes.api)throw Error('节点库与当前应用不兼容')
+ newerNodes(version)
  if(typeof source!=='string'||typeof signature!=='string')throw Error('节点包不完整')
  const bytes=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0))
  const key=await crypto.subtle.importKey('raw',bytes(nodePublicKey),'Ed25519',false,['verify'])
- const message=new TextEncoder().encode('Codex PixFlow nodes\n'+api+'\n'+version+'\n'+source)
+ const message=new TextEncoder().encode('Codex PixFlow nodes\n'+channel+'\n'+api+'\n'+version+'\n'+source)
  if(!await crypto.subtle.verify('Ed25519',key,bytes(signature),message))throw Error('节点库签名校验失败')
 }
 
@@ -68,7 +69,7 @@ async function applyNodes(pack,live){
  const url=URL.createObjectURL(new Blob([pack.source],{type:'text/javascript'}))
  let next
  try{next=(await import(url)).default}finally{URL.revokeObjectURL(url)}
- if(next.version!==pack.version||next.api!==pack.api)throw Error('节点包版本不匹配')
+ if(next.version!==pack.version||next.api!==pack.api||next.channel!==pack.channel)throw Error('节点包版本不匹配')
  if(live&&(runningTab||assisting||descriptionRuns.size||drag))throw Error('请在画布任务结束后更新节点库')
  const previous=activeNodes
  swapNodes(next,previous)

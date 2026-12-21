@@ -2568,7 +2568,7 @@ function browseStyles(n,saved,favoriteError){
   const kinds=['全部','最近使用','收藏',...styleCategories]
   items=galleryItems(kind,saved,recent)
   empty=kind==='收藏'?favoriteError||'在风格节点点击「收藏风格」，即可在这里找到。':
-   kind==='最近使用'?recentError||'应用过的风格会显示在这里。':'暂无预设'
+   kind==='最近使用'?recentError||'应用过的风格会显示在这里。':!presets.length?'下载风格预设后即可浏览。':'暂无预设'
   tabs.innerHTML=kinds.map(k=>'<button aria-pressed="'+(kind==k)+'">'+esc(k)+'</button>').join('')+'<span></span>'
   search.placeholder=items.some(p=>p.author)?'搜索名称、提示词或作者':'搜索名称或提示词'
   render()

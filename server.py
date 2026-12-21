@@ -59,12 +59,14 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.allowed(): return self.send_error(403)
         path=urlparse(self.path).path[1:] or 'index.html'
-        if path in catalog.LIBRARIES or path.startswith(('styles/','local-previews/')):
+        if path in catalog.LIBRARIES or path.startswith(('styles/','local-previews/','style-covers/')):
             try:
                 if path in catalog.LIBRARIES:return self.reply(catalog.cached(path))
-                match=re.fullmatch(r'(styles|local-previews)/([0-9a-f]{64})\.webp',path)
+                match=re.fullmatch(r'(styles|local-previews|style-covers)/([0-9a-f]{64})\.webp',path)
                 if not match:return self.send_error(404)
-                image=catalog.local_preview(match[2]) if match[1]=='local-previews' else catalog.image(match[2])
+                if match[1]=='style-covers':image=catalog.style_gallery.image(catalog.CACHE,match[2])
+                elif match[1]=='local-previews':image=catalog.local_preview(match[2])
+                else:image=catalog.image(match[2])
                 if image is None:return self.send_error(404)
             except (OSError,ValueError) as exc:
                 return self.reply(dict(error=str(exc)),code=503)

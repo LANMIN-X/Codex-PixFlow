@@ -103,7 +103,7 @@ async function installLibrary(name,id,progress){
   if(!catalog)throw Error('未找到已下载的缓存')
   if(name==='catalog'){
    if(missing)throw Error('仍有 '+missing+' 张预览图未缓存')
-   useCatalog(catalog,0,legacy,previews)
+   useCatalog(catalog,0,legacy,previews,bundled)
    refreshCatalogNodes()
   }else useWorkflows(catalog,bundled)
  }finally{
@@ -140,22 +140,32 @@ function showLibraries(depth=null){
   row.className='setup-item download-fill'
   row.innerHTML='<span class="setup-icon">'+icon(symbol)+'</span><span class="setup-info"><strong>'+label+
    '</strong><small></small></span><span class="setup-status"><span></span><small></small></span>'+
-   '<input type="checkbox" aria-label="'+label+'"><progress max="100" aria-label="'+label+'下载进度" hidden></progress>'
+   '<progress max="100" aria-label="'+label+'下载进度" hidden></progress>'
   find('.setup-list').append(row)
-  const input=row.querySelector('input')
+  const input=document.createElement('input')
+  input.type='checkbox'
+  input.setAttribute('aria-label',label)
   input.onchange=render
   row.querySelector('.setup-info small').textContent=desc
   const entry={name,label,row,input,bar:row.querySelector('progress'),bytes:0,done:0,status:'',complete:false}
   configure(entry)
   return entry
  }
+ function choice(entry,available,checked=false){
+  const {input,row,bar}=entry
+  input.checked=checked
+  input.disabled=!available
+  if(available)row.insertBefore(input,bar)
+  else input.remove()
+ }
  function configure(entry){
   const {input,name,label}=entry
-  input.checked=!!depth||pending.includes(label)
-  input.disabled=name==='depth'||!input.checked
+  const pendingItem=!!depth||pending.includes(label)
+  choice(entry,name!=='depth'&&pendingItem,pendingItem)
   entry.status=''
   if(depth){
    entry.bytes=depth.bytes
+   choice(entry,depth.available&&!depth.cached,depth.available&&!depth.cached)
    return
   }
   if(name==='nodes'){
@@ -164,7 +174,9 @@ function showLibraries(depth=null){
    return
   }
   if(name!=='depth'&&!input.checked){
-   entry.status=name==='catalog'?'已缓存':workflowBundled?'已内置':'已安装'
+   if(name==='catalog'){
+    if(typeof catalogBundled==='boolean')entry.status=catalogBundled?'已内置':'已缓存'
+   }else entry.status=workflowBundled?'已内置':'已安装'
    return
   }
   if(name==='catalog')return
@@ -173,7 +185,7 @@ function showLibraries(depth=null){
    entry.bytes=info.bytes
    if(name==='depth'){
     entry.cached=info.cached
-    input.disabled=phase!=='ready'||info.cached||!info.available
+    if(phase==='ready')choice(entry,info.available&&!info.cached,input.checked)
     if(info.cached||!info.available)entry.status=info.cached?'已缓存':'暂不可用'
    }
    render()
@@ -230,7 +242,7 @@ function showLibraries(depth=null){
   later.disabled=stopping||busy&&(!transfer?.started||transfer.finishing)
   sub.textContent=ready&&depth?'安装后自动继续重建。模型会保存在本机，供下次使用。':
    viewing?(installed?'当前没有待更新的资源。':'节点、风格预设和工作流已就绪。'):
-   stopping?'正在取消…':ready?(hasLibraryUpdate()?'更新后立即生效，已打开的画布保持不变。':missingImages?'补齐预览图后，离线也能浏览风格库。':!catalogVersion?'工作流已随应用安装，建议下载风格预设。':'选择要更新的资源，完成后将自动缓存。'):
+   stopping?'正在取消…':ready?(hasLibraryUpdate()?'更新后立即生效，已打开的画布保持不变。':missingImages?'补齐预览图后，离线也能浏览风格库。':!catalogVersion?'下载后可使用风格词和原图封面。':'选择要更新的资源，完成后将自动缓存。'):
    phase==='done'?'已将所选资源保存到本机。':phase==='paused'?'下载已暂停，可随时继续。':
    phase==='error'?items.filter(i=>i.error).map(i=>i.label+'更新失败，'+i.error).join('。'):
    transfer?.finishing?(transfer.name==='depth'?'正在编译深度模型…':'正在校验'+transfer.label+'…'):'正在下载所选资源，完成后将自动缓存。'
@@ -295,6 +307,7 @@ function showLibraries(depth=null){
     if(i.name==='catalog')label.textContent=presets.length+' 项预设与案例'
     if(i.name==='workflows')label.textContent=templates.length+' 个工作流模板'
     i.complete=true
+    i.input.remove()
     i.bytes=i.done||i.bytes
     i.done=i.bytes
     i.status='已完成'

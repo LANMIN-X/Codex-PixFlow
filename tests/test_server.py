@@ -423,8 +423,19 @@ Batch
 | Model | Modality | Input | Output | Cached input |
 | gpt-image-2 | Image | $3.50 | $11.00 | $0.75 |
 """
+    style_image=io.BytesIO()
+    Image.new('RGB',(4,7),'#79ACBC').save(style_image,'WEBP',lossless=True)
+    style_raw=style_image.getvalue()
+    style_digest=hashlib.sha256(style_raw).hexdigest()
+    style_id='b'*64
+    style_fixture=dict(version='3.1.0',collection='pixflow-style-collection',gallerySchema=1,originalOnly=True,
+                       examples={'Fixture':'Local style text'},
+                       assets={style_digest:dict(source='vane',path='previews/fixture.webp',
+                                               bytes=len(style_raw),size=[4,7],frames=1)},
+                       presets=[dict(name='Fixture',kind='Style',group='Style',text='Local style text',
+                                     image=style_id,cover=dict(asset=style_digest))])
     start=f"""import runpy
-from backend import depth_model, pricing, generation
+from backend import depth_model, pricing, generation, catalog, style_gallery
 from pathlib import Path
 from urllib.response import addinfourl
 def local_model(url,timeout):
@@ -437,6 +448,18 @@ def fetch():
     with open({str(Path(d)/'price-fetches')!r},'a') as calls:calls.write('x')
     return {table!r}
 pricing.fetch=fetch
+download=catalog.download
+def local_style_manifest(path,limit,progress=None):
+    if path==style_gallery.FILENAME:
+        body={json.dumps(style_fixture).encode()!r}
+        if progress:progress(len(body),len(body))
+        return body
+    return download(path,limit,progress)
+catalog.download=local_style_manifest
+def local_style_image(asset,digest):
+    assert digest=={style_digest!r}
+    return {style_raw!r}
+style_gallery.download=local_style_image
 persist=generation.persist
 def write_history(job):
     if job['state']=='done' and job.get('workflow') and not Path({d!r},'fault').exists():
@@ -468,26 +491,29 @@ runpy.run_path('server.py',run_name='__main__')"""
             with urllib.request.urlopen(url+'/'+path) as asset:
                 assert asset.headers.get_content_type()==mime and asset.read()
         styles=api('catalog')
-        assert styles['catalog']['collection']=='pixflow-style-collection' and len(styles['catalog']['presets'])==250
-        assert styles['missing']==0 and styles['legacy']==[]
+        assert styles==dict(catalog=None,bundled=False,legacy=[],previews={},coverCount=0,missing=0)
         flows=api('workflows')
         assert flows['bundled'] and not flows['stale'] and len(flows['catalog']['templates'])==26
         private=Path(d)/'Vane Local Previews'
         folder=private/'images'
         folder.mkdir(parents=True)
-        pic=io.BytesIO()
-        Image.new('RGB',(4,7),'#79ACBC').save(pic,format='WEBP',lossless=True)
-        data=pic.getvalue()
-        digest=hashlib.sha256(data).hexdigest()
-        (folder/(digest+'.webp')).write_bytes(data)
-        default=styles['catalog']['presets'][0]['image']
-        (private/'index.json').write_text(json.dumps(dict(styles={default:digest})))
-        assert api('catalog')['previews']=={default:digest}
-        assert api('catalog')['catalog']==styles['catalog']
-        with urllib.request.urlopen(url+'/local-previews/'+digest+'.webp') as local:
-            assert local.headers.get_content_type()=='image/webp' and local.headers['Cache-Control'].startswith('private')
-            assert local.read()==data
-        for blocked in ['presets.js','gallery.js','styles/001.webp','local-previews/index.json','local-previews/'+'a'*64+'.webp','backend/generation.py','../server.py','vendor/../../server.py']:
+        (folder/(style_digest+'.webp')).write_bytes(style_raw)
+        (private/'index.json').write_text(json.dumps(dict(styles={style_id:style_digest})))
+        # Previous local imports do not activate the downloadable library.
+        assert api('catalog')==styles
+        req=urllib.request.Request(url+'/libraries/update',headers={'Origin':url,'Content-Type':'application/json'},
+            data=json.dumps(dict(name='catalog',id='a'*36)).encode())
+        with urllib.request.urlopen(req) as stream:
+            events=[json.loads(line) for line in stream]
+        assert events[0]=={'started':True} and events[-1]=={'complete':True},events
+        styles=api('catalog')
+        assert styles['catalog']==style_fixture and styles['bundled'] is False and styles['coverCount']==1
+        assert styles['previews']=={style_id:style_digest}
+        for path in ['/style-covers/','/local-previews/']:
+            with urllib.request.urlopen(url+path+style_digest+'.webp') as local:
+                assert local.headers.get_content_type()=='image/webp' and local.headers['Cache-Control'].startswith('private')
+                assert local.read()==style_raw
+        for blocked in ['presets.js','gallery.js','styles/001.webp','local-previews/index.json','local-previews/'+'a'*64+'.webp','style-covers/'+'a'*64+'.webp','style-covers/index.json','backend/generation.py','../server.py','vendor/../../server.py']:
             try: api(blocked)
             except urllib.error.HTTPError as exc: assert exc.code==404
             else: raise AssertionError(blocked)

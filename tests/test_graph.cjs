@@ -7,9 +7,11 @@ const nodeLibrary=require('node:child_process').execFileSync('python3',
  ['-B','-c','from backend.node_library import builtin_script;print(builtin_script().decode())'],{cwd:root,encoding:'utf8'})+
  fs.readFileSync(frontend+'/node-library.js','utf8')
 {
- const {nodeRegistry,bundledNodes:pack,newerNodes}=eval('"use strict";'+nodeLibrary+'\n;({nodeRegistry,bundledNodes,newerNodes})')
+ const {nodeRegistry,bundledNodes:pack,newerNodes,nodeCacheKey}=eval('"use strict";'+nodeLibrary+'\n;({nodeRegistry,bundledNodes,newerNodes,nodeCacheKey})')
  const {kinds}=nodeRegistry(pack)
  assert.equal(Object.keys(kinds).length,17)
+ assert.equal(pack.channel,'pixflow-2')
+ assert.equal(nodeCacheKey,'pixFlowNodeLibrary:pixflow-2')
  assert.deepEqual(kinds.resolution.slice(4),['i',['i']])
  assert.equal(newerNodes(pack.version),false)
  assert.throws(()=>newerNodes('1.2'),/版本无效/)
@@ -1148,12 +1150,22 @@ assert.ok(templates.every(t=>!t.sourceUrl&&!t.group.startsWith('Vane ')))
 assert.deepEqual(templates.filter(t=>t.group==='UI 界面设计').map(t=>t.name),[
  'UI 复刻 (仅用提示词)','UI 复刻 (保留参考图)','桌面设计图','移动端设计图'])
 {
- const collection=JSON.parse(fs.readFileSync(frontend+'/style-catalog.json','utf8'))
+ const shipped=process.env.PIXFLOW_STYLE_MANIFEST
+ const examples=[['01 雪山留白','层次留白'],'xianyu110','ai-boost'].map((x,i)=>Array.isArray(x)?
+  x:[x+' 测试','可编辑视觉示范 '+(i+1),x+'/test'])
+ const used=templates.flatMap(t=>['style','compare'].filter(k=>t[k]).map(k=>[t[k],t[k+'Fallback']]))
+ const entries=[...new Map([...examples,...used].map(e=>[e[0],e])).values()]
+ const fallback={version:'3.1.0',collection:'pixflow-style-collection',gallerySchema:1,originalOnly:true,
+  categories:['海报封面'],examples:{},presets:entries.map(([name,text,caseSource],i)=>({
+   name,text,caseSource,url:'https://example.com/source',author:'Test',kind:'海报封面',group:'测试',
+   image:(i+1).toString(16).padStart(64,'0')
+  }))}
+ const collection=shipped?JSON.parse(fs.readFileSync(shipped,'utf8')):fallback
  const prior={name:'旧预设',text:'旧笔触与保留的提示词',kind:'旧库',group:'测试',image:'a'.repeat(64)}
  const cover='f'.repeat(64)
  useCatalog(collection,0,[...fixture.presets,prior],{[collection.presets[0].image]:cover})
  assert.equal(node('style',0,0,1).style,'01 雪山留白')
- assert.equal(presets.length,250)
+ assert.equal(presets.length,shipped?250:entries.length)
  const defaults=new Map(collection.presets.map(p=>[p.name,p]))
  let demoLinks=0
  for(const t of templates.filter(t=>t.style)){
@@ -1180,14 +1192,14 @@ assert.deepEqual(templates.filter(t=>t.group==='UI 界面设计').map(t=>t.name)
 
  assert.deepEqual(styleCategories,collection.categories)
  for(const kind of styleCategories)assert.ok(galleryItems(kind,[],[]).every(p=>p.kind===kind))
- assert.equal(presets[0].originalImage,'local-previews/'+cover+'.webp')
+ assert.equal(presets[0].originalImage,'style-covers/'+cover+'.webp')
  assert.match(styleButton({style:presets[0].name}),/original-cover/)
  assert.match(styleThumbnail(presets[0],true),/data-original-only/)
  assert.doesNotMatch(styleThumbnail(presets[0],true),/data-fallback/)
  assert.ok(!styleThumbnail(presets[0],true).includes('styles/'))
  assert.match(styleThumbnail(presets[1],true),/暂无原图/)
  assert.doesNotMatch(styleThumbnail(presets[1],true),/<img/)
- assert.equal(localPreviewURL('../style.webp'),'')
+ assert.equal(coverURL('../style.webp',true),'')
  assert.equal(styleByName.get(prior.name).text,prior.text)
  const nameOnly=restore({ns:[{k:'style',style:prior.name}]}).ns[0]
  assert.equal(nameOnly.presetPending,true)
@@ -1208,6 +1220,9 @@ assert.deepEqual(templates.filter(t=>t.group==='UI 界面设计').map(t=>t.name)
   assert.deepEqual(chosen.sources,[])
   assert.ok(chosen.prompt.includes(p.text)&&!chosen.prompt.includes(p.url)&&!chosen.prompt.includes(p.image))
  }
+ useCatalog({...fixture,presets:[]},0,[prior])
+ assert.equal(galleryItems('全部',[],[]).length,0)
+ assert.equal(galleryItems('收藏',[{key:'keep',name:'保留收藏',text:prior.text}],[])[0].text,prior.text)
  useCatalog(fixture,0,[])
 }
 for(const t of templates.filter(t=>!t.sourceUrl)){
@@ -2865,7 +2880,7 @@ async function testStyleGallery(){
  const items=kind=>galleryItems(kind,saved,readRecentStyles())
  assert.match(styleButton({style:'复古旅行海报'}),/内置风格词/)
  assert.doesNotMatch(styleButton({style:'复古旅行海报'}),/<img/)
- assert.equal(items('全部').length,13)
+ assert.equal(items('全部').length,0)
  assert.deepEqual(items('最近使用'),[])
  const p={name:'复古旅行海报',text:'色块',kind:'原有风格',group:'版画',image:'a'.repeat(64)}
  useCatalog({version:'1',presets:[p]})

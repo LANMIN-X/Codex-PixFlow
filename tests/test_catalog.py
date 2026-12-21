@@ -1,13 +1,14 @@
 import hashlib
 import io
-import zipfile
 import json
+import os
+from PIL import Image
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from backend import catalog, node_library
+from backend import catalog, node_library, style_gallery
 
 
 class CatalogTests(unittest.TestCase):
@@ -18,13 +19,12 @@ class CatalogTests(unittest.TestCase):
             response.headers = {}
             response.read.side_effect = [b'{}', b'', b'', b'']
             node_library.remote()
-            catalog.download('catalog.json', 1024)
-            catalog.download('workflows.json', 1024)
+            catalog.download(catalog.library_filename('catalog'), 1024)
+            catalog.download(catalog.library_filename('workflows'), 1024)
             urls = [call.args[0] for call in request.call_args_list]
             self.assertTrue(all(url.isascii() for url in urls))
             self.assertEqual([url.split('/')[-2:] for url in urls],
-                             [['resources', name + '.json'] for name in ('nodes', 'catalog', 'workflows')])
-        self.assertTrue(catalog.ARCHIVE.endswith('/refs/heads/resources'))
+                             [['resources', name] for name in (node_library.REMOTE_FILE, style_gallery.FILENAME, catalog.WORKFLOW_REMOTE)])
 
     def setUp(self):
         root = tempfile.TemporaryDirectory()
@@ -36,166 +36,141 @@ class CatalogTests(unittest.TestCase):
         previews = patch.object(catalog, 'LOCAL_PREVIEWS', path / 'private')
         previews.start()
         self.addCleanup(previews.stop)
-        self.builtin = catalog.BUNDLED_CATALOG
-        override = patch.object(catalog, 'BUNDLED_CATALOG', path / 'no-bundled-catalog.json')
-        override.start()
-        self.addCleanup(override.stop)
-        self.image = b'RIFF0000WEBPdata'
-        self.digest = hashlib.sha256(self.image).hexdigest()
-        self.item = dict(name='Example', text='Test', kind='Style', group='Group', image=self.digest)
-        self.data = dict(version='1.0.0', examples={'demo': 'text'}, presets=[self.item])
+        file=io.BytesIO()
+        im=Image.new('RGB',(8,4),'red')
+        im.paste((0,0,255),(4,0,8,4))
+        im.save(file,'PNG')
+        self.image=file.getvalue()
+        self.digest=style_gallery.sha(self.image)
+        self.legacy_webp=io.BytesIO()
+        im.save(self.legacy_webp,'WEBP',lossless=True)
+        self.item=dict(name='Example',text='Test',kind='Style',group='Group',image='1'*64)
+        self.legacy=dict(version='1.0.0',examples={'demo':'text'},presets=[self.item])
+        self.cover=dict(source='vane',path='previews/fixture.png',bytes=len(self.image),size=[8,4],frames=1)
+        self.data=dict(self.legacy,version='3.1.0',collection=style_gallery.COLLECTION,gallerySchema=1,originalOnly=True,
+                       assets={self.digest:self.cover},
+                       presets=[dict(self.item,cover=dict(asset=self.digest,crop=[0,0,4,4])),
+                                dict(self.item,name='Second',image='2'*64,cover=dict(asset=self.digest,crop=[4,0,8,4]))])
 
-    def test_offline_and_failed_refresh(self):
-        self.assertIsNone(catalog.cached()['catalog'])
-        with patch.object(catalog, 'download', side_effect=[json.dumps(self.data).encode(), self.image]) as download:
-            self.assertEqual(catalog.refresh(), self.data)
-            self.assertEqual(download.call_count, 2)
-            self.assertEqual(catalog.image(self.digest), self.image)
-        with patch.object(catalog, 'download', side_effect=OSError('offline')):
-            with self.assertRaises(OSError):
+    def download(self, obj):
+        return patch.object(catalog,'download',return_value=json.dumps(obj).encode())
+
+    def install(self, data=None, raw=None):
+        with self.download(data or self.data) as download, patch.object(
+                style_gallery,'download',return_value=self.image if raw is None else raw) as covers:
+            result = catalog.refresh()
+        download.assert_called_once()
+        self.assertEqual(download.call_args.args[0],style_gallery.FILENAME)
+        return result,covers.call_count
+
+    def test_no_gallery_until_download_and_original_cells_are_distinct(self):
+        self.assertFalse((catalog.FRONTEND/'style-catalog.json').exists())
+        legacy = catalog.CACHE/'catalog.json'
+        legacy.write_text(json.dumps(self.legacy))
+        with patch.object(catalog,'download',side_effect=AssertionError('must not call network on startup')):
+            blank = catalog.cached()
+            self.assertIsNone(blank['catalog'])
+            self.assertFalse(blank['bundled'])
+            self.assertEqual(blank['legacy'],self.legacy['presets'])
+            self.assertEqual(blank['coverCount'],0)
+        self.assertEqual(self.install(),(self.data,1))
+        out = catalog.cached()
+        self.assertEqual(out['catalog'],self.data)
+        self.assertEqual((out['bundled'],out['coverCount'],out['missing']),(False,2,0))
+        for key, color in [('1',(255,0,0)),('2',(0,0,255))]:
+            with Image.open(io.BytesIO(style_gallery.image(catalog.CACHE,out['previews'][key*64]))) as cell:
+                self.assertEqual((cell.size,cell.convert('RGB').getpixel((0,0))),((4,4),color))
+        self.assertEqual(json.loads(legacy.read_text()),self.legacy)
+        self.assertEqual(self.install(),(self.data,0))
+
+    def test_transaction_uses_previous_gallery_on_bad_original_and_repairs_corrupt_cover(self):
+        self.install()
+        before=catalog.cached()
+        damaged=style_gallery.cover_path(catalog.CACHE,before['previews']['1'*64])
+        damaged.write_bytes(b'broken')
+        self.assertEqual(catalog.cached()['missing'],1)
+        self.assertIsNone(style_gallery.image(catalog.CACHE,before['previews']['1'*64]))
+        changed=dict(self.data,version='3.1.1',presets=[
+                     dict(self.data['presets'][0],cover=dict(asset=self.digest,crop=[1,0,4,4])),self.data['presets'][1]])
+        with self.download(changed),patch.object(style_gallery,'download',side_effect=ValueError('原图校验失败')):
+            with self.assertRaisesRegex(ValueError,'未更换风格库'):
                 catalog.refresh()
-        with patch.object(catalog, 'download', return_value=b'{}'):
+        self.assertEqual(catalog.cached()['catalog'],before['catalog'])
+        self.assertEqual(self.install(),(self.data,1))
+        self.assertEqual(catalog.cached(),before)
+        index=catalog.CACHE/style_gallery.CACHE_INDEX
+        index.write_text('wrong')
+        with self.assertRaises(ValueError):catalog.cached()
+        self.install()
+        self.assertEqual(catalog.cached(),before)
+
+    def test_failed_first_download_stays_empty(self):
+        with self.download(self.data),patch.object(style_gallery,'download',side_effect=OSError('offline')):
+            with self.assertRaisesRegex(ValueError,'未更换风格库'):
+                catalog.refresh()
+        self.assertIsNone(catalog.cached()['catalog'])
+        self.assertFalse((catalog.CACHE/style_gallery.CACHE_INDEX).exists())
+
+    def test_gallery_updates_keep_legacy_collection_separate(self):
+        self.install()
+        changed=dict(self.data,presets=[dict(self.data['presets'][0],text='新内容'),self.data['presets'][1]])
+        with self.download(changed):
+            self.assertEqual(catalog.check_update('catalog'),dict(update='3.1.0',missing=0))
+        for bad in (self.legacy,dict(self.data,version='999.0.0',collection='other')):
+            with self.download(bad):
+                with self.assertRaisesRegex(ValueError,'格式不兼容'):
+                    catalog.refresh()
+        with self.download(dict(self.data,version='3.0.1')):
+            with self.assertRaisesRegex(ValueError,'版本较旧'):
+                catalog.refresh()
+
+    def test_unverified_sources_and_corrupt_bytes_are_rejected(self):
+        for options in [dict(path='https://example.net/a.png'),dict(path='previews/../a.png'),
+                        dict(path='previews/a.png?foo=bar'),dict(path='previews/a.png%2Ffoo'),
+                        dict(source='other'),dict(size=[99999,1]),dict(bytes=0)]:
             with self.assertRaises(ValueError):
-                catalog.refresh()
-        self.assertEqual(catalog.cached(), dict(catalog=self.data, missing=0))
-
-    def test_incremental_images_and_same_version_check(self):
-        path = catalog.CACHE / 'catalog.json'
-        path.write_text(json.dumps(self.data))
-        self.assertEqual(catalog.cached()['missing'], 1)
-        updated = dict(self.data, presets=[self.item, dict(self.item, name='Same image')])
-        data = json.dumps(updated).encode()
-        with patch.object(catalog, 'download', return_value=data):
-            self.assertEqual(catalog.check_update('catalog'), dict(update='1.0.0', missing=1))
-            with self.assertRaisesRegex(ValueError, '图片校验失败'):
-                catalog.refresh()
-            self.assertEqual(catalog.cached()['catalog'], self.data)
-        with patch.object(catalog, 'download', side_effect=[data, self.image]):
-            catalog.refresh()
-        with patch.object(catalog, 'download', return_value=data) as request:
-            self.assertEqual(catalog.check_update('catalog'), dict(update=None, missing=0))
-            request.reset_mock()
-            catalog.refresh()
-            request.assert_called_once()
-        older = json.dumps(dict(updated, version='0.9.0')).encode()
-        with patch.object(catalog, 'download', return_value=older):
-            self.assertIsNone(catalog.check_update('catalog')['update'])
-            with self.assertRaisesRegex(ValueError, '版本较旧'):
-                catalog.refresh()
-
-    def test_bulk_cache_checks_each_image_before_publishing(self):
-        items = []
-        def archive(corrupt):
-            out = io.BytesIO()
-            with zipfile.ZipFile(out, 'w') as z:
-                for number in range(25):
-                    data = self.image + bytes([number])
-                    digest = hashlib.sha256(data).hexdigest()
-                    items.append(dict(self.item, image=digest, name=str(number)))
-                    z.writestr('Codex-PixFlow-resources/styles/' + digest + '.webp',
-                               b'bad' if corrupt and number == 1 else data)
-            return out.getvalue()
-        bad = archive(True)
-        index = json.dumps(dict(self.data, presets=items)).encode()
-        with patch.object(catalog, 'download', side_effect=[index, bad]):
-            with self.assertRaisesRegex(ValueError, '图片校验失败'):
-                catalog.refresh()
-        self.assertIsNone(catalog.cached()['catalog'])
-        items.clear()
-        good = archive(False)
-        events = []
-        with patch.object(catalog, 'download', side_effect=[index, good]) as request:
-            catalog.refresh(progress=lambda done,total,**kw: events.append((done, total, kw)))
-            self.assertEqual(request.call_args.args[0], catalog.ARCHIVE)
-            self.assertEqual(catalog.cached()['missing'], 0)
-            self.assertTrue(all(catalog.image(item['image']) for item in items))
-        size = len(index) + len(good)
-        self.assertEqual(events[-1], (size, size, dict(images=24, count=24)))
-
-    def test_style_catalog_is_bundled_and_keeps_legacy_without_old_updates(self):
-        path = catalog.CACHE / 'catalog.json'
-        path.write_text(json.dumps(self.data))
-        with patch.object(catalog,'BUNDLED_CATALOG',self.builtin):
-            with patch.object(catalog,'download',side_effect=AssertionError('network')):
-                local = catalog.cached()
-                c = local['catalog']
-                self.assertEqual(len(c['presets']),250)
-                self.assertEqual(len(c['examples']),250)
-                self.assertIs(c['originalOnly'],True)
-                self.assertEqual(local['missing'],0)
-                self.assertEqual(local['legacy'],self.data['presets'])
-                self.assertEqual(c['categories'],['海报封面','人像角色','商品静物','插画漫画','图文排版',
-                                                 '图标界面','风景建筑','节庆红包','风格改绘'])
-                self.assertEqual({x['kind'] for x in c['presets']},set(c['categories']))
-                self.assertEqual(sum(p.get('vane') is not None for p in c['presets']),153)
-                self.assertEqual(sum(p.get('caseSource','').startswith('xianyu110/') for p in c['presets']),23)
-                self.assertEqual(sum(p.get('caseSource','').startswith('ai-boost/') for p in c['presets']),74)
-                self.assertEqual({p['model'] for p in c['presets'] if p.get('caseSource')},{'GPT Image 2.6'})
-                self.assertEqual([x['slot'] for x in c['presets'][:99]],list(range(1,10))*11)
-                with patch.object(catalog,'cached_image',side_effect=AssertionError('originals use private paths')):
-                    self.assertEqual(catalog.missing_images(c),[])
-            huge_old=dict(self.data,version='999.8.7')
-            with patch.object(catalog,'download',return_value=json.dumps(huge_old).encode()):
-                self.assertIsNone(catalog.check_update('catalog')['update'])
-                with self.assertRaisesRegex(ValueError,'旧风格库'):
-                    catalog.refresh()
-            with patch.object(catalog,'download',return_value=json.dumps(dict(c,version='999.0.0',originalOnly=False)).encode()):
-                self.assertIsNone(catalog.check_update('catalog')['update'])
-                with self.assertRaisesRegex(ValueError,'原图策略'):
-                    catalog.refresh()
-            fixed=dict(c,version='3.0.2')
-            with patch.object(catalog,'download',return_value=json.dumps(fixed).encode()):
-                self.assertEqual(catalog.check_update('catalog')['update'],'3.0.2')
-                catalog.refresh()
-                self.assertEqual(catalog.cached()['catalog'],fixed)
-            self.assertEqual(json.loads(path.read_text()),self.data)
+                style_gallery.validate(dict(self.data,assets={self.digest:dict(self.cover,**options)}))
+        invalid=dict(self.data,assets=dict(self.data['assets'], **{'a'*64:self.cover}))
+        with self.assertRaisesRegex(ValueError,'未使用原图'):
+            style_gallery.validate(invalid)
+        active=patch.object(style_gallery,'build_opener')
+        opener=active.start()
+        self.addCleanup(active.stop)
+        response=opener.return_value.open.return_value.__enter__.return_value
+        response.headers={'Content-Length':str(len(self.image))}
+        response.geturl.return_value=style_gallery.origin(self.cover)
+        response.read.return_value=self.image
+        self.assertEqual(style_gallery.download(self.cover,self.digest),self.image)
+        self.assertNotIn('Authorization',opener.return_value.open.call_args.args[0].headers)
+        response.read.side_effect=[self.image[:12],self.image]
+        self.assertEqual(style_gallery.download(self.cover,self.digest),self.image)
+        response.read.side_effect=None
+        response.read.return_value=self.image[:-1]+b'x'
+        with self.assertRaisesRegex(ValueError,'校验失败'):
+            style_gallery.download(self.cover,self.digest)
 
     def test_untrusted_catalog(self):
         for changes in [dict(image='../x'), dict(url='javascript:alert(1)', author='a'), dict(text=5)]:
             with self.assertRaises(ValueError):
-                catalog.parse(json.dumps(dict(self.data, presets=[dict(self.item, **changes)])))
+                catalog.parse(json.dumps(dict(self.legacy, presets=[dict(self.item, **changes)])))
         with self.assertRaises(ValueError):
-            catalog.parse(json.dumps(dict(self.data, presets=[self.item, self.item])))
+            catalog.parse(json.dumps(dict(self.legacy, presets=[self.item, self.item])))
         for categories in (['其他'], ['收藏'], ['Style','Style']):
             with self.assertRaisesRegex(ValueError,'风格分类'):
-                catalog.parse(json.dumps(dict(self.data,categories=categories)))
+                catalog.parse(json.dumps(dict(self.legacy,categories=categories)))
         with self.assertRaisesRegex(ValueError,'风格预览策略'):
-            catalog.parse(json.dumps(dict(self.data,originalOnly='true')))
+            catalog.parse(json.dumps(dict(self.legacy,originalOnly='true')))
 
-    def test_user_local_originals_overlay_only_existing_items(self):
-        with patch.object(catalog,'BUNDLED_CATALOG',self.builtin), patch.object(
-                catalog,'download',side_effect=AssertionError('private previews must not use the network')):
-            base = catalog.cached()
-            default_digest = base['catalog']['presets'][0]['image']
-            folder = catalog.LOCAL_PREVIEWS / 'images'
-            folder.mkdir(parents=True)
-            original = folder / (self.digest + '.webp')
-            original.write_bytes(self.image)
-            (catalog.LOCAL_PREVIEWS / 'index.json').write_text(json.dumps(dict(
-                styles={default_digest:self.digest, 'unlisted':self.digest},
-                templates={'01 中央英雄':self.digest, '旅行海报':self.digest},
-                groups={'Vane 电影海报':self.digest})))
-            self.assertEqual(catalog.cached()['previews'],{default_digest:self.digest})
-            self.assertEqual(catalog.cached()['catalog'],base['catalog'])
-            self.assertNotIn('previews',catalog.cached('workflows'))
-            self.assertEqual(catalog.local_preview(self.digest),self.image)
-            self.assertIsNone(catalog.local_preview('../index'))
-            original.write_bytes(self.image+b'changed')
-            self.assertIsNone(catalog.local_preview(self.digest))
-            original.unlink()
-            self.assertNotIn('previews',catalog.cached())
-            self.assertNotIn('previews',catalog.cached('workflows'))
-            community=catalog.LOCAL_PREVIEWS.with_name('Community Style Previews')
-            (community/'images').mkdir(parents=True)
-            new_digest=next(p['image'] for p in base['catalog']['presets'] if p.get('caseSource'))
-            community_image=community/'images'/(self.digest+'.webp')
-            community_image.write_bytes(self.image)
-            (community/'index.json').write_text(json.dumps(dict(styles={new_digest:self.digest})))
-            original.write_bytes(self.image)
-            self.assertEqual(catalog.cached()['previews'],{default_digest:self.digest,new_digest:self.digest})
-            self.assertEqual(catalog.local_preview(self.digest),self.image)
-            original.unlink()
-            self.assertEqual(catalog.local_preview(self.digest),self.image)
+    def test_old_local_originals_do_not_populate_new_library(self):
+        folder=catalog.LOCAL_PREVIEWS/'images'
+        folder.mkdir(parents=True)
+        webp=self.legacy_webp.getvalue()
+        digest=style_gallery.sha(webp)
+        (folder/(digest+'.webp')).write_bytes(webp)
+        (catalog.LOCAL_PREVIEWS/'index.json').write_text(json.dumps({'styles':{'1'*64:digest}}))
+        self.assertEqual(catalog.local_preview(digest),webp)
+        self.assertEqual(catalog.cached()['previews'],{})
+        self.assertIsNone(catalog.cached()['catalog'])
 
     def test_bundled_workflows_and_update_checks(self):
         with patch.object(catalog, 'download', side_effect=AssertionError('network')):
@@ -203,12 +178,15 @@ class CatalogTests(unittest.TestCase):
         self.assertTrue(original['bundled'])
         self.assertEqual(len(original['catalog']['templates']), 26)
         self.assertEqual(original['catalog']['version'],'1.3.1')
-        style_file=Path(__file__).resolve().parents[1]/'frontend'/'style-catalog.json'
-        current_styles = {p['name']:p for p in catalog.parse(style_file.read_bytes())['presets']}
         demo_links = [(item,k) for item in original['catalog']['templates'] for k in ('style','compare') if k in item]
         self.assertEqual(len(demo_links),10)
-        for item,key in demo_links:
-            self.assertEqual(current_styles[item[key]]['text'],item[key+'Fallback'])
+        self.assertTrue(all(item[key+'Fallback'].strip() for item,key in demo_links))
+        if 'PIXFLOW_STYLE_MANIFEST' in os.environ:
+            style_file=Path(os.environ['PIXFLOW_STYLE_MANIFEST'])
+            current_styles={p['name']:p for p in catalog.parse_style_gallery(style_file.read_bytes())['presets']}
+            self.assertEqual(len(current_styles),250)
+            for item,key in demo_links:
+                self.assertEqual(current_styles[item[key]]['text'],item[key+'Fallback'])
         self.assertTrue(catalog.general_workflows(original['catalog']))
         self.assertEqual(sum(item['group']=='UI 界面设计' for item in original['catalog']['templates']),4)
         current = original['catalog']
@@ -289,19 +267,16 @@ class CatalogTests(unittest.TestCase):
             catalog.refresh('workflows')
         self.assertEqual(catalog.cached('workflows')['catalog'], data)
 
-    def test_image_integrity_and_cache(self):
-        with patch.object(catalog, 'download', return_value=self.image) as download:
-            with self.assertRaises(ValueError):
-                catalog.image('a' * 64)
-            self.assertFalse(list(catalog.CACHE.glob('*.webp')))
-            self.assertEqual(catalog.image(self.digest), self.image)
-            download.reset_mock()
-            self.assertEqual(catalog.image(self.digest), self.image)
-            download.assert_not_called()
-            (catalog.CACHE / (self.digest + '.webp')).write_bytes(b'corrupt')
-            self.assertEqual(catalog.image(self.digest), self.image)
-            download.assert_called_once()
-
+    def test_legacy_image_uses_local_bytes_only(self):
+        data=self.legacy_webp.getvalue()
+        digest=style_gallery.sha(data)
+        with patch.object(catalog,'download',side_effect=AssertionError('legacy network is retired in this client')):
+            self.assertIsNone(catalog.image(digest))
+            path=catalog.CACHE/(digest+'.webp')
+            path.write_bytes(data)
+            self.assertEqual(catalog.image(digest),data)
+            path.write_bytes(b'broken')
+            self.assertIsNone(catalog.image(digest))
 
 if __name__ == '__main__':
     unittest.main()

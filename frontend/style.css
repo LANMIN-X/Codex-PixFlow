@@ -903,9 +903,9 @@ dialog.ask{width:min(90vw,360px);padding:20px;box-shadow:var(--shadow)}
 #library-setup .setup-close{position:absolute;top:18px;right:18px;width:30px;height:30px;padding:0;color:var(--muted-foreground)}
 .setup-sub{font-size:13px;color:var(--muted-foreground);line-height:1.6;margin:7px 0 0;overflow-wrap:anywhere}
 .setup-list{display:grid;gap:8px;margin-top:18px}
-.setup-item{display:grid;grid-template-columns:32px minmax(0,1fr) auto 16px;align-items:center;column-gap:10px;padding:13px 12px;border-radius:11px;background:var(--raised);cursor:pointer}
+.setup-item{display:grid;grid-template-columns:32px minmax(0,1fr) auto 16px;align-items:center;column-gap:10px;padding:13px 12px;border-radius:11px;background:var(--raised)}
+.setup-item:has(input:enabled){cursor:pointer}
 .setup-item:has(input:enabled):hover{background:var(--popover)}
-.setup-item:has(input:disabled){cursor:default}
 .setup-icon{display:grid;place-items:center;background:#ffffff0a;width:32px;height:32px;border-radius:8px}
 .setup-info,.setup-status{display:grid;gap:3px}
 .setup-item small{background:none;padding:0}
