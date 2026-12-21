@@ -60,17 +60,20 @@
 
 ## 效果对比
 
-<p align="center">
-  <strong>重构分辨率</strong><br />
-  <a href="docs/images/resolution-reconstruction-comparison.gif"><img src="docs/images/resolution-reconstruction-comparison.gif" width="380" alt="重构分辨率动画对比：分割线移动时呈现发丝、织纹和肤质的变化" /></a><br />
-  <sub>分块重绘后拼合大图，动图放大对比发丝、织纹和肤质。</sub>
-</p>
-
-<p align="center">
-  <strong>画质重建</strong><br />
-  <a href="docs/images/quality-rebuild-comparison.gif"><img src="docs/images/quality-rebuild-comparison.gif" width="380" alt="画质重建动画对比：分割线移动时呈现火焰、浪花和暗部细节的变化" /></a><br />
-  <sub>整张图按原画幅重建，动图对比火焰、浪花和暗部细节。</sub>
-</p>
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <a href="docs/images/resolution-reconstruction-comparison.gif"><img src="docs/images/resolution-reconstruction-comparison.gif" width="100%" alt="重构分辨率动画对比：分割线移动时呈现发丝、织纹和肤质的变化" /></a><br />
+      <strong>重构分辨率</strong><br />
+      <sub>放大发丝与织纹</sub>
+    </td>
+    <td align="center" width="50%">
+      <a href="docs/images/quality-rebuild-comparison.gif"><img src="docs/images/quality-rebuild-comparison.gif" width="100%" alt="画质重建动画对比：分割线移动时呈现火焰、浪花和暗部细节的变化" /></a><br />
+      <strong>画质重建</strong><br />
+      <sub>对比火焰与浪花</sub>
+    </td>
+  </tr>
+</table>
 
 ## 内置库与风格预设
 
