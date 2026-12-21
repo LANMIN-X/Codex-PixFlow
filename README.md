@@ -6,7 +6,7 @@
 
 ### 在 Mac 上用 Codex 搭建图像工作流
 
-把提示词、参考图和风格连到 ImageGen，批量生成系列图、标注局部修改，或导出分层 PSD。
+把提示词、参考图和风格连到 ImageGen，可批量生图、标注局部修改、分块重绘大图，或导出分层 PSD。
 
 <p>
   <img src="https://img.shields.io/badge/macOS-Apple%20Silicon-202429?style=flat-square&logo=apple&logoColor=white" alt="macOS · Apple Silicon" />
@@ -58,7 +58,7 @@
 
 ## 示例工作流
 
-应用内置 **26 个通用工作流模板**。想看看一组图如何共用风格，或同一份文案如何生成不同布局，可以从下面选一个示例。打开文件后点击 GitHub 的 **Download raw file**，把下载的 JSON 拖到画布上即可新建标签。
+在应用左侧「工作流」直接打开 **26 个内置通用模板**。其中「UI 界面设计」含桌面设计图、移动端设计图、仅用提示词复刻和保留参考图复刻。下表是额外的可下载示例：打开文件后点击 GitHub 的 **Download raw file**，把 JSON 拖到画布上即可打开。
 
 | 想做什么 | 打开示例 | 试试看 |
 | --- | --- | --- |
@@ -86,15 +86,24 @@
 | **提示词列表** | 最多 8 条。每行可单独接参考图，共用图接到 ImageGen。 |
 | **反推提示词** | 从图片提取角色、构图或风格描述，输出可编辑的文字。 |
 | **合并文本** | 按 A、B 的顺序拼接多段文字，可用换行、逗号或空格分隔。 |
-| **风格预设** | 选好画风后接到 ImageGen 的「风格」。示例图仅供预览。 |
+| **风格预设** | 从内置 250 项风格中按用途选择。点卡片即填入可编辑的风格词，示例图不参与生图。 |
 | **风格迁移与提取** | 选择要提取的风格特征。勾选「配色」后可编辑七色色卡。 |
 | **ImageGen** | 根据提示词生成图片或 GIF，接入「参考图」可编辑原图。 |
 | **图片处理** | 用箭头或画笔标注修改位置，点「应用」后接到「参考图」。 |
 | **画质重建** | 参考原图的滤镜、明暗和轮廓重建细节。比例不符时保留模型输出并提示，工作流继续运行。 |
+| **重构分辨率（Beta）** | 把一张静态图分块交给 Codex 重绘，对齐真实回图后拼成大图。支持 2、4、8、16、24、32 块。 |
 | **预览与保存** | 点击图片放大查看。导出时可另选格式和尺寸，原图保持不变。 |
 | **PSD 拆层** | 分析静态图中的文字、形状和图像图层，补齐素材后导出分层 PSD。 |
 | **条件分支** | 从两组文本中选一组，或在 A 为空时自动使用 B。 |
 | **便签** | 在画布上记录思路或操作说明。无需连线，内容不参与生成。 |
+
+### 重构分辨率
+
+1. 在画布空白处按 **A** 或双击添加节点，连接「加载图片 → 重构分辨率 → 预览与保存」。
+2. 导入一张静态图，选分块数，点击「重绘并拼合」。确认框会显示 Codex 调用上限：各块先调用一次，和邻块对不上的块最多再试两次。
+3. 预览随回图逐块补齐，拼合后自动显示成图和实际尺寸。打开大图可点「查看接缝」，标出相邻块的融合区域；默认关闭，不会写进导出的图片。
+
+合成尺寸取决于回图的原生像素与重叠裁边，不是固定 2K／4K，也不是把原图直接放大。建议先从 2 块试起。更多细节见[使用手册](docs/GUIDE.md#重构分辨率beta)。
 
 ## 接入 AI 智能体
 
@@ -125,7 +134,7 @@
 
 [MyGo](https://github.com/egoist/mygo) · [Basecoat](licenses/Basecoat-LICENSE.md) · [ag-psd](licenses/PSD-LICENSE.md) · [Depth Anything V2 Small](native/Depth-LICENSE.txt) · [Bootstrap Icons](licenses/Bootstrap-Icons-LICENSE.md)
 
-风格与案例来自 [acesjohnny](https://github.com/acesjohnny/gpt-image-style-atlas)、[bthnbdk](https://github.com/bthnbdk/ai-art-style-prompts) 和 [苍何 GPT-Image2 图库](licenses/Gallery-LICENSE.md)。图片已压缩，部分提示词已改写，详见[素材来源与许可](docs/GUIDE.md#风格素材来源)。
+现行风格库参考 [VaneAi888](https://github.com/VaneAi888/vane-gpt-image-skills)、[xianyu110](https://github.com/xianyu110/awesome-gpt-images-2.6) 和 [ai-boost](https://github.com/ai-boost/awesome-image-video-prompts)。应用附带改写后的风格词和案例链接；第三方原图不随公开安装包分发。旧版风格库的来源也保留在[素材来源与许可](docs/GUIDE.md#风格素材来源)。
 
 ---
 
