@@ -25,8 +25,8 @@
 
 ## 启动
 
-1. 安装 Python 3.9+ 与新版 Codex CLI。已有 Node.js 和 npm 时可运行 `npm install -g @openai/codex@latest`。
-2. 运行 `codex login`，选择 ChatGPT 登录。用 `codex login status` 确认。需要有内置生图权限和可用额度。程序移除 API Key 环境变量，要求 CLI 支持 `codex exec --ignore-user-config` 及 image_generation 功能。可通过 `codex exec --help` 和 `codex features list` 检查。
+1. 安装 Python 3.9+。使用默认 Codex 接入时，还需安装新版 Codex CLI；已有 Node.js 和 npm 时可运行 `npm install -g @openai/codex@latest`。
+2. 如果使用 Codex 接入，运行 `codex login`，选择 ChatGPT 登录。用 `codex login status` 确认。需要有内置生图权限和可用额度。程序移除 API Key 环境变量，要求 CLI 支持 `codex exec --ignore-user-config` 及 image_generation 功能。可通过 `codex exec --help` 和 `codex features list` 检查。
 3. Mac 双击 Codex PixFlow.app。若要在浏览器中单独运行，先退出应用，再执行 `python3 server.py`，默认打开 http://127.0.0.1:7856 。保持终端和页面开启，终端 Ctrl+C 退出。端口冲突时可用 `PORT=7857 python3 server.py`。
 4. 首次启动时可选「稍后更新」。旧模板的风格词仍随应用提供，打开「文生图」就能修改提示词。示例优先选择当前风格库的条目；没有对应预设时使用模板自带的风格词。风格词随包提供，可以离线浏览；原图需保存在本机。
 
@@ -136,9 +136,11 @@ ImageGen 静态图的新设计可选「手机 App」（iOS、Android、微信小
 - 「从失败任务继续」会使用修改后的提示词。如果同时换了参考图、模型或输出参数，可选「沿用原批次」使用原提示词与原配置，或「按当前画布运行」重新计算并复用有效缓存。改动节点、连线或张数后需要重新运行。PSD 拆层的输入变化后请回到拆层节点重新确认。
 - 如果看到「原图已保存，历史记录写入失败」，可在队列或历史打开所在目录。请在退出应用前排除写入问题，点「重试保存记录」。此操作只补写索引，不会再次生成。
 - 草稿及命名工作流保存在当前浏览器的 IndexedDB，切换端口或浏览器后需导入 JSON。同名保存会覆盖。右键已保存的工作流可删除。导出的 PixFlow JSON 包含上传的参考图、编辑所用原图和固定预览的源图，保留裁剪及标注，不含普通生成预览或缓存。若原图不可读，导出会停止并提示对应节点编号。
-- 本地服务只监听回环地址。历史索引及保存位置设置保存在 ~/ImageFlow，可通过 FLOW_DATA 环境变量更改。删除历史会删除该记录对应的图片。成功写入后会清理本次 Codex 新会话中对应的原图，不扫描删除旧会话。若保存失败，保留源文件。请仅运行可信工作流，提示词和图片将在运行时发往 Codex。
+- 本地服务只监听回环地址。历史索引及保存位置设置保存在 ~/ImageFlow，可通过 FLOW_DATA 环境变量更改。删除历史会删除该记录对应的图片。成功写入后会清理本次 Codex 新会话中对应的原图，不扫描删除旧会话。若保存失败，保留源文件。请仅运行可信工作流，提示词和图片将在运行时发往 Codex 或你配置的 API 服务。
 
 ## 参数边界
+
+以下说明适用于默认的 Codex 接入；另见 [API 接入](#切换-api-接入)。
 
 顶栏按 Codex 返回的限额周期显示剩余百分比。点击查看账号、套餐、额度重置时间和本次运行的 Codex Token 合计，刷新页面后显示最近任务的用量。ImageGen 节点汇总本次调用，队列和历史显示每次调用的明细。取每次 `codex exec` 最后一次有效的 `turn.completed.usage`，输入加输出，缓存和推理明细不重复相加。重试会计入已返回用量的失败调用。旧记录、取消或缺少数据的任务会标为未返回。
 
@@ -148,7 +150,7 @@ ImageGen 静态图的新设计可选「手机 App」（iOS、Android、微信小
 
 点击顶部状态或「模型」打开 Codex 账号、剩余额度、Token 用量和模型选项。「需要安装」表示没有找到 Codex CLI，「需要登录」表示尚未使用 ChatGPT 账号登录。按面板指引处理后点击刷新。若提示服务未连接，请重新启动应用。
 
-仅使用 Codex 的 ChatGPT 订阅。启动时检测 PATH 中的 Codex CLI，若缺少动画功能，macOS 上会再检查 ChatGPT 应用自带的 CLI。可通过 `FLOW_CODEX` 指定唯一的 CLI 路径。「关于」显示 Codex CLI 版本，Mac 应用还会显示应用版本。GIF 直出为[实验功能](https://github.com/openai/codex/pull/59073)，只在直出动图任务中传入 `--enable image_generation_animation`。账号和服务端仍需支持。当前[内置工具](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/ext/image-generation/src/tool.rs)未暴露 SVG 输出参数，项目不接入独立图片 API。
+Codex 接入使用 ChatGPT 订阅。启动时检测 PATH 中的 Codex CLI，若缺少动画功能，macOS 上会再检查 ChatGPT 应用自带的 CLI。可通过 `FLOW_CODEX` 指定唯一的 CLI 路径。「关于」显示 Codex CLI 版本，Mac 应用还会显示应用版本。GIF 直出为[实验功能](https://github.com/openai/codex/pull/59073)，只在直出动图任务中传入 `--enable image_generation_animation`。账号和服务端仍需支持。当前[内置工具](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/ext/image-generation/src/tool.rs)未暴露 SVG 输出参数。
 
 | 界面 | 执行方式 |
 |---|---|
@@ -216,8 +218,10 @@ ImageGen 静态图的新设计可选「手机 App」（iOS、Android、微信小
 
 ### 切换 API 接入
 
+> API 接入已提供配置入口。目前没有可用于实测的 API，仅做过本地模拟测试；真实请求的兼容性和生成效果尚未验证。
+
 打开「模型 → API 接入」。Base URL 留空使用 OpenAI 官方；中转填写服务的 API 基础地址。保存各地址对应的 Key 后刷新模型列表，再分别选择调度模型和生图模型。推理强度可留默认；所选模型不支持该强度时，请改回默认。
 
-API 模式下，生图、参考图编辑、反推、风格提取、提示词处理和工作流中的模型步骤都走当前 API，不回退到 Codex。官方文本调用 Responses 接口，兼容中转调用 Chat Completions；图像使用 Images 接口。视觉分析和结构化任务需调度模型及中转支持相应能力。动图在 API 生成分帧图后由本机合成。API 调用单独计费。
+切换到 API 模式后，生图、参考图编辑、反推、风格提取、提示词处理和工作流中的模型请求会发往当前 API，不回退到 Codex。官方文本调用 Responses 接口，兼容中转调用 Chat Completions；图像使用 Images 接口。视觉分析和结构化任务需调度模型及中转支持相应能力。动图在 API 生成分帧图后由本机合成。API 调用单独计费。
 
 刷新模型不会生成图片。要验证实际出图，可确认后试生成一张。状态会保留最近结果；Key 不会写进工作流或任务历史。

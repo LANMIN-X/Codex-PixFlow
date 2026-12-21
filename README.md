@@ -8,6 +8,8 @@
 
 把提示词、参考图和风格连到 ImageGen，可批量生图、标注局部修改、分块重绘大图，或导出分层 PSD。
 
+默认使用 Codex，也提供 [API 接入](docs/GUIDE.md#切换-api-接入)设置。目前没有可用于实测的 API，仅做过本地模拟测试，真实接口的兼容性和生图效果尚未验证。
+
 <p>
   <img src="https://img.shields.io/badge/macOS-Apple%20Silicon-202429?style=flat-square&logo=apple&logoColor=white" alt="macOS · Apple Silicon" />
   <a href="https://www.python.org/downloads/macos/"><img src="https://img.shields.io/badge/Python-3.9%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.9+" /></a>
@@ -30,7 +32,7 @@
 > [!IMPORTANT]
 > 将应用拖入「应用程序」，按[启动说明](docs/GUIDE.md#启动)配置环境，并运行 `python3 -m pip install Pillow`。
 >
-> 用 `codex login` 登录有生图权限和可用额度的 ChatGPT 账号，不支持仅用 API Key。
+> 使用默认的 Codex 接入时，用 `codex login` 登录有生图权限和可用额度的 ChatGPT 账号。此模式不支持只用 API Key 登录。
 >
 > 首次打开若提示 **「已损坏，无法打开」**，确认安装包的 SHA-256 与[发布页](https://github.com/LANMIN-X/Codex-PixFlow/releases)一致后，在终端运行以下命令。
 >
@@ -131,7 +133,7 @@
 ## 数据与隐私
 
 - **本机保存**　生成的图片默认保存在 `~/ImageFlow`，可在「设置」中更改。导出的工作流 JSON 可能包含上传的参考图，分享前请检查。
-- **模型调用**　生图、反推提示词、提取风格和分析 PSD 图层时，相关图文会发送给 Codex，并消耗账号额度。
+- **模型调用**　生图、反推提示词、提取风格和分析 PSD 图层时，相关图文会发送给当前选择的服务。Codex 接入消耗账号额度；API 接入由对应服务单独计费。
 - **智能体权限**　接入的客户端可以读取画布图文、编辑草稿和更改设置。请只连接可信的客户端。
 
 ## 致谢
