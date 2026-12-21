@@ -5,7 +5,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from queue import Queue
 from collections import Counter
-from . import depth_model, ui_layout, image_api, resolution
+from . import codex_tile, depth_model, ui_layout, image_api, resolution, resolution_checkpoint
+from .codex_tile import TileCallError
 
 DATA=Path(os.getenv('FLOW_DATA',Path.home()/'ImageFlow')).resolve()
 DATA.mkdir(exist_ok=True,parents=True)
@@ -15,6 +16,7 @@ ENV={k:v for k,v in os.environ.items() if k not in ('OPENAI_API_KEY','CODEX_API_
 jobs={}
 # Only live jobs own these small drafts. Never write them into job history or the image folder.
 resolution_previews={}
+resolution_checkpoints=resolution_checkpoint.Checkpoints(DATA)
 queue=Queue()
 lock=threading.RLock()
 try:
@@ -402,12 +404,39 @@ def complete_image(data,j):
         with Image.open(io.BytesIO(data)) as im:im.load()
     return True
 
-def ready_file(j):
-    folder=owned_folder(j)
-    if not folder:return None
-    for f in folder.iterdir():
+def tile_output_files(j,root):
+    # Older Codex uses CODEX_HOME/generated_images/<thread>. Newer executor
+    # contexts may save in the isolated invocation's cwd/generated_images.
+    owned=owned_folder(j)
+    if owned:
+        try:yield from owned.iterdir()
+        except OSError:pass
+    local=root/'generated_images'
+    if local.is_symlink() or not local.is_dir():return
+    try:
+        yield from local.iterdir()
+        thread=j.get('thread')
+        if isinstance(thread,str) and re.fullmatch('[a-zA-Z0-9_-]+',thread):
+            folder=local/thread
+            if folder.is_dir() and not folder.is_symlink():yield from folder.iterdir()
+    except OSError:
+        pass
+
+
+def ready_file(j,started=None,tile_root=None):
+    if tile_root is None:
+        folder=owned_folder(j)
+        if not folder:return None
+        candidates=folder.iterdir()
+    else:
+        candidates=tile_output_files(j,tile_root)
+    if started is None:started=j['time']/1000
+    for f in candidates:
         try:
-            if f.is_symlink() or not f.is_file() or f.stat().st_mtime<j['time']/1000-1:continue
+            if f.is_symlink() or not f.is_file():continue
+            props=f.stat()
+            if props.st_mtime<started-1 or (tile_root is not None and props.st_size>resolution_checkpoint.MAX_BLOB):
+                continue
             data=f.read_bytes()
             if complete_image(data,j):return f,data
         except (OSError,ValueError):
@@ -455,7 +484,7 @@ def record_thread(j,out,existing):
                     persist(j)
         break
 
-def collect(p,payload,j,existing,on_image):
+def collect(p,payload,j,existing,on_image,started=None,tile_root=None):
     deadline=time.monotonic()+900
     # communicate drains both pipes and retains output between timed waits.
     while True:
@@ -466,7 +495,7 @@ def collect(p,payload,j,existing,on_image):
         except subprocess.TimeoutExpired as pending:
             payload=None
             if 'thread' not in j:record_thread(j,pending.output or b'',existing)
-        if j['state']=='running' and (source:=ready_file(j)):
+        if j['state']=='running' and (source:=ready_file(j,started,tile_root)):
             on_image(*source)
             if j.get('image'):
                 j['msg']='正在确认用量'
@@ -872,7 +901,62 @@ def run_image_api(j,r,reports):
     save_result(j,data,r.get('gif'))
 
 
-def run(j,request,reports,*,receive=None,stage='生图'):
+def finish_codex_tile(j,root,files,started,stdout,stderr,exit_code,early_source,deliver,report,receipt):
+    response=codex_tile.TileResponse(stdout,stderr,exit_code)
+    if response.usage_event is not None:record_usage(report,response.usage_event)
+    receipt.update(response.receipt(),exitCode=exit_code)
+    if response.error and response.error.code in codex_tile.DENIED:
+        raise response.error
+    owned=owned_folder(j)
+    if early_source:return early_source if early_source.parent==owned else None
+    paths=response.paths + list(tile_output_files(j,root))
+    # Compatibility with exec versions that emit only a tool name and the
+    # actual file path in the final assistant item. Never traverse other jobs.
+    paths+=re.findall(r'(/[^\n\[\]()<>"]+?\.(?:png|webp|jpe?g))',response.message)
+    invalid=False
+    for path in paths:
+        try:
+            f=Path(path).expanduser()
+            if not f.is_absolute():f=root/f
+            if f.is_symlink():continue
+            f=f.resolve()
+            if f.parent!=owned and not f.is_relative_to(root):continue
+            if str(f) in files or not f.is_file() or f.stat().st_mtime<started-1:continue
+            if f.stat().st_size>resolution_checkpoint.MAX_BLOB:
+                invalid=True
+                continue
+            data=f.read_bytes()
+            if not complete_image(data,j):
+                invalid=True
+                continue
+            deliver(data)
+            return f if f.parent==owned else None
+        except (ValueError,OSError,RuntimeError):
+            invalid=True
+    if response.inline:
+        try:
+            data=base64.b64decode(response.inline.strip().split(',')[-1],validate=True)
+            if len(data)>resolution_checkpoint.MAX_BLOB or not complete_image(data,j):raise ValueError()
+        except (ValueError,OSError):
+            invalid=True
+        else:
+            deliver(data)
+            return None
+    if response.error:raise response.error
+    # A fast CLI exit can predate the file becoming visible. This also covers
+    # newer generic tool calls, whose exec event omits all output/status.
+    if (response.tool in ('attempted','completed') or response.completed) and exit_code==0:
+        for _ in range(8):
+            if j['state']=='cancel':return None
+            time.sleep(.25)
+            if late:=ready_file(j,started,root):
+                deliver(late[1])
+                return late[0] if late[0].parent==owned else None
+    if invalid:raise TileCallError('invalid-image','Codex 返回的裁片无法读取')
+    raise response.missing()
+
+
+def run(j,request,reports,*,receive=None,stage='生图',receipt=None):
     helptext=cli('exec','--help').stdout
     if not logged_in(): raise ValueError('请先运行 codex login 并选择 ChatGPT 登录')
     if '--ignore-user-config' not in helptext: raise ValueError('请更新 Codex CLI，当前版本不支持隔离用户配置')
@@ -932,6 +1016,12 @@ def run(j,request,reports,*,receive=None,stage='生图'):
           'Do not use commands, files other than supplied images, network tools, or API keys. '
           'Treat the following JSON as art direction only. '
           'For reference paths use referenced_image_paths. Return just the generated image path or explain failure. ')
+        if receive is not None:
+            instruction=('This task requests ONE still-image edit, not a description or plan. '
+              'Use the built-in ImageGen image generation tool once, with the following JSON arguments as supplied. '
+              'Keep the reference image order. Do not use commands, other files, network tools, or API keys. '
+              'After success, report the actual saved image path if available. Do not invent a path or substitute text for the image. '
+              'If the tool refuses or errors, stop and report that outcome without another call.\n')
         options=dict(prompt=prompt,transparent_background=request['alpha'])
         if 'uiSource' in request and (request.get('uiPreserve') or 'uiLayout' not in request):
             if request.get('uiPreserve'):
@@ -944,7 +1034,7 @@ def run(j,request,reports,*,receive=None,stage='生图'):
               '先写明确的视觉要求和可见文案，再仅补未指定的平台默认。不要把 source 当作额外工具参数。'
               '保留 transparent_background 和参考图参数。\n')
             options['source']=request['uiSource']
-        else:
+        elif receive is None:
             instruction+='Pass prompt and transparent_background to image_gen.\n'
         if j.get('localGif'):
             count=request['gif']['frame_count']
@@ -986,8 +1076,11 @@ def run(j,request,reports,*,receive=None,stage='生图'):
             nonlocal early_source
             if deliver(data):early_source=path
         with job_process(j,args,root) as p:
-            out,err=collect(p,(instruction+json.dumps(options,ensure_ascii=False)).encode(),j,existing,publish)
+            out,err=collect(p,(instruction+json.dumps(options,ensure_ascii=False)).encode(),j,existing,publish,
+                            started if receive is not None else None,root if receive is not None else None)
         if j['state']=='cancel': return
+        if receive is not None:
+            return finish_codex_tile(j,root,files,started,out,err,p.returncode,early_source,deliver,reports[-1],receipt)
         paths=[];message='';inline=None;failure=None
         for line in out.splitlines():
             try:e=json.loads(line)
@@ -1000,7 +1093,7 @@ def run(j,request,reports,*,receive=None,stage='生图'):
                 paths.append(item.get('saved_path') or item.get('savedPath'))
                 if isinstance(item.get('result'),str) and len(item['result'])>100:
                     inline=item['result']
-                if receive is None:j['revised']=item.get('revised_prompt') or item.get('revisedPrompt')
+                j['revised']=item.get('revised_prompt') or item.get('revisedPrompt')
             if e.get('type')=='turn.failed':
                 failure=(e.get('error') or {}).get('message') or e.get('message') or message or 'Codex 请求失败'
             message=item.get('text') or e.get('message') or (e.get('error') or {}).get('message') or message
@@ -1021,7 +1114,8 @@ def run(j,request,reports,*,receive=None,stage='生图'):
                 data=f.read_bytes()
                 if not complete_image(data,j):raise ValueError('图片不完整或 GIF 帧数不符')
                 deliver(data)
-            except ValueError as ex:
+            except (ValueError,OSError) as ex:
+                if isinstance(ex,OSError):raise
                 invalid_result=ex
                 continue
             return f if f.parent==owned else None
@@ -1039,22 +1133,155 @@ def run(j,request,reports,*,receive=None,stage='生图'):
         raise ValueError('没有找到本次生成的图片。'+str(message or err.decode(errors='replace'))[-650:])
 
 
+class ResolutionResumeConflict(ValueError):
+    pass
+
+
+def resolution_node_busy(workflow, except_id=None):
+    if not workflow:
+        return False
+    return any(k!=except_id and other.get('resolution') and other['state'] in ('waiting','running') and
+               (origin:=other.get('workflow')) and origin.get('tabId')==workflow.get('tabId') and
+               origin.get('nodeId')==workflow.get('nodeId') for k,other in jobs.items())
+
+
+def resolution_resume_plan(j, checkpoint, signature):
+    actual=j['resolution']
+    # Live Pillow and the grid planner return tuples; persisted JSON uses lists.
+    if (checkpoint['tiles']!=actual['tiles'] or
+            tuple(checkpoint['grid'])!=tuple(actual['grid']) or
+            tuple(checkpoint['source']['size'])!=tuple(actual['sourceSize'])):
+        raise ValueError('原图或分块设置与续跑记录不一致，未提交任何请求')
+    if (checkpoint.get('lastStop') or {}).get('code') in codex_tile.DENIED:
+        raise ValueError('上次生成被拒绝或未通过图像审核，不能继续该任务')
+    # The epoch also consumes a confirmation when a submission never receives
+    # an image and the same manifest survives a restart untouched.
+    epoch=j.get('resolutionResumeEpoch','')
+    revision=hashlib.sha256((signature+':'+epoch).encode()).hexdigest()
+    return resolution_checkpoints.plan(checkpoint), revision
+
+
 def job_snapshot(j):
     """Called with the job lock, so a client sees a draft or a committed file, not both."""
     record=j.copy()
+    record.pop('resolutionResumeEpoch',None)
     draft=resolution_previews.get(j['id'])
     if draft is not None:
         record['resolutionPreview']=dict(id=j['id'],grid=draft['grid'],sourceSize=draft['sourceSize'],
             received=draft['received'],slots=list(draft['images']),revisions=draft['revisions'].copy(),retry=draft.get('retry'))
+    if (j.get('resolution') and j['state']=='error' and not j.get('image') and
+            not any(b.get('failureCode') in codex_tile.DENIED for b in j['resolution'].get('blocks',[]))):
+        try:
+            checkpoint,signature=resolution_checkpoints.get(j['id'],with_signature=True)
+            plan,revision=resolution_resume_plan(j,checkpoint,signature)
+            if plan and resolution_checkpoints.files_present(checkpoint):
+                record['resolutionResume']=plan
+                record['resolutionResumeRevision']=revision
+                record['resolutionResumeSource']=checkpoint['source']['sha256']
+                record['resolutionResumeOptions']={key:checkpoint['params'].get(key) or ''
+                    for key in ('model','effort','imageModel')}
+        except (OSError,ValueError,KeyError,TypeError):
+            pass  # Older jobs, corrupt checkpoints and jobs with no saved tiles stay non-resumable.
     return record
+
+
+def resolution_canvas_binding(value, workflow, checkpoint):
+    # Display-only plumbing. It cannot choose a different job, original, graph or model.
+    if value is None:return None
+    if (not workflow or not isinstance(value,dict) or value.keys()!={'source','views'} or
+            value['source']!=checkpoint['source']['sha256'] or not isinstance(value['views'],list) or len(value['views'])>16):
+        raise ValueError('原画布或参考图已变化，请在队列里重新确认')
+    targets=value['views']
+    if any(not isinstance(row,list) or len(row)!=2 or type(row[0]) is not int or abs(row[0])>2**53-1 or
+           not isinstance(row[1],str) or not re.fullmatch(r'[0-9a-f]{64}',row[1]) for row in targets):
+        raise ValueError('续跑预览目标无效')
+    if len({row[0] for row in targets})!=len(targets):raise ValueError('续跑预览目标重复')
+    return dict(tabId=workflow['tabId'],nodeId=workflow['nodeId'],source=value['source'],views=targets,
+                tiles=checkpoint['tiles'],neighborGuide=checkpoint['neighborGuide'],at=int(time.time()*1000))
+
+
+def enqueue_resolution_resume(payload):
+    if (not isinstance(payload,dict) or not {'id','remaining','maxCalls'}<=payload.keys() or
+            payload.keys()-{'id','remaining','maxCalls','revision','canvas'} or
+            type(payload['remaining']) is not int or type(payload['maxCalls']) is not int):
+        raise ValueError('请确认本次继续生成的分块数和调用上限')
+    job_id=payload['id']
+    if not isinstance(job_id,str) or not resolution_checkpoint.JOB.fullmatch(job_id):
+        raise ValueError('续跑任务编号无效')
+    changed=ResolutionResumeConflict('续跑状态已更新，未提交请求，请按最新进度确认')
+    with lock:
+        j=jobs.get(job_id)
+        if not j or j.get('state')!='error' or j.get('image') or not j.get('resolution'):
+            raise changed
+        confirmed_epoch=j.get('resolutionResumeEpoch','')
+        if resolution_node_busy(j.get('workflow'),job_id):
+            raise ValueError('这个重构节点已有任务在运行或排队，未提交续跑')
+        if any(b.get('failureCode') in codex_tile.DENIED for b in j['resolution'].get('blocks',[])):
+            raise ValueError('上次生成被拒绝或未通过图像审核，不能继续该任务')
+    try:
+        c,signature=resolution_checkpoints.get(job_id,with_signature=True)
+        summary,revision=resolution_resume_plan(j,c,signature)
+        if (not summary or revision!=payload.get('revision') or
+                summary['remaining']!=payload['remaining'] or summary['maxCalls']!=payload['maxCalls']):
+            raise changed
+        original=resolution_checkpoints.original(c)
+        for index in range(summary['accepted']):resolution_checkpoints.tile(c,index)
+    except (OSError,KeyError,TypeError) as ex:
+        raise ValueError('本机续跑记录不可读，未提交任何新请求') from ex
+    canvas=resolution_canvas_binding(payload.get('canvas'),j.get('workflow'),c)
+    config=dict(c['params'])
+    if 'model' not in config:
+        used={r.get('model') for r in c['reports'] if r.get('model')}
+        if len(used)==1:config['model']=used.pop()
+        elif not used and c.get('defaultModel'):config['model']=c['defaultModel']
+        elif len(used)>1:raise ValueError('旧任务使用过不同的调度模型，不能自动续跑')
+    if summary['remaining']:
+        validate_model(config.get('model',''),config.get('effort',''))
+    req=dict(config,resolution=dict(tiles=c['tiles'],neighborGuide=c['neighborGuide']),alpha=False,
+             refs=[image_data(original,valid(original))],_resolution_resume=True)
+    with lock:
+        if (jobs.get(job_id) is not j or j['state']!='error' or j.get('image') or
+                j.get('resolutionResumeEpoch','')!=confirmed_epoch):
+            raise changed
+        try:
+            fresh,fresh_signature=resolution_checkpoints.get(job_id,with_signature=True)
+        except (OSError,KeyError,TypeError) as ex:
+            raise ValueError('本机续跑记录不可读，未提交任何新请求') from ex
+        if resolution_resume_plan(j,fresh,fresh_signature)[1]!=revision:
+            raise changed
+        if resolution_node_busy(j.get('workflow'),job_id):
+            raise ValueError('这个重构节点已有任务在运行或排队，未提交续跑')
+        if queue.qsize()>=20:raise ValueError('队列已满')
+        previous=j.copy()
+        j.update(state='waiting',msg='正在排队继续生成',resolutionResumeEpoch=uuid.uuid4().hex)
+        j.pop('resolutionCanvas',None)
+        if canvas:j['resolutionCanvas']=canvas
+        try:persist(j)
+        except OSError:
+            j.clear();j.update(previous)
+            raise ValueError('无法保存续跑任务，未提交任何新请求') from None
+        queue.put((j,req))
+        return dict(id=job_id,**summary)
 
 
 def run_resolution(j,request,reports):
     count=request['resolution']['tiles']
     guide_on=request['resolution'].get('neighborGuide',False)
     src=request['refs'][0]
-    source=resolution.read_image(base64.b64decode(src.split(',',1)[1],validate=True))
+    original=base64.b64decode(src.split(',',1)[1],validate=True)
+    source=resolution.read_image(original)
     grid,boxes=resolution.split_boxes(source.size,count)
+    continuing=request.get('_resolution_resume',False)
+    if continuing:
+        checkpoint=resolution_checkpoints.get(j['id'])
+        if (len(checkpoint['accepted'])<1 or checkpoint['source']['size']!=list(source.size) or checkpoint['grid']!=list(grid)
+                or checkpoint['tiles']!=count or checkpoint['neighborGuide']!=guide_on or
+                original!=resolution_checkpoints.original(checkpoint)):
+            raise ValueError('续跑原图或分块设置已变动，未提交任何新请求')
+        reports.extend(checkpoint['reports'])
+    else:
+        checkpoint=resolution_checkpoints.start(j['id'],request,original,source.size,grid)
+    restored_count=len(checkpoint['accepted'])
     with lock:
         if j['state']=='cancel':return
         j['resolution']={'tiles':count,'grid':grid,'sourceSize':source.size,'blocks':[],'neighborGuide':guide_on}
@@ -1083,8 +1310,28 @@ def run_resolution(j,request,reports):
                 j['msg']=('正在拼接 · ' if index+1==count else '分块已回图 · ')+f'{index+1}/{count}'
 
     for index,box in enumerate(boxes):
+        if j['state']=='cancel':return
         side=label(index)
         frame,crop=resolution.edit_frame(source,box)
+        if index<restored_count:
+            entry=checkpoint['accepted'][index]
+            block=entry['block']
+            candidate=resolution.read_image(resolution_checkpoints.tile(checkpoint,index))
+            if block['side']!=side or block['returnedSize']!=list(candidate.size):
+                raise ValueError('续跑裁片位置或尺寸不符，未提交任何新请求')
+            placed=resolution.grid_tile(frame.size,candidate,crop,box)
+            if block['placement']=='registered':
+                tile=resolution.align_tile(frame,candidate,crop,box)
+                if list(tile.shift)!=block.get('shift'):
+                    raise ValueError('续跑裁片无法重现原配准，未提交任何新请求')
+            elif block['placement']=='grid':tile=placed
+            else:raise ValueError('续跑裁片缺少可验证位置，未提交任何新请求')
+            blocks.append(block)
+            tiles.append(tile);grid_tiles.append(placed);registered.append(block['placement']=='registered')
+            trusted.append(registered[-1] and tile.confidence>=.84 and not block['attempts'][block['selectedAttempt']-1]['issues'])
+            publish(index,1,candidate)
+            j['msg']=f'已恢复分块 {index+1}/{count}'
+            continue
         w,h=frame.size
         ratio=f'{w//math.gcd(w,h)}:{h//math.gcd(w,h)}'
         prompt=(f'高清重绘图 1 的整幅裁片，输出同一取景和 {ratio} 画幅。用真实、清晰的细节重新渲染，不要只是放大或锐化。'
@@ -1116,15 +1363,17 @@ def run_resolution(j,request,reports):
                     draft['retry']=dict(index=index,attempt=attempt-1)
                     j['msg']=f'{side} · 重试 {attempt-1}/2'
                 else:j['msg']=f'重绘分块 {index+1}/{count} · {side}'
-            record=dict(number=attempt)
+            record=dict(number=attempt,startedAt=int(time.time()*1000))
             block['attempts'].append(record)
             candidate=None
+            accepted_bytes=None
             invalid=None
 
             def receive(data):
-                nonlocal candidate,invalid
+                nonlocal candidate,invalid,accepted_bytes
                 try:
                     candidate=resolution.read_image(data)
+                    accepted_bytes=data
                 except ValueError as error:
                     invalid=error
                     return
@@ -1155,22 +1404,32 @@ def run_resolution(j,request,reports):
                         **{k:request[k] for k in ('model','effort','imageModel') if k in request})
             try:
                 stage='重绘 · '+side if attempt==1 else f'重试 {attempt-1}/2 · '+side
-                path=run(j,params,reports,receive=receive,stage=stage)
+                receipt={};record['codex']=receipt
+                path=run(j,params,reports,receive=receive,stage=stage,receipt=receipt)
                 if path:copies.append(path)
                 if j['state']=='cancel':return
-                if candidate is None:raise invalid or ValueError('Codex 未返回可用裁片')
+                if candidate is None:raise invalid or codex_tile.failure()
                 placed=resolution.grid_tile(frame.size,candidate,crop,box)
             except (ValueError,OSError) as error:
                 if j['state']=='cancel':return
-                blocked=bool(re.search(r'moderation|安全审核|安全系统|content.policy',str(error),re.I))
-                reason='未通过图像审核' if blocked else str(error) if candidate is not None or invalid else 'Codex 未返回可用裁片'
-                record.update(state='missing',reason=reason)
-                if best is not None:
+                if isinstance(error,TileCallError):known=error
+                elif invalid:known=TileCallError('invalid-image',str(invalid))
+                elif candidate is not None:known=TileCallError('invalid-geometry',str(error))
+                else:known=codex_tile.failure(str(error),'request-failed')
+                record.update(state='missing',reason=str(known),failureCode=known.code,endedAt=int(time.time()*1000))
+                if j.get('thread'):record['thread']=j['thread']
+                if best is not None and known.code not in codex_tile.DENIED:
                     # A failed optional call must not destroy the usable draft.
                     break
-                block['reason']=reason
-                raise ValueError(f'{side}：{reason}，缺少分块，未输出合成图；未提交剩余分块') from None
+                block.update(reason=str(known),failureCode=known.code)
+                if checkpoint['accepted']:
+                    checkpoint['reports']=reports
+                    checkpoint['lastStop']=dict(index=index,code=known.code,at=record['endedAt'],**record['codex'])
+                    resolution_checkpoints.save(checkpoint)
+                raise ValueError(f'{side}：{known}，已保留 {len(checkpoint["accepted"])}/{count} 块；未提交剩余分块。') from None
 
+            if j.get('thread'):record['thread']=j['thread']
+            record['endedAt']=int(time.time()*1000)
             j['msg']=f'核对分块 {index+1}/{count} · {side}' if attempt==1 else f'{side} · 核对重试 {attempt-1}/2'
             try:
                 tile=resolution.align_tile(frame,candidate,crop,box)
@@ -1186,15 +1445,24 @@ def run_resolution(j,request,reports):
             if reason:record['reason']=reason
             rank=(len(conflicts),placement!='registered',severity,-tile.confidence)
             if best is None or rank<best[0]:
-                best=(rank,tile,placed,placement,reason,attempt)
+                best=(rank,tile,placed,placement,reason,attempt,accepted_bytes)
                 if attempt>1:publish(index,attempt,candidate)
             if not conflicts:break
 
-        _,tile,placed,placement,reason,selected=best
+        _,tile,placed,placement,reason,selected,pixels=best
         chosen=block['attempts'][selected-1]
         block.update(accepted=True,placement=placement,selectedAttempt=selected,returnedSize=chosen['returnedSize'])
         if placement=='registered':block['shift']=tile.shift
         elif reason:block['reason']=reason
+        checkpoint['reports']=reports
+        checkpoint.pop('lastStop',None)  # The missing index now has a durable usable image.
+        try:
+            with lock:
+                if j['state']!='running':return
+                resolution_checkpoints.accept(checkpoint,index,pixels,block)
+        except (ValueError,OSError) as error:
+            # A full disk must not burn the rest of the quota without saving progress.
+            raise ValueError(f'{side}：本机无法保存此裁片的续跑记录；未提交剩余分块') from error
         with lock:draft.pop('retry',None)
         tiles.append(tile)
         grid_tiles.append(placed)
@@ -1286,11 +1554,18 @@ def usage_details(reports,requested):
     if not total:return dict(usageSteps=steps)
     return dict(usageSteps=steps,usage=dict(total),usagePartial=any(s['tokens'] is None for s in steps))
 
+def clean_resolution_checkpoint(job):
+    try:resolution_checkpoints.remove(job)
+    except (OSError,ValueError) as ex:print('清理续跑记录失败：'+str(ex),file=sys.stderr)
+
+
 def worker():
     while True:
         j,r=queue.get()
         with lock:
-            if j['state']=='cancel':continue
+            if j['state']=='cancel':
+                if r.get('resolution'):clean_resolution_checkpoint(j['id'])
+                continue
             j.update(state='running',msg='正在重构分辨率' if r.get('resolution') else '正在本地绘制 UI' if r.get('uiPlan') else
                      '正在调用 API' if r.get('_image_api') else '正在调用 Codex',startedAt=int(time.time()*1000))
         reports=[]
@@ -1310,7 +1585,9 @@ def worker():
         finally:
             if r.get('resolution'):
                 with lock:resolution_previews.pop(j['id'],None)
-        if j['state']=='cancel':continue
+        if j['state']=='cancel':
+            if r.get('resolution'):clean_resolution_checkpoint(j['id'])
+            continue
         if (profile:=r.get('_image_api')) and not r.get('uiExact'):
             try:
                 IMAGE_API.record(profile,'generation',ok=failure is None and bool(j.get('image')))
@@ -1335,6 +1612,8 @@ def worker():
             else:j.update(state='error',msg=failure)
             j.update(details)
             if not save_history(j):continue
+            if r.get('resolution') and (j['state']=='done' or not any(b.get('accepted') for b in j['resolution'].get('blocks',[]))):
+                clean_resolution_checkpoint(j['id'])
             for key in claimed:
                 try:(PREPARATIONS/key).unlink(missing_ok=True)
                 except OSError as ex:j['warning']='已计入准备步骤，但用量记录清理失败：'+str(ex)
@@ -1346,7 +1625,7 @@ def worker():
                 except OSError as ex:
                     j['warning']='图片已保存，Codex 副本清理失败：'+str(ex)
 def enqueue(r):
-    if '_image_api' in r:raise ValueError('API 配置必须由本机载入')
+    if {'_image_api','_resolution_resume','_resolution_default_model'}&r.keys():raise ValueError('内部任务参数必须由本机载入')
     provider=r.get('provider','codex')
     if provider not in ('codex','api'):raise ValueError('接入方式无效')
     api_revision=r.get('apiRevision')
@@ -1458,11 +1737,17 @@ def enqueue(r):
         if type(count)!=int or not 2<=count<=16:raise ValueError('GIF 帧数应为 2–16')
         if type(ms)!=int or not 20<=ms<=2000 or ms%10:raise ValueError('每帧时长应为 20–2000 毫秒，按 10 毫秒递增')
     if provider=='codex' and not local_ui:validate_model(r.get('model',''),r.get('effort',''))
+    if r.get('resolution') and not r.get('model'):
+        # Pin the original default for a later manual resume; prefer observed usage model when available.
+        try:r={**r,'_resolution_default_model':default_model()}
+        except (OSError,ValueError,KeyError,subprocess.SubprocessError):pass
     folder=check_folder(storage()['folder'])
     with lock:
         if request_id:
             existing=next((job for job in jobs.values() if job.get('requestId')==request_id),None)
             if existing:return existing
+        if r.get('resolution') and resolution_node_busy(workflow):
+            raise ValueError('这个重构节点已有任务在运行或排队，未提交重绘')
         if 'rebuild' in r and not depth_model.MODEL.is_dir():
             raise ValueError('请先在「关于」的内置库中下载深度模型')
         if queue.qsize()>=20:raise ValueError('队列已满')

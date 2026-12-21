@@ -526,6 +526,11 @@ summary{display:flex;align-items:center;justify-content:space-between;min-height
 .node details[open]>summary{color:var(--foreground);font-weight:500}
 .node :is(.body,details)>p{font-size:12px;line-height:1.6;color:var(--muted-foreground);margin-top:10px}
 .node :is(.full,.generate){margin-top:14px;border:0;border-radius:10px;height:38px}
+.resolution-actions{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:8px;margin-top:14px}
+.node .resolution-actions :is(.generate,.resolution-continue){width:100%;height:38px;margin:0;border:0;border-radius:10px;justify-content:center;white-space:nowrap;padding-inline:7px}
+.resolution-actions:has(.resolution-continue:not([hidden])) .generate{background:var(--secondary);color:var(--foreground)}
+.resolution-actions:has(.resolution-continue:not([hidden])) .generate:hover:not(:disabled){background:var(--accent)}
+
 .node .empty-preview,.node .empty-upload{display:grid;place-content:center;justify-items:center;gap:10px;border-radius:11px;background:var(--control);color:var(--muted-foreground);height:144px;font-size:13px;font-weight:400}
 .node .empty-upload:hover{color:var(--foreground);background:var(--secondary)}
 .node :is(.empty-preview,.empty-upload) svg{width:24px;height:24px}
@@ -695,6 +700,7 @@ p{color:var(--body-text);line-height:1.75;font-size:13px;white-space:pre-wrap;ov
 .history-problem p{color:#ffd694;text-wrap:pretty}
 .job-item[data-state=error] .task-state{color:var(--destructive)}
 .job-heading>span{display:flex;align-items:center;gap:9px;font-weight:600;font-size:13px}
+.task-resume-label{color:var(--muted-foreground);font-size:11px;font-weight:500;white-space:nowrap}
 .job-heading time,.job-item summary::after,.task-state{color:var(--muted-foreground)}
 .job-spec span,.job-prompt span,.job-detail summary{color:var(--label)}
 .history-info>summary:hover .job-heading time,.history-info[open]>summary::after{color:var(--foreground)}

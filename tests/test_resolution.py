@@ -5,6 +5,7 @@ import json
 import math
 import os
 from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
 import subprocess
 import sys
 import tempfile
@@ -15,7 +16,7 @@ from urllib.request import Request,urlopen
 
 from PIL import Image,ImageChops,ImageDraw,ImageStat
 
-from backend import resolution
+from backend import codex_tile, resolution
 
 ROOT=Path(__file__).resolve().parents[1]
 
@@ -271,7 +272,9 @@ elif sys.argv[1]=='app-server':
         print(json.dumps(dict(id=obj['id'],result=body)),flush=True)
 elif sys.argv[1]=='exec':
     assert sys.argv.count('-i') in (2,3) and '--enable' in sys.argv and '--ephemeral' in sys.argv
-    prompt=json.loads(sys.stdin.read().splitlines()[-1])
+    payload=sys.stdin.read().splitlines()
+    assert 'ONE still-image edit' in payload[0] and 'without another call' in payload[0]
+    prompt=json.loads(payload[-1])
     assert '高清重绘图 1' in prompt['prompt'] and '低分全景' in prompt['prompt']
     assert '只输出图 1 对应的裁片' in prompt['prompt']
     assert prompt['referenced_image_paths']==[sys.argv[i+1] for i,v in enumerate(sys.argv) if v=='-i']
@@ -303,6 +306,50 @@ elif sys.argv[1]=='exec':
     if marked('missing'):
         print(json.dumps(dict(type='turn.failed',error=dict(message='No fixture image returned'))),flush=True)
         sys.exit(1)
+    if marked('text-only'):
+        print(json.dumps(dict(type='item.completed',item=dict(type='agent_message',text='private fixture text'))),flush=True)
+        print(json.dumps(dict(type='turn.completed',usage=dict(input_tokens=7,output_tokens=2))),flush=True)
+        sys.exit(0)
+    if marked('generic-no-file'):
+        print(json.dumps(dict(type='item.completed',item=dict(type='tool_call',tool='image_generation'))),flush=True)
+        print(json.dumps(dict(type='turn.completed',usage=dict(input_tokens=7,output_tokens=2))),flush=True)
+        sys.exit(0)
+    if marked('refusal'):
+        print(json.dumps(dict(type='item.completed',item=dict(type='agent_message',phase='final_answer',
+                    text='I can’t generate that image. private fixture text'))),flush=True)
+        print(json.dumps(dict(type='turn.completed',usage=dict(input_tokens=7,output_tokens=2))),flush=True)
+        sys.exit(0)
+    if marked('moderation'):
+        # An early file or claimed path isn't permission to keep a denied output.
+        f.draw_edit(source,rate=2).save(path,format='PNG')
+        print(json.dumps(dict(type='item.completed',item=dict(type='image_generation',status='failed',
+                    error=dict(code='moderation_blocked',message='do not show private fixture text')))),flush=True)
+        print(json.dumps(dict(type='turn.completed',usage=dict(input_tokens=7,output_tokens=2))),flush=True)
+        sys.exit(0)
+    if marked('rate-limit'):
+        print(json.dumps(dict(type='turn.failed',error=dict(message='429 rate_limit; do not show private fixture text'))),flush=True)
+        sys.exit(1)
+    if marked('broken-image'):
+        path.write_bytes(bytes.fromhex('89504e470d0a1a0a2d2d2d'))
+        print(json.dumps(dict(type='item.completed',item=dict(type='image_generation',saved_path=str(path)))),flush=True)
+        sys.exit(0)
+    if marked('delayed-image'):
+        # Modern exec hides the artifact path and the worker can write inside
+        # the per-attempt working directory after the command exits.
+        target=pathlib.Path.cwd()/'generated_images'
+        target.mkdir()
+        path=target/'local-tile.png'
+        staged=target/'pending-image'
+        f.draw_edit(source,rate=2).save(staged,format='PNG')
+        pid=os.fork()
+        if pid==0:
+            os.close(1); os.close(2)
+            time.sleep(.3)
+            staged.replace(path)
+            os._exit(0)
+        print(json.dumps(dict(type='item.completed',item=dict(type='tool_call',tool='image_generation'))),flush=True)
+        print(json.dumps(dict(type='turn.completed',usage=dict(input_tokens=21,output_tokens=3))),flush=True)
+        sys.exit(0)
     if (root/'same-framing').exists():f.draw_edit(source,rate=2).save(path)
     elif marked('misalign'):Image.new('RGB',(500,1100),(1,7,20)).save(path)
     elif marked('weak'):Image.new('RGB',(500,1100),(74,91,70)).save(path)
@@ -322,7 +369,186 @@ else:sys.exit(1)
 '''
 
 
+class CodexTileEvents(unittest.TestCase):
+    def test_typed_and_generic_image_outcomes(self):
+        def run(*events,exit_code=0):
+            return codex_tile.TileResponse('\n'.join(json.dumps(i) for i in events).encode(),b'',exit_code)
+        turn=dict(type='turn.completed',usage=dict(input_tokens=8123,output_tokens=35))
+        generic=dict(type='item.completed',item=dict(type='tool_call',tool='image_generation'))
+        old=dict(type='item.completed',item=dict(type='image_generation',saved_path='picture.png',
+                                                status='completed'))
+        rejected=dict(type='item.completed',item=dict(type='image_generation',status='failed',
+                                failure=dict(type='usageLimitExceeded',limitId='image_gen')))
+        wrapped=dict(type='turn.failed',error=dict(message=json.dumps(dict(error=dict(code='content_policy_violation',
+                                                                                  message='private fixture text')))))
+        self.assertEqual(run(turn).missing().code,'no-image')
+        self.assertEqual(run(generic,turn).missing().code,'tool-result-unavailable')
+        self.assertEqual(run(old,turn).missing().code,'missing-file')
+        self.assertEqual(run(old,turn).paths,['picture.png'])
+        self.assertEqual(run(rejected,turn).missing().code,'quota')
+        for event,code in ((wrapped,'moderation'),
+              (dict(type='error',message='connection reset'),'network'),
+              (dict(type='turn.failed',error=dict(code='authentication_error')),'auth'),
+              (dict(type='error',error=dict(statusCode=429)),'rate-limit'),
+              (dict(type='item.completed',item=dict(type='image_generation',status='failed')),'tool-failed')):
+            with self.subTest(code=code):
+                response=run(event,turn)
+                self.assertEqual(response.missing().code,code)
+                self.assertNotIn('private fixture text',str(response.missing()))
+        self.assertEqual(run(exit_code=1).missing().code,'request-failed')
+        self.assertEqual(run({'type':[]},{'type':'item.completed','item':{'type':{}}}).missing().code,'request-failed')
+        failed_then_refused=run(dict(type='error',message='image generation returned no image data'),
+            dict(type='item.completed',item=dict(type='agent_message',text="I can't generate this image.")),turn)
+        self.assertEqual(failed_then_refused.missing().code,'refusal')
+        operational=run(dict(type='item.completed',item=dict(type='agent_message',
+           text='Unable to generate an image because the tool is unavailable.')),turn)
+        self.assertEqual(operational.missing().code,'no-image')
+
+
 class RoundTrip(unittest.TestCase):
+    def test_checkpoint_restarts_and_only_submits_missing_tiles(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            cli=root/'codex-fixture'
+            cli.write_text(FAKE_CLI.format(python=sys.executable,fixture=str(Path(__file__).resolve())),encoding='utf8')
+            cli.chmod(0o700)
+            env=dict(os.environ,FLOW_DATA=str(root/'data'),FLOW_CODEX=str(cli),CODEX_HOME=str(root/'codex'),
+                     NO_BROWSER='1',PORT='0',PYTHONPATH=str(ROOT),PYTHONDONTWRITEBYTECODE='1')
+            (root/'text-only').write_text('2,3')
+            (root/'delayed-image').write_text('0')
+
+            def launch():
+                server=subprocess.Popen([sys.executable,'-B','server.py','--desktop'],cwd=ROOT,env=env,
+                                        stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
+                url=server.stdout.readline().decode().strip()
+                self.assertRegex(url,r'^http://127\.0\.0\.1:\d+$')
+                def api(path,payload=None):
+                    body=None if payload is None else json.dumps(payload).encode()
+                    with urlopen(Request(url+'/'+path,data=body,headers={'Origin':url,'Content-Type':'application/json'}),timeout=6) as reply:
+                        return json.load(reply)
+                return server,api
+
+            def wait(api,id,state):
+                deadline=time.monotonic()+25
+                while time.monotonic()<deadline:
+                    info=next(j for j in api('jobs/'+id)['items'] if j['id']==id)
+                    if info['state'] not in ('waiting','running'):
+                        self.assertEqual(info['state'],state,info.get('msg'))
+                        return info
+                    time.sleep(.05)
+                self.fail('Isolated resolution job did not finish')
+
+            def check_calls(n):self.assertEqual(len((root/'calls').read_text()),n)
+
+            def reject(api,payload,status=409):
+                with self.assertRaises(HTTPError) as caught:api('resolution/resume',payload)
+                self.assertEqual(caught.exception.code,status)
+                if status==409:
+                    self.assertEqual(json.loads(caught.exception.read())['code'],'resolution-resume-stale')
+
+            req=dict(resolution=dict(tiles=4),alpha=False,refs=[data_url(scene())],prompt='分块重绘',
+                     workflow=dict(tabId='d93599ed-2111-43a4-b4c4-3579e9a78003',nodeId=1,name='同名工作流'))
+            server,api=launch()
+            try:
+                id=api('run',req)['id']
+                j=wait(api,id,'error'); check_calls(3)
+                self.assertEqual(j['resolutionResume'],dict(accepted=2,total=4,remaining=2,maxCalls=6,legacy=False))
+                self.assertEqual(j['resolutionResumeOptions'],dict(model='',effort='',imageModel=''))
+                self.assertEqual(j['resolution']['blocks'][-1]['failureCode'],'no-image')
+                attempts=[b['attempts'][-1] for b in j['resolution']['blocks']]
+                self.assertEqual(attempts[0]['codex'],dict(turnCompleted=True,imageTool='attempted',exitCode=0))
+                self.assertEqual(attempts[-1]['codex'],dict(turnCompleted=True,imageTool='not-observed',exitCode=0))
+                data=json.loads((root/'data'/'resolution-checkpoints'/id/'manifest.json').read_text())['data']
+                self.assertEqual(data['lastStop']['code'],'no-image')
+                self.assertEqual(data['lastStop']['index'],2)
+                self.assertNotIn('private fixture text',j['msg'])
+                self.assertNotIn('image',j)
+                self.assertEqual(len(j['usageSteps']),3)
+                self.assertEqual(len(list((root/'data'/'resolution-checkpoints'/id).glob('tile-*'))),2)
+                # Reproduce the production bug: still running the same server that
+                # created this resolution with tuple grid/size, not a restart.
+                revision=j['resolutionResumeRevision']
+                self.assertRegex(revision,r'^[0-9a-f]{64}$')
+                confirm=dict(id=id,remaining=2,maxCalls=6,revision=revision)
+                reject(api,dict(confirm,remaining=3,maxCalls=9))
+                check_calls(3)
+                same_process=api('resolution/resume',confirm)
+                self.assertEqual((same_process['accepted'],same_process['remaining']),(2,2))
+                reject(api,confirm)  # No double-submit while queued/running.
+                j=wait(api,id,'error'); check_calls(4)
+                self.assertEqual(j['resolutionResume']['remaining'],2)
+                self.assertNotEqual(j['resolutionResumeRevision'],revision)
+                reject(api,confirm)  # Same counts but a previous attempt's confirmation.
+                check_calls(4)
+            finally:
+                server.stdin.close();server.wait(timeout=10);server.stdout.close()
+
+            server,api=launch()
+            try:
+                restored=wait(api,id,'error')
+                self.assertEqual(restored['resolutionResume']['accepted'],2)
+                confirm=dict(id=id,remaining=2,maxCalls=6,revision=restored['resolutionResumeRevision'])
+                reject(api,dict(confirm,remaining=4,maxCalls=12))
+                reject(api,dict(id=id,remaining=2,maxCalls=6))
+                check_calls(4)
+                tile=root/'data'/'resolution-checkpoints'/id/'tile-00'
+                saved=tile.read_bytes();tile.write_bytes(saved+b'invalid')
+                reject(api,confirm,status=400)
+                check_calls(4)
+                self.assertNotIn('resolutionResume',wait(api,id,'error'))
+                tile.write_bytes(saved)
+                expected_source=restored['resolutionResumeSource']
+                reject(api,dict(confirm,canvas=dict(source='0'*64,views=[])),status=400)
+                check_calls(4)
+                views=[[2,'a'*64],[4,'b'*64]]
+                confirm['canvas']=dict(source=expected_source,views=views)
+                (root/'gate').mkdir()
+                (root/'hold-only').write_text('4')
+                def submit():
+                    try:return api('resolution/resume',confirm)
+                    except HTTPError as error:return error.code
+                with ThreadPoolExecutor(2) as pool:
+                    outcomes=[f.result() for f in [pool.submit(submit),pool.submit(submit)]]
+                self.assertEqual(sum(outcome==409 for outcome in outcomes),1)
+                admitted=next(r for r in outcomes if isinstance(r,dict))
+                self.assertEqual((admitted['id'],admitted['accepted'],admitted['remaining']),(id,2,2))
+                with self.assertRaises(HTTPError) as blocked:api('run',req)
+                self.assertIn('已有任务在运行或排队',json.loads(blocked.exception.read())['error'])
+                (root/'gate'/'release-4').touch()
+                j=wait(api,id,'done');check_calls(6)
+                self.assertIn('image',j)
+                self.assertEqual(len(j['usageSteps']),6)
+                self.assertEqual(j['usage']['input_tokens'],21*4+7*2)
+                self.assertEqual(j['usage']['output_tokens'],3*4+2*2)
+                canvas=j['resolutionCanvas']
+                self.assertEqual((canvas['tabId'],canvas['nodeId'],canvas['source'],canvas['views']),
+                                 (req['workflow']['tabId'],1,expected_source,views))
+                self.assertNotIn('resolutionResume',j)
+                self.assertFalse((root/'data'/'resolution-checkpoints'/id).exists())
+                for failing,code in [('rate-limit','rate-limit'),('broken-image','invalid-image')]:
+                    n=len((root/'calls').read_text());(root/failing).write_text(str(n))
+                    bad=wait(api,api('run',req)['id'],'error');check_calls(n+1)
+                    self.assertEqual(bad['resolution']['blocks'][0]['failureCode'],code)
+                    self.assertNotIn('private fixture text',bad['msg'])
+                    self.assertNotIn('resolutionResume',bad)
+                    self.assertNotIn('image',bad)
+                for failing,code in [('generic-no-file','tool-result-unavailable'),('refusal','refusal'),('moderation','moderation')]:
+                    n=len((root/'calls').read_text());(root/failing).write_text(str(n+1))
+                    bad=wait(api,api('run',req)['id'],'error');check_calls(n+2)
+                    self.assertEqual(bad['resolution']['blocks'][1]['failureCode'],code)
+                    self.assertNotIn('private fixture text',json.dumps(bad,ensure_ascii=False))
+                    self.assertNotIn('image',bad)
+                    self.assertTrue((root/'data'/'resolution-checkpoints'/bad['id']/'tile-00').is_file())
+                    if failing=='generic-no-file':
+                        self.assertEqual(bad['resolutionResume']['accepted'],1)
+                    else:
+                        self.assertNotIn('resolutionResume',bad)
+                        with self.assertRaises(HTTPError):
+                            api('resolution/resume',dict(id=bad['id'],remaining=3,maxCalls=9))
+                        check_calls(n+2)
+            finally:
+                server.stdin.close();server.wait(timeout=10);server.stdout.close()
+
     def test_real_queue_with_mock_2_4_8_and_refusals(self):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d)

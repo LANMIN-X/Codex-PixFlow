@@ -708,7 +708,9 @@ function content(n){
   }
   return content+nodeDefs[n.k].render(n,f,area)
  }
- return nodeDefs[n.k].render(n,f,area)
+ const rendered=nodeDefs[n.k].render(n,f,area)
+ // The host owns queue-backed actions; signed node definitions stay compatible.
+ return n.k==='resolution'?rendered+'<button type="button" class="btn resolution-continue" hidden data-act="resumeResolutionNode">'+icon('play')+'继续生成</button>':rendered
 }
 function card(n){
  const fields=hasPromptFields(n.k)?promptFields(n,'positive')+promptFields(n,'negative'):''
@@ -813,10 +815,12 @@ function paintFeedback(){
   const generatorPreview=isGenerator(source)&&root.k==='view'
   const extra=generatorPreview&&previewIds(g,source.id).indexOf(root.id)>=+source.batch
   // Each generated preview owns its status, rather than inheriting the batch status.
-  const state=extra?null:extracting.get(n)||descriptionState(n)||active.feedback.get(root.id)||(generatorPreview?null:active.feedback.get(source.id))
+  const state=extra&&!resolutionDraftAt(resolutionPreview,n.id)?null:extracting.get(n)||descriptionState(n)||active.feedback.get(root.id)||(generatorPreview?null:active.feedback.get(source.id))
   const el=$('#n'+n.id),box=el.querySelector('.feedback')
-  if(n.k==='view')paintResolutionCard(el,resolutionPreview?.out===n.id?resolutionPreview.progress:null)
-  if(isGenerator(n))el.querySelector('.generate').disabled=!!runningTab
+  if(n.k==='view')paintResolutionCard(el,resolutionDraftAt(resolutionPreview,n.id)?resolutionPreview.progress:null)
+  if(isGenerator(n))el.querySelector('.generate').disabled=!!runningTab||
+   (n.k==='resolution'&&resolutionNodeBusy(active,n))
+  if(n.k==='resolution')paintResolutionNodeAction(active,n,el)
   if(n.k==='psd')for(const button of el.querySelectorAll('.body button[data-act]:not([data-act=psdPreview])')){
    button.disabled=!!runningTab||psdBusy.has(n)
    if(button.dataset.act==='psdLayer'){
@@ -884,6 +888,14 @@ function syncPreviewImages(graph,changed){
 }
 function bindCards(root){
  refreshCollections(root)
+ for(const resume of root.querySelectorAll('.resolution-continue')){
+  const generate=resume.parentElement.querySelector('button.generate[data-act=generate]')
+  if(!generate)continue
+  const row=document.createElement('div')
+  row.className='resolution-actions'
+  generate.before(row)
+  row.append(generate,resume)
+ }
  root.querySelectorAll('details').forEach(el=>el.ontoggle=()=>{let n=get(el);if(n)n[el.dataset.open||'advanced']=el.open;lines()})
  root.querySelectorAll('.preview-open img').forEach(im=>{
   im.onload=()=>{
@@ -2251,6 +2263,7 @@ main.onchange=e=>{
   const n=get(e.target)
   log()
   n.resolutionGuide=e.target.checked
+  paintFeedback()
   return save()
  }
  if(e.target.hasAttribute('data-preserve-detail')){
@@ -2955,7 +2968,7 @@ main.onclick=async e=>{
  }
  if(a==='openResolution'){
   const draft=liveResolutionPreviews.get(active)
-  if(draft?.out===n.id)openImg([],0,null,{progress:draft.progress})
+  if(resolutionDraftAt(draft,n.id))openImg([],0,null,{progress:draft.progress})
   return
  }
  if(a==='compareClean')return openImg([n.generationCache.before,n.src],1,['修复前','修复后'])
@@ -2995,7 +3008,14 @@ main.onclick=async e=>{
   if(visible[index])openImg(visible.filter(Boolean),visible.slice(0,index).filter(Boolean).length)
   return
  }
- if(a=='generate')return run({target:n.id})
+ if(a==='resumeResolutionNode'){
+  if(t.hidden||t.disabled||n.k!=='resolution'||!t.dataset.jobId)return
+  return resumeResolution(t.dataset.jobId,t,{tab:active,node:n}).catch(err=>toast(err.message))
+ }
+ if(a=='generate'){
+  if(n.k==='resolution'&&resolutionNodeBusy(active,n))return toast('这个重构节点已有任务在运行或排队')
+  return run({target:n.id})
+ }
  if(a=='decrease'||a=='increase'){
   const select=t.parentNode.querySelector('.select')
   select.value=String(+select.value+(a=='increase'?1:-1))
@@ -3643,7 +3663,7 @@ async function api(path,body){
    body={...body,provider:'api',apiRevision:profile.revision}
   }
   const r=await fetch('/'+path,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{}),data=await r.json()
-  if(!r.ok)throw Error(data.error||'服务异常')
+  if(!r.ok)throw Object.assign(Error(data.error||'服务异常'),{status:r.status,code:data.code})
   return data
  }finally{if(path==='assist')assisting--}
 }
@@ -3776,6 +3796,8 @@ async function refresh(watch){
  $('#count').textContent=jobs.filter(inProgress).length+pendingCount()
  showTokens()
  if(['queue','history'].includes(panel))list()
+ if(jobs.some(j=>j.resolutionCanvas)||previous.some(j=>j.resolutionCanvas))followResolutionCanvases()
+ if((jobs.some(j=>j.resolution)||previous.some(j=>j.resolution))&&active.graph.ns.some(n=>n.k==='resolution'))paintFeedback()
 }
 function showTokens(){
  const runAttempts=active.attempts
@@ -4731,14 +4753,15 @@ function jobMessage(j){
 function inProgress(j){return j.state==='running'||j.state==='waiting'}
 function pendingCount(){return stop?0:tasks.filter(task=>!task.cached).length}
 function visibleJobs(items,queue,retries,query='',state=''){
- if(queue)return items.filter(j=>inProgress(j)||j.historyError||retries.has(j.id))
+ if(queue)return items.filter(j=>inProgress(j)||j.historyError||j.resolutionResume||retries.has(j.id))
  return items.filter(j=>['done','error','cancel'].includes(j.state)&&(!state||state===j.state)&&
   (!query||[j.workflow?.name,j.workflow&&'#'+j.workflow.nodeId,j.prompt,j.image,j.rebuildStyle,j.originalText,j.revised,jobError(j),j.historyError,j.state==='error'?j.msg:null]
    .some(value=>value?.toLowerCase().includes(query))))
 }
 function jobMarkup(j,{managed=false,retry=false,linked=false}={}){
  const date=new Date(j.time).toLocaleString('zh-CN',{hour12:false})
- const state={running:j.localClean?'修复中':'生成中',waiting:'等待中',error:'失败',cancel:'已取消'}[j.state]
+ const progress=j.resolutionPreview
+ const state={running:j.localClean?'修复中':progress?'生成中 · '+progress.received+'/'+(progress.grid[0]*progress.grid[1]):'生成中',waiting:'等待中',error:'失败',cancel:'已取消'}[j.state]
  const active=inProgress(j)
  const image=j.image?'<button class="thumb" data-act="open" aria-label="放大预览 '+date+'"><img data-loading loading="lazy" alt="" src="'+esc(j.image)+'"></button>':''
  const symbol=image?'':'<span class="task-symbol">'+icon(j.gif?'film':'image')+'</span>'
@@ -4749,10 +4772,12 @@ function jobMarkup(j,{managed=false,retry=false,linked=false}={}){
   origin?'<div class="job-origin">'+origin+'</div>':''
  const problem=j.historyError?'<div class="history-problem"><p class="copyable">'+esc(j.historyError)+'</p>'+
   btn('saveHistory','重试保存记录','save')+(j.image?btn('folder','打开所在目录','folder'):'')+'</div>':''
- const control=retry?btn('retry',j.resolution?.tiles?'重新生成全部 '+j.resolution.tiles+' 块':'从失败任务继续','play'):active&&!managed?btn('cancel','停止任务','stop'):''
+ const resume=j.resolutionResume
+ const keep=resume?'<span class="task-resume-label">已保留 '+resume.accepted+'/'+resume.total+' 块</span>':''
+ const control=resume?btn('resumeResolution','继续生成','play'):retry?btn('retry',j.resolution?.tiles?'重新生成全部 '+j.resolution.tiles+' 块':'从失败任务继续','play'):active&&!managed?btn('cancel','停止任务','stop'):''
  const snippet=esc((j.prompt||format).trim().slice(0,100))
  return '<div class="job-item" data-id="'+esc(j.id)+'" data-state="'+esc(j.state)+'">'+title+image+
-  '<details class="history-info"><summary title="任务详情">'+symbol+'<span class="job-heading"><strong>'+snippet+'</strong><span>'+format+badge+'</span>'+
+  '<details class="history-info"><summary title="任务详情">'+symbol+'<span class="job-heading"><strong>'+snippet+'</strong><span>'+format+badge+keep+'</span>'+
   '<time data-time="'+Number(j.time)+'" title="'+date+'">'+relativeTime(j.time,Date.now())+'</time></span></summary>'+
   '</details>'+control+problem+'</div>'
 }
@@ -4773,7 +4798,9 @@ function jobDetail(j){
  const comparison=stats?'<div class="job-spec"><span>邻边参考</span>'+esc(scale.neighborGuide?'开启 · '+stats.guidedCalls+' 次实际带邻边':'关闭')+'</div>'+
   '<div class="job-spec"><span>首轮通过</span>'+esc(stats.firstPass+'/'+stats.tiles)+'</div>'+
   '<div class="job-spec"><span>重试次数</span>'+esc(stats.retries+' 次')+'</div>':''
- const resolutionInfo=!scale?'':dimensions+(scale.grid?'<div class="job-spec"><span>分块</span>'+esc(scale.grid.join(' 列 × ')+' 行')+'</div>':'')+comparison+
+ const resume=j.resolutionResume
+ const saved=resume?'<div class="job-spec"><span>已保留裁片</span>'+resume.accepted+' / '+resume.total+'</div>':''
+ const resolutionInfo=!scale?'':dimensions+saved+(scale.grid?'<div class="job-spec"><span>分块</span>'+esc(scale.grid.join(' 列 × ')+' 行')+'</div>':'')+comparison+
   (scale.mode==='local'?'<div class="job-spec"><span>处理方式</span>本地保真 · 历史记录</div>':
    scale.blocks?.length?'<details><summary>分块结果</summary>'+scale.blocks.map(b=>'<div class="job-spec"><span>'+esc(b.side)+'</span>'+
     esc(b.accepted?(scale.tiles?'已采用':'已对齐 · 采用纹理'):j.state==='error'?(b.reason||'未完成'):'未完成')+
@@ -4843,7 +4870,7 @@ function list(){
   managed:!!runningTab&&(j.id===current||j.workflow?.tabId===runningTab.id),
   retry:queue&&!runningTab&&retries.has(j.id),linked:!!jobNode(j)
  }))
- const keys=data.map((j,i)=>JSON.stringify([j.id,j.state,j.historyError,options[i]]))
+ const keys=data.map((j,i)=>JSON.stringify([j.id,j.state,j.historyError,j.resolutionResume,j.resolutionResumeRevision,j.resolutionPreview?.received,options[i]]))
  const signature=pending+':'+keys.join(',')
  if(box.dataset.signature===signature)return
  box.dataset.signature=signature
@@ -4878,6 +4905,264 @@ function list(){
   box.prepend(note)
  }
 }
+// A resumed server job is not a new graph run. Bind its visual updates to a verified input
+// and the originally selected preview slots, without re-executing anything in that graph.
+const resumedCanvases=new Map(),resumedSourceHashes=new Map(),resumedSeen=new Set()
+let resumedSyncing=false,resumedDirty=false
+function resolutionDraftAt(draft,id){return !!(draft&&(draft.out===id||draft.outs?.includes(id)))}
+async function hexDigest(value){
+ return [...atob(await sha256(value))].map(c=>c.charCodeAt(0).toString(16).padStart(2,'0')).join('')
+}
+function resolutionViewStamp(view,path){
+ return JSON.stringify([path,view.src||'',!!view.sample,!!view.pinned,view.edit||null,view.results||[],view.generationCache||null])
+}
+function resolutionPreviewRoutes(graph,node){
+ const result=[],visited=new Set([node.id])
+ function walk(path){
+  for(const id of previewIds(graph,path.at(-1))){
+   if(visited.has(id)||result.length>=16)continue
+   visited.add(id)
+   const view=graph.ns.find(n=>n.id===id)
+   if(!view||view.pinned||view.edit)continue
+   const next=[...path,id]
+   result.push({view,path:next});walk(next)
+  }
+ }
+ walk([node.id]);return result
+}
+function resolutionCanvasState(origin,scale){
+ const tab=tabs.find(t=>t.id===origin?.tabId)
+ const node=tab?.graph.ns.find(n=>n.id===origin?.nodeId)
+ if(!tab||tab.failed||tab===runningTab||node?.k!=='resolution'||node.execution==='停用'||node.execution==='复用预览')return null
+ let task
+ try{task=compile(tab.graph,node.id).find(t=>t.id===node.id)}catch{return null}
+ if(task?.sources.length!==1||task.resolution.tiles!==scale?.tiles||task.resolution.neighborGuide!==!!scale?.neighborGuide)return null
+ const source=task.sources[0], edited=typeof source==='object'&&source?.edit?.crop
+ const uri=typeof source==='string'?source:edited?source.src:''
+ if(typeof uri!=='string'||!uri||isGif(uri))return null
+ return {tab,node,source,uri,crop:edited?JSON.stringify(source.edit):'',views:resolutionPreviewRoutes(tab.graph,node)}
+}
+function sameResolutionSource(a,b){
+ return !!(a&&b&&a.tab===b.tab&&a.node===b.node&&a.uri===b.uri&&a.crop===b.crop)
+}
+async function resolutionSourceDigest(state){
+ const source=state.crop?await imageData(state.source):state.uri
+ if(/^data:image\/(?:png|jpeg|webp);base64,/.test(source)){
+  const bytes=Uint8Array.from(atob(source.split(',')[1]),c=>c.charCodeAt(0))
+  return hexDigest(bytes)
+ }
+ // Only known local resource paths; no arbitrary fetch based on a workflow string.
+ if(!/^(?:(?:[a-f0-9]{32}|[0-9]{8}\+?[0-9]{13})\.(?:png|jpg|webp)|sample\.png|example-inputs\/[a-z0-9_.-]+\.(?:png|jpg|webp))$/i.test(source))return null
+ const response=await fetch(source,{cache:'no-store'})
+ return response.ok?hexDigest(await response.arrayBuffer()):null
+}
+async function prepareResolutionCanvas(job){
+ try{
+  const state=resolutionCanvasState(job.workflow,job.resolution)
+  if(!state||!job.resolutionResumeSource)return null
+  const source=await resolutionSourceDigest(state)
+  if(source!==job.resolutionResumeSource)return null
+  const rows=await Promise.all(state.views.map(async ({view,path})=>{
+   const stamp=resolutionViewStamp(view,path)
+   return {id:view.id,view,stamp,hash:await hexDigest(stamp)}
+  }))
+  const fresh=resolutionCanvasState(job.workflow,job.resolution)
+  if(!sameResolutionSource(state,fresh))return null
+  return {source,views:rows.filter(row=>fresh.views.some(({view,path})=>view===row.view&&resolutionViewStamp(view,path)===row.stamp))
+   .map(row=>[row.id,row.hash])}
+ }catch{return null}
+}
+function clearResumedCanvas(jobId,image,message){
+ resumedSourceHashes.delete(jobId)
+ const owned=resumedCanvases.get(jobId)
+ if(!owned)return
+ const {tab,ids}=owned
+ resumedCanvases.delete(jobId)
+ if(liveResolutionPreviews.get(tab)?.progress?.id===jobId)clearResolutionPreview(tab,image,message)
+ for(const id of ids)if(tab.feedback.get(id)?.jobId===jobId)tab.feedback.delete(id)
+ if(tab===active)paintFeedback()
+}
+function newerResolutionForCanvas(job){
+ const binding=job.resolutionCanvas
+ return jobs.some(other=>other.id!==job.id&&other.resolution&&other.workflow?.tabId===binding.tabId&&
+  other.workflow.nodeId===binding.nodeId&&(other.resolutionCanvas?.at??other.startedAt??other.time)>binding.at)
+}
+function resolutionDeliverySeen(id){
+ try{return localStorage.getItem('pixFlowResolutionDelivered:'+id)==='1'}catch{return false}
+}
+function resolutionDeliveryReceived(id){
+ try{localStorage.setItem('pixFlowResolutionDelivered:'+id,'1')}catch{}
+}
+async function syncResumedCanvas(job){
+ const binding=job.resolutionCanvas,epoch=job.id+':'+binding.at
+ if(resumedSeen.has(epoch)||job.state==='done'&&resolutionDeliverySeen(job.id))return
+ if(newerResolutionForCanvas(job))return clearResumedCanvas(job.id)
+ const state=resolutionCanvasState(binding,binding)
+ if(!state)return clearResumedCanvas(job.id)
+ const cached=resumedSourceHashes.get(job.id)
+ const digest=job.state!=='done'&&cached&&sameResolutionSource(cached.state,state)?cached.digest:await resolutionSourceDigest(state)
+ if(digest!==binding.source)return clearResumedCanvas(job.id)
+ if(inProgress(job))resumedSourceHashes.set(job.id,{state,digest})
+ const stamps=new Map(binding.views)
+ const targets=await Promise.all(state.views.filter(({view})=>stamps.has(view.id)).map(async ({view,path})=>{
+  const stamp=resolutionViewStamp(view,path)
+  return {view,stamp,ok:await hexDigest(stamp)===stamps.get(view.id)}
+ }))
+ const fresh=resolutionCanvasState(binding,binding)
+ if(!sameResolutionSource(state,fresh)||newerResolutionForCanvas(job))return clearResumedCanvas(job.id)
+ // A refresh or a live click may have happened while hashing. Never overwrite a new preview edit.
+ const latest=jobs.find(other=>other.id===job.id)
+ if(!latest||latest.state!==job.state||latest.resolutionCanvas?.at!==binding.at)return
+ const validViews=targets.filter(x=>x.ok&&fresh.views.some(({view,path})=>view===x.view&&resolutionViewStamp(view,path)===x.stamp)).map(x=>x.view)
+ const {tab,node}=fresh
+ if(inProgress(job)){
+  const ids=[node.id,...validViews.map(view=>view.id)]
+  const old=resumedCanvases.get(job.id)
+  if(old)for(const id of old.ids)if(!ids.includes(id)&&tab.feedback.get(id)?.jobId===job.id)tab.feedback.delete(id)
+  resumedCanvases.set(job.id,{tab,ids})
+  const p=latest.resolutionPreview, total=binding.tiles
+  if(p&&validViews.length){
+   liveResolutionPreviews.set(tab,{outs:validViews.map(view=>view.id),progress:p})
+   if(resolutionViewer?.id===p.id)resolutionViewer.update(p)
+  }else if(liveResolutionPreviews.get(tab)?.progress?.id===job.id)clearResolutionPreview(tab)
+  const info={phase:job.state==='waiting'?'waiting':'busy',label:p?tileStatus(p):job.msg||'等待续跑',jobId:job.id}
+  if(p&&p.received<total)info.percent=Math.round(100*p.received/total)
+  for(const id of ids)tab.feedback.set(id,info)
+  if(tab===active)paintFeedback()
+  return
+ }
+ resumedSourceHashes.delete(job.id)
+ if(job.state==='done'&&job.image&&validViews.length){
+  // An edited/deleted preview is left alone; the final is still available in generation history.
+  remember(tab,clone(tab.graph))
+  for(const view of validViews)Object.assign(view,{src:job.image,sample:false,results:[],direct:false,generationCache:null})
+  clearResumedCanvas(job.id,job.image)
+  const state={phase:'done',label:'已合成完毕',percent:100,jobId:job.id}
+  for(const id of [node.id,...validViews.map(v=>v.id)])tab.feedback.set(id,state)
+  if(tab===active){buttons();draw(false,validViews.length===1?validViews[0]:undefined)}
+  else syncPreviewImages(tab.graph)
+  const transaction=persistTabs(tab)
+  if(transaction)await committed(transaction)
+  resolutionDeliveryReceived(job.id)
+ }else if(job.state==='error'||job.state==='cancel'){
+  clearResumedCanvas(job.id,null,job.state==='cancel'?'已停止，未合成新图':'本次未合成')
+  const state={phase:job.state,label:job.state==='cancel'?'已停止':'续跑未合成',detail:jobError(job),jobId:job.id}
+  for(const id of [node.id,...validViews.map(v=>v.id)])tab.feedback.set(id,state)
+  if(tab===active)paintFeedback()
+ }else clearResumedCanvas(job.id)
+ resumedSeen.add(epoch)
+}
+function followResolutionCanvases(){
+ if(!db)return
+ if(resumedSyncing){resumedDirty=true;return}
+ resumedSyncing=true
+ ;(async()=>{
+  const bound=jobs.filter(j=>j.resolutionCanvas)
+  for(const id of resumedCanvases.keys())if(!bound.some(job=>job.id===id))clearResumedCanvas(id)
+  for(const job of bound.reverse()){
+   try{await syncResumedCanvas(job)}catch(error){clearResumedCanvas(job.id);console.error('续跑画布同步失败',error.message)}
+  }
+ })().finally(()=>{resumedSyncing=false;if(resumedDirty){resumedDirty=false;followResolutionCanvases()}})
+}
+
+const resolutionResuming=new Set()
+const nodeResolutionChecks=new WeakMap()
+function ownsResolutionJob(tab,node,job){
+ return !!(job.resolution&&job.workflow&&tab.id===job.workflow.tabId&&node.id===job.workflow.nodeId)
+}
+function resolutionNodeBusy(tab,node,includeConfirmation=true){
+ return jobs.some(job=>ownsResolutionJob(tab,node,job)&&
+  (inProgress(job)||(includeConfirmation&&resolutionResuming.has(job.id))))
+}
+function resolutionNodeResumeScope(tab,node){
+ if(tab!==active||!db||tab.failed||runningTab||node.collapsed||config.accessMode==='api'||
+    !tab.graph.ns.includes(node)||node.k!=='resolution'||resolutionNodeBusy(tab,node,false))return null
+ const settings=modelValues(),tiles=parseInt(node.resolutionTiles,10),neighborGuide=node.resolutionGuide!==false
+ const candidates=jobs.filter(job=>ownsResolutionJob(tab,node,job)&&job.state==='error'&&!job.image&&
+  job.resolutionResume&&job.resolutionResumeRevision&&job.resolutionResumeSource&&
+  job.resolution.tiles===tiles&&!!job.resolution.neighborGuide===neighborGuide&&
+  job.resolutionResumeOptions&&Object.keys(settings).every(k=>job.resolutionResumeOptions[k]===settings[k]))
+ candidates.sort((a,b)=>(b.startedAt??b.time)-(a.startedAt??a.time))
+ if(!candidates.length)return null
+ const state=resolutionCanvasState(candidates[0].workflow,candidates[0].resolution)
+ return state?{state,candidates}:null
+}
+function paintResolutionNodeAction(tab,node,el){
+ const button=el.querySelector('.resolution-continue')
+ if(!button)return
+ function reset(){
+  button.hidden=true
+  delete button.dataset.jobId
+ }
+ const scope=resolutionNodeResumeScope(tab,node)
+ if(!scope){nodeResolutionChecks.delete(button);return reset()}
+ const old=nodeResolutionChecks.get(button)
+ if(!old||!sameResolutionSource(old.state,scope.state)){
+  reset()
+  const entry={state:scope.state,digest:null}
+  nodeResolutionChecks.set(button,entry)
+  void resolutionSourceDigest(scope.state).catch(()=>null).then(digest=>{
+   if(nodeResolutionChecks.get(button)!==entry||!button.isConnected||tab!==active)return
+   entry.digest=digest
+   paintResolutionNodeAction(tab,node,el)
+  })
+  return
+ }
+ const job=old.digest&&scope.candidates.find(job=>job.resolutionResumeSource===old.digest)
+ if(!job)return reset()
+ button.dataset.jobId=job.id
+ button.hidden=false
+ button.disabled=resolutionResuming.has(job.id)
+}
+async function nodeResolutionResumeBinding(job,origin){
+ const {tab,node}=origin
+ const eligible=()=>resolutionNodeResumeScope(tab,node)?.candidates.some(candidate=>candidate.id===job.id)
+ if(!eligible())return null
+ const canvas=await prepareResolutionCanvas(job)
+ return canvas&&eligible()?canvas:null
+}
+function resolutionResumeMessage(plan){
+ if(!plan.remaining)return '全部裁片都已保留，本次只重新拼接，不调用 Codex。'
+ return '保留已生成的 '+plan.accepted+'／'+plan.total+' 块，只补剩余 '+plan.remaining+' 块。每块先调用 Codex 一次；共边不合时才重试，每块最多再试两次。本次最多 '+plan.maxCalls+' 次。'+
+  (plan.legacy?'旧任务只保存了调度模型记录，其他模型选项使用默认设置。':'')
+}
+async function resumeResolution(id,button,origin=null){
+ if(resolutionResuming.has(id))return
+ resolutionResuming.add(id)
+ button.disabled=true
+ try{
+  let changed=false
+  while(true){
+   // Never open a billing confirmation from an old queue row.
+   await refresh(id)
+   const latest=jobs.find(j=>j.id===id)
+   const plan=latest?.resolutionResume,revision=latest?.resolutionResumeRevision
+   if(!plan||!revision||latest.state!=='error'){
+    return toast(latest&&inProgress(latest)?'任务已经在运行或排队，不重复提交':'当前没有可继续的分块任务')
+   }
+   if(origin&&!await nodeResolutionResumeBinding(latest,origin))
+    return toast('原图或生成设置已变化。仍可在任务队列用原设置继续。')
+   const message=(changed?'进度已更新，上一份确认未提交。':'')+resolutionResumeMessage(plan)
+   if(!await ask(message,'继续生成'))return
+   const canvas=origin?await nodeResolutionResumeBinding(latest,origin):await prepareResolutionCanvas(latest)
+   if(origin&&!canvas)return toast('原图或生成设置已变化，未提交续跑。')
+   try{
+    await api('resolution/resume',{id,remaining:plan.remaining,maxCalls:plan.maxCalls,revision,...(canvas?{canvas}:{})})
+   }catch(error){
+    if(error.status!==409||error.code!=='resolution-resume-stale')throw error
+    changed=true
+    continue // Fetch a new plan; never POST again without a fresh user confirmation.
+   }
+   await refresh(id)
+   show('queue')
+   return
+  }
+ }finally{
+  resolutionResuming.delete(id)
+  button.disabled=false
+  if(origin)paintFeedback()
+ }
+}
 function bindJobActions(box,filtered){
  box.onclick=async e=>{
  const t=e.target.closest('[data-act]');if(!t)return
@@ -4891,6 +5176,7 @@ function bindJobActions(box,filtered){
   switchTab(target.tab)
   locateNode(target.node)
  }
+ if(a==='resumeResolution')return await resumeResolution(id,t)
  if(a==='retry'){
   const owner=tabs.find(tab=>tab.retry?.jobId===j.id)
   if(!owner||runningTab)return toast('任务状态已变化，请刷新队列')
@@ -4916,7 +5202,7 @@ function bindJobActions(box,filtered){
   if(j.id===current)return stopWorkflow()
   await api('cancel',{id:j.id});await refresh()
  }
- if(a=='delete'&&await ask('删除本地记录和对应原图？引用该文件的预览将失效。','删除')){await deleteHistory(j.id);await refresh()}
+ if(a=='delete'&&await ask(j.resolutionResume?'删除任务记录和已保留的裁片？之后不能继续生成。':'删除本地记录和对应原图？引用该文件的预览将失效。','删除')){await deleteHistory(j.id);await refresh()}
  if(a=='reuse')add('text',null,{text:j.prompt})
  if(a=='ref'){
   const tab=active,src=await fileImage(j.image,true)
@@ -5103,6 +5389,7 @@ function writeModels(changes,models){
  localStorage.flowConfig=JSON.stringify(next)
  config=next
  renderGlobalModelName()
+ if(active.graph.ns.some(n=>n.k==='resolution'))paintFeedback()
  return modelValues()
 }
 function apiHealth(profile){
@@ -5653,6 +5940,7 @@ function loadWorkspace(){
     tryStarter()
    }
    resumeDescriptions()
+   followResolutionCanvases()
    if(pending){
     const record=pending.result
     const owner=tabs.find(tab=>tab.id===record?.tabId)

@@ -3546,3 +3546,94 @@ assert.throws(()=>normalize(icon,4,image),/轮廓/)
 const vector=normalize({...icon,contours:[[{x:0,y:0},{x:500,y:1000},{x:1000,y:0}]]},4,image)
 assert.deepEqual(vector.paths[0].knots[1].points,[400,60,400,60,400,60])
 `)
+
+require('node:test').test('resolution continuation refreshes before asking and never resubmits a stale confirmation',async()=>{
+ const source=js.slice(js.indexOf('const resolutionResuming=new Set()'),js.indexOf('function bindJobActions('))
+ const id='fixture',makePlan=accepted=>({
+  id,state:'error',resolutionResumeRevision:'step-'+accepted,
+  resolutionResume:{accepted,total:16,remaining:16-accepted,maxCalls:(16-accepted)*3}
+ })
+ let jobs=[makePlan(10)],latest=makePlan(14)
+ const dialogs=[],posts=[],opened=[],notices=[]
+ const toast=m=>notices.push(m),show=panel=>opened.push(panel),refresh=async()=>{jobs=[latest]}
+ const inProgress=j=>j.state==='waiting'||j.state==='running'
+ const prepareResolutionCanvas=async()=>({source:'a'.repeat(64),views:[]})
+ const ask=async message=>{dialogs.push(message);return dialogs.length===1}
+ const api=async (name,body)=>{
+  assert.equal(name,'resolution/resume')
+  posts.push(body)
+  latest=makePlan(15)
+  throw Object.assign(Error('stale'),{status:409,code:'resolution-resume-stale'})
+ }
+ const resume=eval(source+'\n;resumeResolution')
+ const a={},b={}
+ await Promise.all([resume(id,a),resume(id,b)])
+ assert.equal(dialogs.length,2)
+ assert.match(dialogs[0],/14／16.*剩余 2 块.*最多 6 次/)
+ assert.match(dialogs[1],/进度已更新.*15／16.*剩余 1 块.*最多 3 次/)
+ assert.equal(posts.length,1)
+ assert.equal(posts[0].revision,'step-14')
+ assert.equal(posts[0].remaining,2)
+ assert.deepEqual(opened,[])
+ assert.deepEqual(notices,[])
+ assert.equal(a.disabled,false)
+})
+
+require('node:test').test('resolution node offers only the latest compatible interrupted checkpoint',async()=>{
+ const source=js.slice(js.indexOf('const resolutionResuming=new Set()'),js.indexOf('function bindJobActions('))
+ const node={id:3,k:'resolution',resolutionTiles:'16 张',resolutionGuide:true}
+ const active={id:'FlowA',graph:{ns:[node]}},db={}
+ const config={}
+ let currentSource='image',runningTab,settings={model:'m',effort:'',imageModel:''}
+ const modelValues=()=>settings,inProgress=j=>j.state==='waiting'||j.state==='running'
+ const sameResolutionSource=(a,b)=>a?.uri===b?.uri
+ const resolutionCanvasState=()=>({uri:currentSource})
+ const resolutionSourceDigest=async s=>s.uri
+ const job=(id,style={})=>({
+  id,state:'error',workflow:{tabId:'FlowA',nodeId:3},
+  resolution:{tiles:16,neighborGuide:true},resolutionResume:{accepted:14,total:16,remaining:2,maxCalls:6},
+  resolutionResumeRevision:'fresh-'+id,resolutionResumeSource:'image',resolutionResumeOptions:settings,time:+id,
+  ...style
+ })
+ const first=job('10'),latest=job('11'),badImage=job('12',{resolutionResumeSource:'alt'}),
+  otherTab=job('13',{workflow:{tabId:'FlowB',nodeId:3}}),
+  noCheckpoint=job('14',{resolutionResumeRevision:undefined}),done=job('15',{state:'done',image:'already.png'})
+ const jobs=[first,latest,badImage,otherTab,noCheckpoint,done]
+ const actions=eval(source+'\n;({paintResolutionNodeAction,resolutionNodeBusy})')
+ const button={hidden:true,dataset:{},isConnected:true},el={querySelector:()=>button}
+ const settled=async()=>{actions.paintResolutionNodeAction(active,node,el);await new Promise(setImmediate)}
+ await settled()
+ assert.equal(button.hidden,false)
+ assert.equal(button.dataset.jobId,'11')
+ node.resolutionGuide=false; await settled(); assert.equal(button.hidden,true)
+ node.resolutionGuide=true; await settled(); assert.equal(button.dataset.jobId,'11')
+ settings={...settings,model:'another'}; await settled(); assert.equal(button.hidden,true)
+ settings={...settings,model:'m'}; config.accessMode='api'; await settled(); assert.equal(button.hidden,true)
+ config.accessMode='codex'
+ currentSource='alt'; await settled(); assert.equal(button.dataset.jobId,'12')
+ currentSource='changed'; await settled(); assert.equal(button.hidden,true)
+ currentSource='image'; jobs.push(job('16',{state:'running'}))
+ await settled(); assert.equal(button.hidden,true); assert.equal(actions.resolutionNodeBusy(active,node),true)
+ jobs.pop()
+ node.collapsed=true; await settled(); assert.equal(button.hidden,true)
+ node.collapsed=false; await settled(); assert.equal(button.dataset.jobId,'11')
+})
+
+require('node:test').test('resolution node rechecks the current image after the billing dialog',async()=>{
+ const source=js.slice(js.indexOf('const resolutionResuming=new Set()'),js.indexOf('function bindJobActions('))
+ const id='fixture',node={id:3,k:'resolution',resolutionTiles:'16 张',resolutionGuide:true}
+ const active={id:'FlowA',graph:{ns:[node]}},db={},config={}
+ const modelValues=()=>({model:'m',effort:'',imageModel:''}),inProgress=()=>false
+ let jobs=[{id,state:'error',workflow:{tabId:'FlowA',nodeId:3},resolution:{tiles:16,neighborGuide:true},
+  resolutionResume:{accepted:14,total:16,remaining:2,maxCalls:6},resolutionResumeRevision:'rev',resolutionResumeSource:'image',
+  resolutionResumeOptions:modelValues()}],runningTab
+ const refresh=async()=>{},paintFeedback=()=>{},resolutionCanvasState=()=>({})
+ const notices=[],toast=msg=>notices.push(msg)
+ let unchanged=true,posts=0
+ const prepareResolutionCanvas=async()=>unchanged?{source:'a'.repeat(64),views:[]}:null
+ const ask=async title=>{assert.match(title,/剩余 2 块/);unchanged=false;return true}
+ const api=async()=>{posts++}
+ await eval(source+'\n;resumeResolution')(id,{}, {tab:active,node})
+ assert.equal(posts,0)
+ assert.match(notices[0],/未提交续跑/)
+})

@@ -234,6 +234,7 @@ class Handler(BaseHTTPRequestHandler):
                 generation.IMAGE_API.record(profile,'connection',**result)
                 return self.reply(result)
             if self.path=='/run':return self.reply(enqueue(r))
+            if self.path=='/resolution/resume':return self.reply(generation.enqueue_resolution_resume(r))
             if self.path=='/history/folder':
                 with lock:job=jobs[r['id']]
                 if not job.get('image'):raise ValueError('任务没有原图')
@@ -249,10 +250,13 @@ class Handler(BaseHTTPRequestHandler):
                     if not generation.save_history(j):raise ValueError(j['historyError'])
                 elif self.path=='/delete' and j['state'] not in ('waiting','running'):
                     if j.get('image'):image_path(j).unlink(missing_ok=True)
+                    if j.get('resolution'):generation.resolution_checkpoints.remove(j['id'])
                     (DATA/(j['id']+'.json')).unlink(missing_ok=True)
                     del jobs[j['id']]
                 else:raise ValueError('任务状态已变化')
             self.reply({})
+        except generation.ResolutionResumeConflict as e:
+            self.reply(dict(error=str(e),code='resolution-resume-stale'),code=409)
         except Exception as e:self.reply(dict(error=str(e)),code=400)
 def watch_parent(server):
     # Closing the app also closes the pipe, even after a crash.
