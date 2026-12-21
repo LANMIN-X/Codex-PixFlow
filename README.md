@@ -5,10 +5,21 @@
 | 资源 | 文件 | 更新方式 |
 | --- | --- | --- |
 | 节点库 | [nodes.json](nodes.json) | 修改主分支 `frontend/nodes/` 的定义并递增 `library.json` 版本，运行 `python3 -m backend.node_library`，发布签名后的 `dist/nodes/nodes.json`。 |
-| 工作流 | [workflows.json](workflows.json) | 编辑模板并递增版本。更新只影响新打开的模板。 |
-| 风格预设 | [catalog.json](catalog.json)、[styles](styles) | 递增版本。预览图按 WebP 文件的 SHA-256 小写摘要命名，保留旧图和素材署名。 |
+| 工作流 | [新版工作流](workflows-pixflow-general-2.json)、[旧版工作流](workflows.json) | 按客户端支持的目录更新，只影响新打开的模板。 |
+| 新版风格预设 | [style-catalog-pixflow-3.json](style-catalog-pixflow-3.json) | 在支持此目录的应用里手动下载。风格词、案例来源和封面校验值在目录中，原图从各自的公开定版仓库读取。 |
+| 旧版风格预设 | [catalog.json](catalog.json)、[styles](styles) | 0.5.2–0.6.0 仍直接读取这一目录。保留这些 WebP 原有的地址和署名。 |
 
-## 风格素材来源
+## 新版风格素材来源
+
+新版 250 项使用重新撰写的风格描述。目录不会托管或转发第三方图片，不含完整案例提示词；每个条目保留案例出处。用户主动下载时，应用按清单从定版原始地址取回公开预览，核对后才缓存。组图在本机分格，封面不作为生图参考。
+
+- [VaneAi888（153 项）](https://github.com/VaneAi888/vane-gpt-image-skills/tree/82cce89548afd91367e8a5286a2e37495ee27824)：原预览、红包样式组图、动画表情和宠物写真。项目的 MIT 许可不等同于示例图片或第三方角色的使用授权。
+- [xianyu110（23 项）](https://github.com/xianyu110/awesome-gpt-images-2.6/tree/a17dfec89e1ef8e1c15c67405fc606bff422f3b6/docs/gallery)：静态画廊的对应原预览。
+- [ai-boost（74 项）](https://github.com/ai-boost/awesome-image-video-prompts/tree/093bb86151b692b9801a3261c01342bd22c38080/pages/zh)：中文图像目录的对应原预览。
+
+各图片、人物及品牌不另行授权。出现源文件无法读取时不以其他风格或示意图替代。
+
+## 旧版风格素材来源
 
 「风格预设」可切换原有风格、提示词模板、案例。模板和案例可查看全文及出处，应用后在风格节点中修改占位符，提示词节点填写主体。示例仅供预览，不会上传。需要参考图时请另行连接图片。
 
