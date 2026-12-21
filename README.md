@@ -21,7 +21,7 @@
   <a href="https://github.com/LANMIN-X/Codex-PixFlow/releases/download/v0.6.3/Codex-PixFlow-0.6.3-darwin-arm64.tar.gz"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD_Mac_%E7%89%88-v0.6.3-137F70?style=for-the-badge&logo=apple&logoColor=white&labelColor=181B20" width="254" alt="下载 Mac 版 v0.6.3（Apple 芯片）" /></a>
 </p>
 
-[🖼️ 示例工作流](#示例工作流) · [🧩 节点介绍](#节点介绍) · [🤖 接入智能体](#接入-ai-智能体) · [📖 使用手册](docs/GUIDE.md) · [💬 问题反馈](https://github.com/LANMIN-X/Codex-PixFlow/issues)
+[🔍 效果对比](#效果对比) · [🖼️ 示例工作流](#示例工作流) · [🧩 节点介绍](#节点介绍) · [🤖 接入智能体](#接入-ai-智能体) · [📖 使用手册](docs/GUIDE.md) · [💬 问题反馈](https://github.com/LANMIN-X/Codex-PixFlow/issues)
 
 <img src="docs/images/flow.webp" width="820" alt="旅行海报工作流，画面要求与复古风格连接到 ImageGen，右侧预览雪山湖畔的日落海报" />
 
@@ -54,6 +54,23 @@
       <img src="docs/images/editor.webp" width="100%" alt="用箭头分别标出太阳和登山者，在右侧填写两条修改要求" /><br />
       <strong>图像编辑</strong><br />
       <sub>用箭头或画笔标出位置，逐处写下修改要求。</sub>
+    </td>
+  </tr>
+</table>
+
+## 效果对比
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <strong>重构分辨率</strong><br />
+      <a href="docs/images/resolution-reconstruction-comparison.png"><img src="docs/images/resolution-reconstruction-comparison.png" width="500" alt="重构分辨率局部对比：发丝、帽沿和肤质的放大细节" /></a><br />
+      <sub>分块重绘后拼合大图，放大对比发丝、织纹和肤质。</sub>
+    </td>
+    <td align="center" width="50%">
+      <strong>画质重建</strong><br />
+      <a href="docs/images/quality-rebuild-comparison.gif"><img src="docs/images/quality-rebuild-comparison.gif" width="500" alt="画质重建动画对比：分割线移动时呈现火焰、浪花和暗部细节的变化" /></a><br />
+      <sub>整张图按原画幅重建，动图对比火焰、浪花和暗部细节。</sub>
     </td>
   </tr>
 </table>
