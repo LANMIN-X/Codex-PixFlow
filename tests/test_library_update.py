@@ -18,15 +18,18 @@ class LibraryUpdateTests(unittest.TestCase):
         cache.start()
         self.addCleanup(cache.stop)
         self.request = dict(name='workflows', id=str(uuid4()))
-        self.content = json.dumps(dict(version=catalog.current('workflows')['version'], templates=[
+        self.content = json.dumps(dict(catalog.current('workflows'), templates=[
             dict(name='demo', group='group', text='image')
         ])).encode() + b' ' * 100000
 
     def stream(self, events, content=None):
         data = self.content if content is None else content
         response = addinfourl(io.BytesIO(data), {'Content-Length': len(data)}, catalog.REMOTE)
-        with patch.object(catalog, 'urlopen', return_value=response):
-            library_update.update(self.request, events)
+        with patch.object(catalog, 'urlopen', return_value=response) as fetch:
+            try:
+                library_update.update(self.request, events)
+            finally:
+                self.assertEqual(fetch.call_args.args[0], catalog.REMOTE+'workflows-pixflow-general-2.json')
 
     def test_progress_and_validation_before_completion(self):
         messages = []
