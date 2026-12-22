@@ -154,6 +154,8 @@
 
 ## 致谢
 
+社区：[LINUX DO](https://linux.do/)
+
 [MyGo](https://github.com/egoist/mygo) · [Basecoat](licenses/Basecoat-LICENSE.md) · [ag-psd](licenses/PSD-LICENSE.md) · [Depth Anything V2 Small](native/Depth-LICENSE.txt) · [Bootstrap Icons](licenses/Bootstrap-Icons-LICENSE.md)
 
 现行风格库参考 [VaneAi888](https://github.com/VaneAi888/vane-gpt-image-skills)、[xianyu110](https://github.com/xianyu110/awesome-gpt-images-2.6) 和 [ai-boost](https://github.com/ai-boost/awesome-image-video-prompts)。风格词和案例索引单独下载。封面从对应的原始公开地址下载并缓存到本机，不由 PixFlow 转载或随安装包分发。旧版风格库的来源也保留在[素材来源与许可](docs/GUIDE.md#风格素材来源)。
