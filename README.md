@@ -74,6 +74,8 @@
   </tr>
 </table>
 
+[高像素合成演示（原尺寸图片）](https://drive.google.com/drive/folders/1MEpYBWmmrg8OLe7bVe5_cPN6XfPzKTIV?usp=sharing) · 原图体积较大，存放于 Google Drive。
+
 ## 内置库与风格预设
 
 节点库和工作流库随应用安装，也可在「关于 → 内置库」中检查更新。风格预设首次手动下载，共 250 项；封面来自对应的原始案例，下载后可离线使用。深度模型仍为可选下载。
