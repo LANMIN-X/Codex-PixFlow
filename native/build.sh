@@ -12,10 +12,29 @@ cp Depth-LICENSE.txt "$res/"
 export GOTOOLCHAIN=go1.27.5 GOSUMDB=sum.golang.org
 version=$(cat ../VERSION)
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Invalid VERSION' >&2; exit 1; }
+build=$(cat ../BUILD 2>/dev/null || printf %s "$version")
+[[ $build =~ ^[0-9]+(\.[0-9]+){0,2}$ ]] || { echo 'Invalid BUILD' >&2; exit 1; }
 identifier=local.imageflow.native
 mygo=github.com/egoist/mygo
 flags="-s -w -X $mygo.production=1 -X $mygo.packageIdentifier=$identifier -X $mygo.packageVersion=$version"
 if [ "$(go env GOARCH)" = arm64 ]; then
+    if [[ -n "${PIXF_RUNTIME_SEED_APP:-}" ]]; then
+        # Local offline rebuild: only a previously verified, pinned 0.6.3 private runtime.
+        seed="$PIXF_RUNTIME_SEED_APP"
+        codesign --verify --deep --strict "$seed"
+        codesign -dv "$seed" 2>&1 | grep -q 'Identifier=local.imageflow.native'
+        [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$seed/Contents/Info.plist")" == 0.6.3 ]]
+        printf '%s  %s\n' f68fe9be6743e095ef5ebf9dcb95bf5392c6f56b71ee0603bdcad91e9212351a "$seed/Contents/Resources/runtime/bin/python3.13" | shasum -a 256 -c --status
+        [[ ! -e "$res/runtime" ]] || { echo 'Choose a fresh dist bundle for an offline seed' >&2; exit 1; }
+        ditto "$seed/Contents/Resources/runtime" "$res/runtime"
+    else
+        bash package-python.sh "$res/runtime" "../dist/.python-downloads"
+    fi
+    /usr/bin/python3 package-v7.py "$res/runtime" "../dist/.python-downloads"
+    site="$res/runtime/lib/python3.13/site-packages"
+    find "$site" -type f \( -name '*.dylib' -o -name '*.so' \) -print0 |
+        while IFS= read -r -d '' binary; do codesign --force --sign - --timestamp=none "$binary"; done
+    "$res/runtime/bin/python3" -IB -c 'import numpy,scipy,cv2;from scipy.sparse.linalg import spsolve;assert (numpy.__version__,scipy.__version__,cv2.__version__)==("2.3.5","1.17.0","4.10.0")'
     feed=https://github.com/LANMIN-X/Codex-PixFlow/releases/latest/download/update-darwin-arm64.json
     flags+=" -X $mygo.packageUpdateFeed=$feed -X $mygo.packageUpdateKey=$(cat update.pub)"
 fi
@@ -24,7 +43,10 @@ mkdir -p "$res/backend" "$res/native/brand" "$res/docs"
 cp ../server.py ../README.md "$res/"
 # Use the system mask on recent macOS. Command Line Tools alone lack Icon Composer.
 actool="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}/usr/bin/actool"
-if [[ -x "$actool" ]]; then
+if [[ -n "${PIXF_RUNTIME_SEED_APP:-}" && -f "$PIXF_RUNTIME_SEED_APP/Contents/Resources/Assets.car" ]]; then
+    # The icon has not changed in this local build. Preserve its audited compiled asset.
+    cp "$PIXF_RUNTIME_SEED_APP/Contents/Resources/"{Assets.car,ImageFlow.icns} "$res/"
+elif [[ -x "$actool" ]]; then
     icons=$(mktemp -d)
     trap 'rm -rf "$icons"' EXIT
     mkdir -p "$icons/ImageFlow.icon/Assets"
@@ -38,10 +60,14 @@ else
     cp ImageFlow.icns "$res/"
 fi
 cp ../backend/*.py "$res/backend/"
+mkdir -p "$res/backend/v7"; cp ../backend/v7/*.py "$res/backend/v7/"
+clang -std=c11 -O3 -Wall -Wextra -Werror -fvisibility=hidden -mmacosx-version-min=13.0 \
+    -dynamiclib overlap/resolution-overlap.c -o "$res/backend/pixflow_resolution_overlap.dylib"
+codesign --force --sign - --timestamp=none "$res/backend/pixflow_resolution_overlap.dylib"
 cp -R ../frontend ../skills ../licenses "$res/"
 cp brand/*.svg "$res/native/brand/"
 cp update.pub "$res/native/"
-cp ../docs/GUIDE.md "$res/docs/"
+cp ../docs/GUIDE.md ../docs/V7.md "$res/docs/"
 cp -f "$(go env GOPATH)/pkg/mod/github.com/egoist/mygo@v1.0.0-beta.12/LICENSE" "$res/MyGo-LICENSE"
 cat > "$out/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -55,7 +81,7 @@ cat > "$out/Info.plist" <<PLIST
 <key>CFBundleIdentifier</key><string>$identifier</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>$version</string>
-<key>CFBundleVersion</key><string>$version</string>
+<key>CFBundleVersion</key><string>$build</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST

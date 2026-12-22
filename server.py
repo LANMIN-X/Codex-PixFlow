@@ -8,10 +8,11 @@ from urllib.parse import urlparse
 from backend.generation import depth_preview,DATA,account_info,model_list,active,enqueue,jobs,lock,status,stop,worker,storage,storage_usage,set_folder,open_storage_folder,image_path,DATED_IMAGE
 
 ROOT=Path(__file__).resolve().parent
-APP_VERSION=None
+APP_VERSION=APP_BUILD=None
 if ROOT.name=='Resources' and ROOT.parent.name=='Contents':
     with (ROOT.parent/'Info.plist').open('rb') as info:
-        APP_VERSION=plistlib.load(info)['CFBundleShortVersionString']
+        bundle_info=plistlib.load(info)
+        APP_VERSION=bundle_info['CFBundleShortVersionString'];APP_BUILD=bundle_info.get('CFBundleVersion')
 ANALYSIS_RULES=dict(ignored=studio.ANALYSIS_IGNORED,blocked=studio.ANALYSIS_BLOCKED.pattern,error=studio.ANALYSIS_ERROR)
 
 # Keep completed results briefly so a reloaded WebView can reconnect by ID.
@@ -97,12 +98,12 @@ class Handler(BaseHTTPRequestHandler):
             try:return self.reply(dict(installed=pixflow_mcp.installed()))
             except (OSError,RuntimeError) as exc:return self.reply(dict(error=str(exc)),code=500)
         if path=='image-api/status':
-            return self.reply(dict(appVersion=APP_VERSION,localGif=generation.Image is not None,
+            return self.reply(dict(appVersion=APP_VERSION,appBuild=APP_BUILD,strictResolutionEngine=generation.resolution_v7.ENGINE,localGif=generation.Image is not None,
                                    depthRebuild=generation.depth_available(),uiPlanning=generation.Image is not None))
         if path=='image-api/settings':
             try:return self.reply(generation.IMAGE_API.public())
             except ValueError as ex:return self.reply(dict(error=str(ex)),code=400)
-        if path=='status':return self.reply(dict(status(),appVersion=APP_VERSION))
+        if path=='status':return self.reply(dict(status(),appVersion=APP_VERSION,appBuild=APP_BUILD,strictResolutionEngine=generation.resolution_v7.ENGINE))
         if path=='models':
             try:return self.reply(model_list())
             except (OSError,ValueError,KeyError,subprocess.SubprocessError):
@@ -234,6 +235,9 @@ class Handler(BaseHTTPRequestHandler):
                 generation.IMAGE_API.record(profile,'connection',**result)
                 return self.reply(result)
             if self.path=='/run':return self.reply(enqueue(r))
+            if self.path=='/resolution/preflight':
+                if set(r)!={'size','tiles'}:raise ValueError('预检只接收原图尺寸和块数')
+                return self.reply(generation.resolution_v7.preflight(r['size'],r['tiles']))
             if self.path=='/resolution/resume':return self.reply(generation.enqueue_resolution_resume(r))
             if self.path=='/history/folder':
                 with lock:job=jobs[r['id']]

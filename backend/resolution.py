@@ -9,7 +9,7 @@ MAX_EDGE = 12000
 TILE_COUNTS = (2,4,8,16,24,32)
 
 
-def read_image(data):
+def read_image(data, *, native=False):
     from PIL import Image, ImageOps
 
     try:
@@ -18,10 +18,30 @@ def read_image(data):
                 raise ValueError('分块重绘仅支持静态图片')
             if source.width * source.height > MAX_PIXELS or max(source.size) > MAX_EDGE:
                 raise ValueError('图片最多 3200 万像素，且长边不得超过 12000 像素')
-            image = ImageOps.exif_transpose(source)
+            if native and (source.getexif().get(274,1) != 1 or source.mode not in ('RGB','RGBA','L','LA','P')):
+                raise ValueError('原位重制不会旋转回图或转换非 RGB 色彩空间')
+            image = source if native else ImageOps.exif_transpose(source)
             if ('A' in image.getbands() or 'transparency' in image.info) and image.convert('RGBA').getchannel('A').getextrema()[0] < 255:
                 raise ValueError('分块重绘暂不支持透明图片，请先合成到不透明背景')
             if profile := image.info.get('icc_profile'):
+                if native:
+                    # Check a small neutral+RGB palette, not the returned image.
+                    # Reject non-sRGB inputs rather than change core pixels.
+                    try:
+                        from PIL import ImageChops, ImageCms
+                    except ImportError as error:
+                        raise ValueError('无法确认回图为 sRGB，原位重制不会转换色彩') from error
+                    try:
+                        probe = Image.new('RGB',(8,8))
+                        probe.putdata([(r,g,b) for r in (0,85,170,255) for g in (0,85,170,255) for b in (0,85,170,255)])
+                        preview = ImageCms.profileToProfile(probe,io.BytesIO(profile),ImageCms.createProfile('sRGB'),outputMode='RGB')
+                        if max(upper for _,upper in ImageChops.difference(probe,preview).getextrema()) > 2:
+                            raise ValueError('回图不是 sRGB，原位重制不会转换色彩')
+                    except (ImageCms.PyCMSError, OSError, TypeError) as error:
+                        raise ValueError('无法确认回图为 sRGB，原位重制不会转换色彩') from error
+                    result = image.convert('RGB')
+                    result.info.pop('icc_profile',None)
+                    return result
                 try:
                     from PIL import ImageCms
                 except ImportError:
@@ -99,10 +119,7 @@ def split_boxes(size, count):
     return (cols, rows), boxes
 
 
-def edit_frame(base, box):
-    """Use a familiar render aspect. Any padding is outside the actual output support."""
-    from PIL import Image
-
+def edit_frame_geometry(size, box):
     l, t, r, b = box
     w, h = r - l, b - t
     sizes = []
@@ -114,7 +131,14 @@ def edit_frame(base, box):
     def origin(start, end, extent, frame):
         return (extent - frame) // 2 if frame > extent else max(0, min((start + end - frame) // 2, extent - frame))
 
-    x, y = origin(l, r, base.width, fw), origin(t, b, base.height, fh)
+    return origin(l,r,size[0],fw),origin(t,b,size[1],fh),fw,fh
+
+
+def edit_frame(base, box):
+    """Use a familiar render aspect. Any padding is outside the actual output support."""
+    from PIL import Image
+    l,t,r,b=box
+    x,y,fw,fh=edit_frame_geometry(base.size,box)
     rx, ry = max(0, x), max(0, y)
     crop = base.crop((rx, ry, min(x + fw, base.width), min(y + fh, base.height)))
     if crop.size != (fw, fh):
@@ -457,7 +481,7 @@ class CoverageError(ValueError):
         super().__init__(reason)
 
 
-def stitch(tiles, placed, size, grid):
+def stitch(tiles, placed, size, grid, *, edge_aware=False, local_alignment=False):
     """Blend already-generated pieces; recover geometric coverage without generating again."""
     tiles=list(tiles)
     restored={}
@@ -468,7 +492,7 @@ def stitch(tiles, placed, size, grid):
             conflicts[(issue.first,issue.second)]=str(issue)
         links=[edge for i in range(len(tiles)) for edge in neighbors(i,tiles,grid,conflict)]
         try:
-            result,details=compose(tiles,size,grid,links,conflicts=conflicts,grid_boxes=grid_boxes)
+            result,details=compose(tiles,size,grid,links,conflicts=conflicts,grid_boxes=grid_boxes,edge_aware=edge_aware,local_alignment=local_alignment)
         except CoverageError as issue:
             available=[i for i,tile in enumerate(tiles) if tile is not placed[i]]
             if not available:raise
@@ -480,19 +504,164 @@ def stitch(tiles, placed, size, grid):
             return result,details,restored,conflicts
 
 
-def seam_bands(placements, grid):
+def seam_pairs(placements, grid):
     # Actual post-registration rectangles and clipping used by the feathering weights.
     cols,rows=grid
-    bands=[]
     for i,box in enumerate(placements):
         row,col=divmod(i,cols)
         for neighbor,axis,exists in ((i+1,0,col+1<cols),(i+cols,1,row+1<rows)):
             if exists and (shared:=intersection(box,placements[neighbor])):
-                bands.append((axis,*shared))
-    return bands
+                yield i,neighbor,axis,shared
 
 
-def compose(tiles, size, grid, links, *, conflicts=None, grid_boxes=()):
+@dataclass
+class EdgeSeam:
+    region: tuple
+    axis: int
+    path: list
+    mask: object
+
+    def inside(self, rect):
+        """Sample the analysis mask and rasterize the same path that the preview draws."""
+        from PIL import Image
+
+        l,t,r,b=self.region
+        x,y,X,Y=rect
+        w,h=self.mask.size
+        extent=((x-l)*w/(r-l),(y-t)*h/(b-t),(X-l)*w/(r-l),(Y-t)*h/(b-t))
+        risk=self.mask.transform((X-x,Y-y),Image.Transform.EXTENT,extent,Image.Resampling.BILINEAR)
+        if not risk.getbbox():return None,None
+        return risk,self.owner(rect)
+
+    def owner(self,rect):
+        from PIL import Image, ImageDraw
+
+        l,t,r,b=self.region
+        x,y,X,Y=rect
+        side=Image.new('L',(X-x,Y-y))
+        cut=[(a-x,c-y) for a,c in self.path]
+        # Left/upper tile owns this side, including the cut itself.
+        corners=[(l-x,b-y),(l-x,t-y)] if self.axis==0 else [(r-x,t-y),(l-x,t-y)]
+        ImageDraw.Draw(side).polygon([*cut,*corners],fill=255)
+        return side
+
+
+def edge_seam(a,b,crops,rect,axis):
+    """Cut in a quiet corridor instead of averaging displaced contours."""
+    from PIL import Image, ImageChops, ImageFilter
+
+    l,t,r,d=rect
+    width,height=r-l,d-t
+    if min(width,height)<5:return None
+    scale=min(1.,432/max(width,height))
+    size=(max(5,round(width*scale)),max(5,round(height*scale)))
+    # Blur only temporary analysis images. The compositor still uses native-pixel edits.
+    gray=[v.resize(size,Image.Resampling.BICUBIC,box=crop).convert('L').filter(ImageFilter.GaussianBlur(.55))
+          for v,crop in zip((a,b),crops)]
+    diff=ImageChops.difference(*gray)
+    edge=ImageChops.lighter(*(ImageChops.subtract(v.filter(ImageFilter.MaxFilter(3)),
+        v.filter(ImageFilter.MinFilter(3))) for v in gray))
+    hard=ImageChops.multiply(diff.point([0]*15+[255]*241),edge.point([0]*22+[255]*234))
+    if not hard.getbbox():return None
+    core=hard.filter(ImageFilter.MaxFilter(5))
+    mask=ImageChops.lighter(core,core.filter(ImageFilter.GaussianBlur(1.5)))
+    # An avoidance halo bridges the gap between two nearby displaced lines.
+    avoid=core.filter(ImageFilter.MaxFilter(9))
+    if axis:
+        avoid=avoid.transpose(Image.Transpose.TRANSPOSE)
+        diff=diff.transpose(Image.Transpose.TRANSPOSE)
+    cols,rows=avoid.size
+    if cols<5:return None
+    lo,hi=max(1,round(cols*.18)),min(cols-1,round(cols*.82))
+    gap=hi-lo
+    if gap<2:return None
+    forbidden=avoid.tobytes()
+    cost=diff.tobytes()
+    mid=(cols-1)/2
+    center=[22*abs(x-mid)/max(1,gap) for x in range(lo,hi)]
+    prev=[float('inf')]*gap
+    trail=[]
+    for y in range(rows):
+        base=y*cols+lo
+        step=[]
+        parent=[]
+        for u in range(gap):
+            pixel=base+u
+            local=forbidden[pixel]*1.4+min(65,cost[pixel])*.8+center[u]
+            if not y:
+                pos,best=u,0
+            else:
+                pos,best=u,prev[u]
+                if u and prev[u-1]+2<best:pos,best=u-1,prev[u-1]+2
+                if u+1<gap and prev[u+1]+2<best:pos,best=u+1,prev[u+1]+2
+            step.append(local+best);parent.append(pos)
+        trail.append(parent)
+        prev=step
+    pos=min(range(gap),key=prev.__getitem__)
+    track=[]
+    for y in range(rows-1,-1,-1):
+        track.append(lo+pos)
+        pos=trail[y][pos]
+    track.reverse()
+    indices=sorted({round(i*(rows-1)/min(63,rows-1)) for i in range(min(64,rows))})
+    short_width=(r-l,d-t)[axis]
+    long_height=(d-t,r-l)[axis]
+    path=[]
+    for i in indices:
+        short=round((track[i]+.5)*short_width/cols)
+        along=round(i*long_height/(rows-1))
+        path.append((l+short,t+along) if axis==0 else (l+along,t+short))
+    # World-pixel steps can collapse after quantization; the path still covers both ends.
+    path=list(dict.fromkeys(path))
+    return EdgeSeam(rect,axis,path,mask)
+
+
+def protected_overlap(samples, weights, cutouts):
+    """Select one real tile near a disagreeing contour, feather only outside that mask."""
+    from PIL import ImageChops
+
+    if not cutouts:return None,None
+    scores=[w.convert('L') for w in weights]
+    risk=None
+    for i,j,mask,side in cutouts:
+        risk=ImageChops.lighter(risk,mask) if risk is not None else mask
+        scores[i]=ImageChops.multiply(scores[i],side.point([8]*255+[255]))
+        scores[j]=ImageChops.multiply(scores[j],side.point([255]+[8]*255))
+    winner=samples[0].copy()
+    confidence=scores[0]
+    for score,sample in zip(scores[1:],samples[1:]):
+        better=ImageChops.subtract(score,confidence).point([0]+[255]*255)
+        winner.paste(sample,mask=better)
+        confidence=ImageChops.lighter(confidence,score)
+    return winner,risk
+
+
+def feather_weights(placements,grid,index,rect):
+    from PIL import Image, ImageChops
+
+    cols,rows=grid
+    row,col=divmod(index,cols)
+    ax,ay,bx,by=placements[index]
+    left=placements[index-1][2] if col else ax
+    right=placements[index+1][0] if col+1<cols else bx
+    top=placements[index-cols][3] if row else ay
+    bottom=placements[index+cols][1] if row+1<rows else by
+
+    def axis(start,end,low,high,left_end,right_start):
+        fade = lambda x:.5-.5*math.cos(math.pi*max(0.,min(1.,x)))
+        return bytes(round(255*min(
+            fade((i+.5-low)/(left_end-low)) if left_end>low else 1,
+            fade((high-i-.5)/(high-right_start)) if high>right_start else 1)) for i in range(start,end))
+
+    x,y,X,Y=rect
+    w,h=X-x,Y-y
+    hor=Image.frombytes('L',(w,1),axis(x,X,ax,bx,left,right)).resize((w,h))
+    ver=Image.frombytes('L',(1,h),axis(y,Y,ay,by,top,bottom)).resize((w,h))
+    # Positive partition weights prevent holes even where four feather zones meet.
+    return ImageChops.multiply(hor,ver).point([1,*range(1,256)])
+
+
+def compose(tiles, size, grid, links, *, conflicts=None, grid_boxes=(), edge_aware=False, local_alignment=False):
     """Compose responsive cores; only blend pixels shared by the generated crops."""
     from PIL import Image, ImageChops, ImageFilter, ImageMath
 
@@ -558,26 +727,14 @@ def compose(tiles, size, grid, links, *, conflicts=None, grid_boxes=()):
         images.append(sampled)
         lows.append(sampled.filter(ImageFilter.GaussianBlur(12)))
 
-    def weights(index,rect):
-        row,col=divmod(index,cols)
-        ax,ay,bx,by=placements[index]
-        left=placements[index-1][2] if col else ax
-        right=placements[index+1][0] if col+1<cols else bx
-        top=placements[index-cols][3] if row else ay
-        bottom=placements[index+cols][1] if row+1<rows else by
-
-        def axis(start,end,low,high,left_end,right_start):
-            fade = lambda x:.5-.5*math.cos(math.pi*max(0.,min(1.,x)))
-            return bytes(round(255*min(
-                fade((i+.5-low)/(left_end-low)) if left_end>low else 1,
-                fade((high-i-.5)/(high-right_start)) if high>right_start else 1)) for i in range(start,end))
-
-        x,y,X,Y=rect
-        w,h=X-x,Y-y
-        hor=Image.frombytes('L',(w,1),axis(x,X,ax,bx,left,right)).resize((w,h))
-        ver=Image.frombytes('L',(1,h),axis(y,Y,ay,by,top,bottom)).resize((w,h))
-        # Positive partition weights prevent holes even where four feather zones meet.
-        return ImageChops.multiply(hor,ver).point([1,*range(1,256)]).convert('F')
+    pairs=list(seam_pairs(placements,grid))
+    routes={}
+    if edge_aware:
+        for i,j,axis,region in pairs:
+            x,y,X,Y=region
+            crops=[(x-placements[k][0],y-placements[k][1],X-placements[k][0],Y-placements[k][1]) for k in (i,j)]
+            if route:=edge_seam(images[i],images[j],crops,region,axis):
+                routes[i,j]=route
 
     result=Image.new('RGB',(outw,outh))
     for rect,choices in cells:
@@ -588,7 +745,7 @@ def compose(tiles, size, grid, links, *, conflicts=None, grid_boxes=()):
             result.paste(samples[0],(l0,t0))
             continue
         low=[lows[i].crop(box) for i,box in zip(choices,boxes)]
-        alpha={f'w{i}':weights(tile,rect) for i,tile in enumerate(choices)}
+        alpha={f'w{i}':feather_weights(placements,grid,tile,rect).convert('F') for i,tile in enumerate(choices)}
         disputed=[(i,j) for j,b in enumerate(choices) for i,a in enumerate(choices[:j])
                   if conflicts and (a,b) in conflicts]
         keys=range(len(choices))
@@ -629,7 +786,24 @@ def compose(tiles, size, grid, links, *, conflicts=None, grid_boxes=()):
         channels=[evaluate(**alpha,
             **{f'p{i}':p.getchannel(c).convert('F') for i,p in enumerate(samples)},
             **{f'l{i}':p.getchannel(c).convert('F') for i,p in enumerate(low)}).convert('L') for c in 'RGB']
-        result.paste(Image.merge('RGB',channels),(l0,t0))
+        patch=Image.merge('RGB',channels)
+        if routes:
+            cutouts=[]
+            for j,tile in enumerate(choices):
+                for i,prior in enumerate(choices[:j]):
+                    if route:=routes.get((prior,tile)):
+                        risk,side=route.inside(rect)
+                        if risk is not None:cutouts.append((i,j,risk,side))
+            if cutouts:
+                winner,risk=protected_overlap(samples,[alpha[f'w{i}'] for i in keys],cutouts)
+                patch=Image.composite(winner,patch,risk)
+        result.paste(patch,(l0,t0))
     crop=(round(l,2),round(t,2),round(w-r,2),round(h-b,2))
-    return result, {'borderTrim':crop,'resourceLimited':density<capacity-1e-6,
-                    'outputSize':result.size,'seamBands':seam_bands(placements,grid)}
+    details={'borderTrim':crop,'resourceLimited':density<capacity-1e-6,
+             'outputSize':result.size,'seamBands':[(axis,*rect) for _,_,axis,rect in pairs]}
+    if local_alignment:
+        from . import resolution_overlap
+        details['localSeamMatches']=resolution_overlap.refine(result,images,placements,grid,pairs,routes)
+    if routes:
+        details['seamPaths']=[routes[i,j].path if (i,j) in routes else None for i,j,_,_ in pairs]
+    return result,details

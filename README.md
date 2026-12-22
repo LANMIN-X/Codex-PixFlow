@@ -6,19 +6,18 @@
 
 ### 在 Mac 上用 Codex 搭建图像工作流
 
-把提示词、参考图和风格连到 ImageGen，可批量生图、标注局部修改、分块重绘大图，或导出分层 PSD。
+把提示词、参考图和风格连成工作流，可批量生图、局部重绘，或用「重构分辨率」将分块重绘的细节智能拼成大图。也支持 GIF 和分层 PSD 导出。
 
 默认使用 Codex，也提供 [API 接入](docs/GUIDE.md#切换-api-接入)设置。目前没有可用于实测的 API，仅做过本地模拟测试，真实接口的兼容性和生图效果尚未验证。
 
 <p>
   <img src="https://img.shields.io/badge/macOS-Apple%20Silicon-202429?style=flat-square&logo=apple&logoColor=white" alt="macOS · Apple Silicon" />
-  <a href="https://www.python.org/downloads/macos/"><img src="https://img.shields.io/badge/Python-3.9%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.9+" /></a>
   <a href="https://developers.openai.com/codex/cli/"><img src="https://img.shields.io/badge/Codex-CLI-168576?style=flat-square" alt="Codex CLI" /></a>
   <a href="#接入-ai-智能体"><img src="https://img.shields.io/badge/Agent-MCP%20%2B%20Skill-7259B5?style=flat-square" alt="MCP 与 Agent Skill" /></a>
 </p>
 
 <p>
-  <a href="https://github.com/LANMIN-X/Codex-PixFlow/releases/download/v0.6.3/Codex-PixFlow-0.6.3-darwin-arm64.tar.gz"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD_Mac_%E7%89%88-v0.6.3-137F70?style=for-the-badge&logo=apple&logoColor=white&labelColor=181B20" width="254" alt="下载 Mac 版 v0.6.3（Apple 芯片）" /></a>
+  <a href="https://github.com/LANMIN-X/Codex-PixFlow/releases/download/v0.6.4/Codex-PixFlow-0.6.4-darwin-arm64.tar.gz"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD_Mac_%E7%89%88-v0.6.4-137F70?style=for-the-badge&logo=apple&logoColor=white&labelColor=181B20" width="254" alt="下载 Mac 版 v0.6.4（Apple 芯片）" /></a>
 </p>
 
 [🔍 效果对比](#效果对比) · [🖼️ 示例工作流](#示例工作流) · [🧩 节点介绍](#节点介绍) · [🤖 接入智能体](#接入-ai-智能体) · [📖 使用手册](docs/GUIDE.md) · [💬 问题反馈](https://github.com/LANMIN-X/Codex-PixFlow/issues)
@@ -30,7 +29,7 @@
 <a name="快速开始"></a>
 
 > [!IMPORTANT]
-> 将应用拖入「应用程序」，按[启动说明](docs/GUIDE.md#启动)配置环境，并运行 `python3 -m pip install Pillow`。
+> 将应用拖入「应用程序」，打开即可使用。
 >
 > 使用默认的 Codex 接入时，用 `codex login` 登录有生图权限和可用额度的 ChatGPT 账号。此模式不支持只用 API Key 登录。
 >
@@ -114,7 +113,7 @@
 | **ImageGen** | 根据提示词生成图片或 GIF，接入「参考图」可编辑原图。 |
 | **图片处理** | 用箭头或画笔标注修改位置，点「应用」后接到「参考图」。 |
 | **画质重建** | 参考原图的滤镜、明暗和轮廓重建细节。比例不符时保留模型输出并提示，工作流继续运行。 |
-| **重构分辨率（Beta）** | 把一张静态图分块交给 Codex 重绘，对齐真实回图后拼成大图。支持 2、4、8、16、24、32 块。 |
+| **重构分辨率** | 把静态图分块重绘，用 V7 智能拼接为大图。虚焦保护默认开启，可关闭。 |
 | **预览与保存** | 点击图片放大查看。导出时可另选格式和尺寸，原图保持不变。 |
 | **PSD 拆层** | 分析静态图中的文字、形状和图像图层，补齐素材后导出分层 PSD。 |
 | **条件分支** | 从两组文本中选一组，或在 A 为空时自动使用 B。 |
@@ -126,7 +125,7 @@
 2. 导入一张静态图，选分块数，点击「重绘并拼合」。确认框会显示 Codex 调用上限：各块先调用一次，和邻块对不上的块最多再试两次。
 3. 预览随回图逐块补齐，拼合后自动显示成图和实际尺寸。打开大图可点「查看接缝」，标出相邻块的融合区域；默认关闭，不会写进导出的图片。
 
-合成尺寸取决于回图的原生像素与重叠裁边，不是固定 2K／4K，也不是把原图直接放大。建议先从 2 块试起。更多细节见[使用手册](docs/GUIDE.md#重构分辨率beta)。
+成图按回片的实际细节和重叠范围拼合，不是把原图直接拉大。尺寸或块数不合适，会在生图前提示；实际回片不合要求时会停下并保留原片，不会改用旧算法。更多细节见[使用手册](docs/GUIDE.md#重构分辨率)。
 
 ## 接入 AI 智能体
 

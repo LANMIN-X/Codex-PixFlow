@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -20,7 +21,7 @@ import (
 const port = "17856"
 const origin = "http://127.0.0.1:" + port
 
-// Finder and the terminal can resolve python3 to different installations.
+// Non-release Intel builds still use the developer’s Python.
 func servicePython() string {
 	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
 		if !filepath.IsAbs(dir) {
@@ -37,14 +38,33 @@ func servicePython() string {
 	return "python3"
 }
 
+func serviceCommand(resources, port string) *exec.Cmd {
+	var cmd *exec.Cmd
+	if runtime.GOARCH == "arm64" {
+		cmd = exec.Command(filepath.Join(resources, "runtime/bin/python3"), "-EsB", "server.py", "--desktop")
+		// Main and worker subprocesses must not use Python packages or configuration from the host.
+		for _, item := range os.Environ() {
+			if !strings.HasPrefix(item, "PYTHON") {
+				cmd.Env = append(cmd.Env, item)
+			}
+		}
+		cmd.Env = append(cmd.Env, "PYTHONNOUSERSITE=1", "PYTHONDONTWRITEBYTECODE=1")
+	} else {
+		cmd = exec.Command(servicePython(), "-B", "server.py", "--desktop")
+		cmd.Env = os.Environ()
+	}
+	cmd.Dir = resources
+	cmd.Env = append(cmd.Env, "PORT="+port)
+	return cmd
+}
+
 func startService() (func(), error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.Command(servicePython(), "-B", "server.py", "--desktop")
-	cmd.Dir = filepath.Join(filepath.Dir(exe), "../Resources")
-	cmd.Env = append(os.Environ(), "PORT="+port)
+	resources := filepath.Join(filepath.Dir(exe), "../Resources")
+	cmd := serviceCommand(resources, port)
 	cmd.Stderr = os.Stderr
 	input, err := cmd.StdinPipe()
 	if err != nil {
@@ -66,7 +86,7 @@ func startService() (func(), error) {
 	line, err := bufio.NewReader(output).ReadString('\n')
 	if err != nil || line != origin+"\n" {
 		stop()
-		return nil, fmt.Errorf("本地服务无法启动，请检查 Python 3 与端口 %s。%s", port, line)
+		return nil, fmt.Errorf("本地服务无法启动，请检查端口 %s 是否已被占用；仍失败请重新解压应用。%s", port, line)
 	}
 	return stop, nil
 }
@@ -255,7 +275,7 @@ func main() {
 	alerts := &TaskAlerts{}
 	bridge := &Bridge{}
 	mygo.Bind(Storage{}, &Updates{}, alerts, bridge)
-	os.Setenv("PATH", "/opt/homebrew/bin:/usr/local/bin:/Library/Frameworks/Python.framework/Versions/3.12/bin:"+os.Getenv("PATH"))
+	os.Setenv("PATH", "/opt/homebrew/bin:/usr/local/bin:"+os.Getenv("PATH"))
 	mygo.App.WhenReady(func() {
 		w := mygo.NewWindow(mygo.WindowOptions{
 			Title: "Codex PixFlow",

@@ -13,7 +13,13 @@ from pathlib import Path
 from .resolution import TILE_COUNTS
 
 SCHEMA = 1
-ALGORITHM = 'tiled-edits-v1'
+LEGACY_ALGORITHM = 'tiled-edits-v1'
+ALGORITHM = 'tiled-edits-v2'
+LOCAL_ALIGNMENT_ALGORITHM = 'tiled-edits-v3'
+SMART_ALGORITHM = 'tiled-edits-v7'
+NATIVE_ALGORITHM = 'native-tiles-v1'
+RETRYABLE_EMPTY = frozenset(('network','timeout','no-image','missing-file','invalid-image',
+                            'tool-result-unavailable','tool-failed','request-failed','archive-write'))
 MAX_BLOB = 32 * 1024 * 1024
 MAX_META = 2 * 1024 * 1024
 JOB = re.compile(r'[0-9a-f]{32}\Z')
@@ -108,11 +114,13 @@ class Checkpoints:
         self.key(create=True)
         dest.mkdir(mode=0o700)  # Never overwrite an existing checkpoint.
         config = {k:request[k] for k in FIELDS if k in request}
-        d = dict(schema=SCHEMA, algorithm=ALGORITHM, job=job, params=config,
+        algorithm = NATIVE_ALGORITHM if request['resolution'].get('nativePaste') else LEGACY_ALGORITHM if legacy else SMART_ALGORITHM
+        d = dict(schema=SCHEMA, algorithm=algorithm, job=job, params=config,
                  tiles=request['resolution']['tiles'], neighborGuide=bool(request['resolution'].get('neighborGuide')),
                  source=dict(bytes=len(original), sha256=_sha(original), size=list(size)),
                  grid=list(grid), accepted=[], reports=[], legacy=legacy,
                  defaultModel=request.get('_resolution_default_model'))
+        if algorithm==SMART_ALGORITHM:d['focusProtection']=request['resolution'].get('focusProtection',True)
         try:
             _write(dest / 'original', original)
             self.save(d)
@@ -130,8 +138,10 @@ class Checkpoints:
         expected = hmac.digest(self.key(), _json(data), 'sha256').hex()
         if not isinstance(signature, str) or not hmac.compare_digest(signature, expected):
             raise ValueError('续跑记录校验失败')
-        if data['schema'] != SCHEMA or data['algorithm'] != ALGORITHM or data['job'] != job:
+        if data['schema'] != SCHEMA or data['algorithm'] not in (LEGACY_ALGORITHM, ALGORITHM, LOCAL_ALIGNMENT_ALGORITHM, SMART_ALGORITHM, NATIVE_ALGORITHM) or data['job'] != job:
             raise ValueError('续跑记录与当前版本不兼容')
+        if data['algorithm']==SMART_ALGORITHM and type(data.get('focusProtection')) is not bool:
+            raise ValueError('虚焦保护记录无效')
         count = data['tiles']
         if (count not in TILE_COUNTS or len(data['accepted']) > count or
                 len(data['grid']) != 2 or data['grid'][0] * data['grid'][1] != count or
@@ -188,9 +198,15 @@ class Checkpoints:
         shutil.rmtree(dest)
 
     @staticmethod
-    def plan(data):
+    def plan(data, *, interrupted=False):
         have = len(data['accepted'])
         left = data['tiles'] - have
-        if not have:
+        stop = (data.get('lastStop') or {}).get('code')
+        # A durable source and plan can be retried even if connectivity failed
+        # before the first return. No retry for a refusal/limit disguised as 0.
+        if not have and not (stop in RETRYABLE_EMPTY or (interrupted and not stop)):
             return None
-        return dict(accepted=have, total=data['tiles'], remaining=left, maxCalls=left*3, legacy=data.get('legacy', False))
+        native = data['algorithm'] == NATIVE_ALGORITHM
+        max_calls = left if native else left*3-(2 if not have and left else 0)
+        return dict(accepted=have, total=data['tiles'], remaining=left, maxCalls=max_calls,
+                    legacy=data.get('legacy', False), **({'nativePaste':True} if native else {}))

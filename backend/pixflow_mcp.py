@@ -1,5 +1,22 @@
-#!/usr/bin/python3
-"""Local stdio MCP adapter. The running app owns the actions and their schemas."""
+#!/bin/sh
+""":"
+# This launcher remains a Python module when imported; existing CLI symlinks and MCP paths still work.
+script=$(/usr/bin/readlink -f "$0") || exit 1
+case "$script" in
+  *.app/Contents/Resources/backend/pixflow_mcp.py)
+    py="${script%/backend/pixflow_mcp.py}/runtime/bin/python3"
+    if [ -x "$py" ]; then
+      exec "$py" -EsB "$script" "$@"
+    fi
+    if [ "$(/usr/bin/uname -m)" = arm64 ]; then
+      printf '%s\n' 'Codex PixFlow 的内置 Python 不完整，请重新安装应用。' >&2
+      exit 1
+    fi
+    ;;
+esac
+exec /usr/bin/env python3 "$script" "$@"
+":"""
+# Local stdio MCP adapter. The running app owns the actions and their schemas.
 import argparse
 import json
 import os

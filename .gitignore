@@ -9,4 +9,5 @@ __pycache__/
 /演示/*
 !/演示/*.json
 /dist/
+/backend/pixflow_resolution_overlap.dylib
 *.key

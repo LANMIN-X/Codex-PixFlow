@@ -1,11 +1,11 @@
 """Local, single-user Codex image generation engine. Python 3.9+."""
 import hashlib
 import sys, base64, io, json, math, os, re, signal, subprocess, tempfile, threading, time, uuid
-from contextlib import contextmanager
+from contextlib import ExitStack,contextmanager
 from pathlib import Path
 from queue import Queue
 from collections import Counter
-from . import codex_tile, depth_model, ui_layout, image_api, resolution, resolution_checkpoint
+from . import codex_tile, depth_model, ui_layout, image_api, resolution, resolution_archive, resolution_checkpoint, resolution_native, resolution_v7
 from .codex_tile import TileCallError
 
 DATA=Path(os.getenv('FLOW_DATA',Path.home()/'ImageFlow')).resolve()
@@ -1149,6 +1149,8 @@ def resolution_resume_plan(j, checkpoint, signature):
     actual=j['resolution']
     # Live Pillow and the grid planner return tuples; persisted JSON uses lists.
     if (checkpoint['tiles']!=actual['tiles'] or
+            (checkpoint['algorithm']==resolution_checkpoint.SMART_ALGORITHM and checkpoint['focusProtection']!=actual.get('focusProtection',True)) or
+            bool(actual.get('nativePaste'))!=(checkpoint['algorithm']==resolution_checkpoint.NATIVE_ALGORITHM) or
             tuple(checkpoint['grid'])!=tuple(actual['grid']) or
             tuple(checkpoint['source']['size'])!=tuple(actual['sourceSize'])):
         raise ValueError('原图或分块设置与续跑记录不一致，未提交任何请求')
@@ -1158,7 +1160,7 @@ def resolution_resume_plan(j, checkpoint, signature):
     # an image and the same manifest survives a restart untouched.
     epoch=j.get('resolutionResumeEpoch','')
     revision=hashlib.sha256((signature+':'+epoch).encode()).hexdigest()
-    return resolution_checkpoints.plan(checkpoint), revision
+    return resolution_checkpoints.plan(checkpoint,interrupted=j.get('msg')=='服务已重启'), revision
 
 
 def job_snapshot(j):
@@ -1197,7 +1199,10 @@ def resolution_canvas_binding(value, workflow, checkpoint):
         raise ValueError('续跑预览目标无效')
     if len({row[0] for row in targets})!=len(targets):raise ValueError('续跑预览目标重复')
     return dict(tabId=workflow['tabId'],nodeId=workflow['nodeId'],source=value['source'],views=targets,
-                tiles=checkpoint['tiles'],neighborGuide=checkpoint['neighborGuide'],at=int(time.time()*1000))
+                tiles=checkpoint['tiles'],neighborGuide=checkpoint['neighborGuide'],
+                **({'focusProtection':checkpoint['focusProtection']} if 'focusProtection' in checkpoint else {}),
+                **({'nativePaste':True} if checkpoint['algorithm']==resolution_checkpoint.NATIVE_ALGORITHM else {}),
+                at=int(time.time()*1000))
 
 
 def enqueue_resolution_resume(payload):
@@ -1228,6 +1233,8 @@ def enqueue_resolution_resume(payload):
         for index in range(summary['accepted']):resolution_checkpoints.tile(c,index)
     except (OSError,KeyError,TypeError) as ex:
         raise ValueError('本机续跑记录不可读，未提交任何新请求') from ex
+    if c['algorithm']==resolution_checkpoint.SMART_ALGORITHM:
+        resolution_v7.require_plan(c['source']['size'],c['tiles']);resolution_v7.accepted_state(c)
     canvas=resolution_canvas_binding(payload.get('canvas'),j.get('workflow'),c)
     config=dict(c['params'])
     if 'model' not in config:
@@ -1237,7 +1244,9 @@ def enqueue_resolution_resume(payload):
         elif len(used)>1:raise ValueError('旧任务使用过不同的调度模型，不能自动续跑')
     if summary['remaining']:
         validate_model(config.get('model',''),config.get('effort',''))
-    req=dict(config,resolution=dict(tiles=c['tiles'],neighborGuide=c['neighborGuide']),alpha=False,
+    req=dict(config,resolution=dict(tiles=c['tiles'],neighborGuide=c['neighborGuide'],
+             **({'focusProtection':c['focusProtection']} if 'focusProtection' in c else {}),
+             **({'nativePaste':True} if c['algorithm']==resolution_checkpoint.NATIVE_ALGORITHM else {})),alpha=False,
              refs=[image_data(original,valid(original))],_resolution_resume=True)
     with lock:
         if (jobs.get(job_id) is not j or j['state']!='error' or j.get('image') or
@@ -1265,28 +1274,96 @@ def enqueue_resolution_resume(payload):
 
 
 def run_resolution(j,request,reports):
+    try:
+        with ExitStack() as resources:
+            return staged_resolution(j,request,reports,resources)
+    except resolution_archive.ArchiveError as err:
+        # The selected original was checkpointed before this error. Stop
+        # rather than spend more on a job whose delivered raws cannot be saved.
+        try:
+            c=resolution_checkpoints.get(j['id'])
+            have=len(c['accepted'])
+            c['reports']=reports
+            c['lastStop']=dict(index=have,code='archive-write',at=int(time.time()*1000))
+            resolution_checkpoints.save(c)
+        except (OSError,ValueError,KeyError,TypeError):
+            have=sum(bool(b.get('accepted')) for b in j['resolution'].get('blocks',[]))
+        raise ValueError(f'{err}。已保留 {have}/{request["resolution"]["tiles"]} 块的续跑记录；'
+                         '请检查原生图目录的空间和权限，再试继续。未提交剩余分块。') from None
+
+
+def staged_resolution(j,request,reports,resources):
     count=request['resolution']['tiles']
     guide_on=request['resolution'].get('neighborGuide',False)
+    native_mode=request['resolution'].get('nativePaste',False)
     src=request['refs'][0]
     original=base64.b64decode(src.split(',',1)[1],validate=True)
     source=resolution.read_image(original)
     grid,boxes=resolution.split_boxes(source.size,count)
     continuing=request.get('_resolution_resume',False)
+    if native_mode and not continuing:
+        with lock:
+            if j['state']=='cancel':return
+            j['msg']='正在预检原图轮廓'
+            j['resolution'].update(grid=grid,sourceSize=source.size)
+        def cancelled():return j['state']=='cancel'
+        weak=resolution_native.preflight(source,boxes,cancelled)
+        if cancelled():return
+        if weak:
+            choices=resolution_native.compatible_smaller_counts(source,count,cancelled)
+            if cancelled():return
+            row,col=divmod(weak[0],grid[0])
+            first=f'{row+1} 行 {col+1} 列'
+            where=first if len(weak)==1 else first+f'等 {len(weak)} 块'
+            suggestion='原图预检可先尝试 '+ '、'.join(map(str,choices))+' 块，或关闭原位重制。' if choices else '可关闭原位重制后再生成。'
+            with lock:
+                j['resolution']['sourcePreflight']=dict(indices=weak,compatibleCounts=choices)
+            raise ValueError(f'原位预检：{where}缺少足够稳定的轮廓，未调用 Codex。{suggestion}')
+    if not continuing and not native_mode:resolution_v7.require_plan(source.size,count)
     if continuing:
         checkpoint=resolution_checkpoints.get(j['id'])
-        if (len(checkpoint['accepted'])<1 or checkpoint['source']['size']!=list(source.size) or checkpoint['grid']!=list(grid)
+        if (checkpoint['source']['size']!=list(source.size) or checkpoint['grid']!=list(grid)
                 or checkpoint['tiles']!=count or checkpoint['neighborGuide']!=guide_on or
+                (checkpoint['algorithm']==resolution_checkpoint.SMART_ALGORITHM and checkpoint['focusProtection']!=request['resolution'].get('focusProtection',True)) or
+                native_mode!=(checkpoint['algorithm']==resolution_checkpoint.NATIVE_ALGORITHM) or
                 original!=resolution_checkpoints.original(checkpoint)):
             raise ValueError('续跑原图或分块设置已变动，未提交任何新请求')
         reports.extend(checkpoint['reports'])
     else:
         checkpoint=resolution_checkpoints.start(j['id'],request,original,source.size,grid)
     restored_count=len(checkpoint['accepted'])
+    edge_aware=checkpoint['algorithm']!=resolution_checkpoint.LEGACY_ALGORITHM
+    smart=checkpoint['algorithm']==resolution_checkpoint.SMART_ALGORITHM
+    if smart:
+        resolution_v7.require_plan(source.size,count)
+        # Validate every old accepted record before dispatching any missing tile.
+        native_state=resolution_v7.accepted_state(checkpoint)
+    local_alignment=smart or checkpoint['algorithm']==resolution_checkpoint.LOCAL_ALIGNMENT_ALGORITHM
+    lattice=None
+    native_tiles=[]
     with lock:
         if j['state']=='cancel':return
         j['resolution']={'tiles':count,'grid':grid,'sourceSize':source.size,'blocks':[],'neighborGuide':guide_on}
+        if native_mode:j['resolution']['nativePaste']=True
+        if smart:j['resolution']['focusProtection']=checkpoint['focusProtection']
+        # Recover the exact canvas and input plan even if the server exits
+        # before Codex emits its first thread or image event.
+        persist(j)
         draft=dict(grid=grid,sourceSize=source.size,received=0,images={},revisions={})
         resolution_previews[j['id']]=draft
+    archive=resources.enter_context(resolution_archive.open_archive(j['folder'],j['id'],checkpoint,original,j['time']))
+    j['resolution']['rawArchive']=archive.info()
+
+    def raw_archive_exit():
+        try:archive.stop('cancelled' if j['state']=='cancel' else 'interrupted')
+        except resolution_archive.ArchiveError:pass  # Do not hide a network/refusal error.
+        j['resolution']['rawArchive']=archive.info()
+    resources.callback(raw_archive_exit)
+
+    def keep_raw(index,raw,block,box,frame,crop,tile):
+        archive.capture(index,raw,block,box,frame,crop,tile)
+        j['resolution']['rawArchive']=archive.info()
+
     blocks=j['resolution']['blocks']
     context=image_data(resolution.reference_png(source,640),'png')
     tiles,grid_tiles,copies,registered,trusted=[],[],[],[],[]
@@ -1316,9 +1393,22 @@ def run_resolution(j,request,reports):
         if index<restored_count:
             entry=checkpoint['accepted'][index]
             block=entry['block']
-            candidate=resolution.read_image(resolution_checkpoints.tile(checkpoint,index))
+            captured=resolution_checkpoints.tile(checkpoint,index)
+            candidate=resolution.read_image(captured,native=native_mode)
             if block['side']!=side or block['returnedSize']!=list(candidate.size):
                 raise ValueError('续跑裁片位置或尺寸不符，未提交任何新请求')
+            if native_mode:
+                lattice=lattice or resolution_native.Lattice(source.size,frame.size,candidate.size)
+                piece=lattice.tile(frame,candidate,crop,box)
+                if block['placement']!='native' or list(piece.bounds)!=block.get('nativeRect'):
+                    raise ValueError('续跑裁片与固定坐标不符，未提交任何新请求')
+                native_tiles.append(piece)
+                blocks.append(block)
+                keep_raw(index,captured,block,box,frame,crop,piece)
+                tiles.append(piece.guide(box,lattice));trusted.append(True)
+                publish(index,1,candidate)
+                j['msg']=f'已恢复分块 {index+1}/{count}'
+                continue
             placed=resolution.grid_tile(frame.size,candidate,crop,box)
             if block['placement']=='registered':
                 tile=resolution.align_tile(frame,candidate,crop,box)
@@ -1327,6 +1417,7 @@ def run_resolution(j,request,reports):
             elif block['placement']=='grid':tile=placed
             else:raise ValueError('续跑裁片缺少可验证位置，未提交任何新请求')
             blocks.append(block)
+            keep_raw(index,captured,block,box,frame,crop,tile)
             tiles.append(tile);grid_tiles.append(placed);registered.append(block['placement']=='registered')
             trusted.append(registered[-1] and tile.confidence>=.84 and not block['attempts'][block['selectedAttempt']-1]['issues'])
             publish(index,1,candidate)
@@ -1334,10 +1425,18 @@ def run_resolution(j,request,reports):
             continue
         w,h=frame.size
         ratio=f'{w//math.gcd(w,h)}:{h//math.gcd(w,h)}'
-        prompt=(f'高清重绘图 1 的整幅裁片，输出同一取景和 {ratio} 画幅。用真实、清晰的细节重新渲染，不要只是放大或锐化。'
+        detail=('只重绘图 1 原本合焦处的真实细节，保持原有焦平面与景深。焦外前景与背景仍保持原有模糊强度、散景形状和柔和过渡；'
+                '不要锐化虚焦处、编造纹理、描硬边缘或扩大清晰范围，也不要只做插值放大。'
+                if edge_aware else '用真实、清晰的细节重新渲染，不要只是放大或锐化。')
+        prompt=(f'高清重绘图 1 的整幅裁片，输出同一取景和 {ratio} 画幅。{detail}'
                 '图 1 是唯一编辑目标，保留主体、直线轮廓、透视、相对坐标、光线、颜色及现有内容；边缘的物件和线条继续贯通，不能重排或移动。'
                 '图 2 是同一原图的低分全景，仅用于核对整体构图、色调和同一物件身份；不要把图 2 的其余部分画进图 1。'
                 '只输出图 1 对应的裁片。不要缩放取景、加边框、留白、补画、贴编号或排成拼图。')
+        if native_mode:
+            expect=(f'本张工作的回图固定为 {lattice.returned[0]} × {lattice.returned[1]} 像素；'
+                    if lattice else '保持整幅图 1 的精确比例和方向；')
+            prompt+=(' 原位重制：'+expect+'保留各条轮廓在画幅上的原始位置、交点和大小，包括裁片边缘。'
+                     '不要对齐到新中心、改变取景、拉伸、旋转或略微平移。保持图 1 全部边缘，画布不要扩展。')
         primary=resolution.reference_png(frame)
         refs=[image_data(primary,'png'),context]
         if guide_on:
@@ -1355,7 +1454,7 @@ def run_resolution(j,request,reports):
         blocks.append(block)
         best=None
         conflicts=[]
-        for attempt in range(1,4):
+        for attempt in range(1,2 if native_mode else 4):
             with lock:
                 if j['state']=='cancel':return
                 j.pop('thread',None)
@@ -1372,13 +1471,13 @@ def run_resolution(j,request,reports):
             def receive(data):
                 nonlocal candidate,invalid,accepted_bytes
                 try:
-                    candidate=resolution.read_image(data)
+                    candidate=resolution.read_image(data,native=native_mode)
                     accepted_bytes=data
                 except ValueError as error:
                     invalid=error
                     return
                 record['returnedSize']=candidate.size
-                if min(candidate.size)>=32 and attempt==1:
+                if min(candidate.size)>=32 and attempt==1 and not native_mode:
                     # The first real tile can appear before alignment and usage.
                     publish(index,attempt,candidate)
 
@@ -1394,7 +1493,8 @@ def run_resolution(j,request,reports):
                         f' 图 3 是已对齐邻块的边缘接续参考，与图 1 的输入坐标同为 {iw}×{ih}。'
                         f'只看这些重叠区域（{locations}，原点在左上）：对齐跨边轮廓的位置、走向、比例和亮度。'
                         '图 3 不是重绘目标、输出画幅或排版模板；忽略其余透明区域或空白，不在成图添加边框、空白或引导图。'
-                        '图 1 仍是唯一重绘目标，块中心正常高清重绘，不复制或降低其余区域的细节。')
+                        +('图 1 仍是唯一重绘目标；对焦与虚焦程度只以图 1 为准，不要把图 3 的清晰度带进图 1。'
+                          if edge_aware else '图 1 仍是唯一重绘目标，块中心正常高清重绘，不复制或降低其余区域的细节。'))
                     request_refs=[*refs,guide]
                     record['neighborBands']=bands
             if attempt>1:
@@ -1409,11 +1509,23 @@ def run_resolution(j,request,reports):
                 if path:copies.append(path)
                 if j['state']=='cancel':return
                 if candidate is None:raise invalid or codex_tile.failure()
-                placed=resolution.grid_tile(frame.size,candidate,crop,box)
+                if smart:
+                    issue=resolution_v7.return_problem(source.size,frame.size,candidate.size,hashlib.sha256(accepted_bytes).hexdigest(),native_state,final=index+1==count)
+                    if issue:
+                        archive.rejected(index,attempt,accepted_bytes,frame.size,candidate.size,issue)
+                        if best is None:j['resolution']['v7Refusal']=issue
+                        raise TileCallError('invalid-geometry','V7 拒收：'+issue+'。实际回片已另存，不使用兼容拼合')
+                if native_mode:
+                    j['msg']=f'核对原位分块 {index+1}/{count} · {side}'
+                    lattice=lattice or resolution_native.Lattice(source.size,frame.size,candidate.size)
+                    piece=lattice.tile(frame,candidate,crop,box)
+                else:placed=resolution.grid_tile(frame.size,candidate,crop,box)
+            except resolution_archive.ArchiveError:raise
             except (ValueError,OSError) as error:
                 if j['state']=='cancel':return
                 if isinstance(error,TileCallError):known=error
                 elif invalid:known=TileCallError('invalid-image',str(invalid))
+                elif isinstance(error,resolution_native.PositionError):known=TileCallError(error.code,str(error))
                 elif candidate is not None:known=TileCallError('invalid-geometry',str(error))
                 else:known=codex_tile.failure(str(error),'request-failed')
                 record.update(state='missing',reason=str(known),failureCode=known.code,endedAt=int(time.time()*1000))
@@ -1422,7 +1534,7 @@ def run_resolution(j,request,reports):
                     # A failed optional call must not destroy the usable draft.
                     break
                 block.update(reason=str(known),failureCode=known.code)
-                if checkpoint['accepted']:
+                if checkpoint['accepted'] or known.code in resolution_checkpoint.RETRYABLE_EMPTY:
                     checkpoint['reports']=reports
                     checkpoint['lastStop']=dict(index=index,code=known.code,at=record['endedAt'],**record['codex'])
                     resolution_checkpoints.save(checkpoint)
@@ -1430,6 +1542,11 @@ def run_resolution(j,request,reports):
 
             if j.get('thread'):record['thread']=j['thread']
             record['endedAt']=int(time.time()*1000)
+            if native_mode:
+                record.update(state='usable',placement='native',issues=[])
+                block['nativeRect']=piece.bounds
+                best=(None,piece,None,'native',None,attempt,accepted_bytes)
+                break
             j['msg']=f'核对分块 {index+1}/{count} · {side}' if attempt==1 else f'{side} · 核对重试 {attempt-1}/2'
             try:
                 tile=resolution.align_tile(frame,candidate,crop,box)
@@ -1463,7 +1580,14 @@ def run_resolution(j,request,reports):
         except (ValueError,OSError) as error:
             # A full disk must not burn the rest of the quota without saving progress.
             raise ValueError(f'{side}：本机无法保存此裁片的续跑记录；未提交剩余分块') from error
+        keep_raw(index,pixels,block,box,frame,crop,tile)
+        if smart:native_state.append((hashlib.sha256(pixels).hexdigest(),math.prod(block['returnedSize']),min(v/f for v,f in zip(block['returnedSize'],frame.size))))
         with lock:draft.pop('retry',None)
+        if native_mode:
+            native_tiles.append(tile)
+            tiles.append(tile.guide(box,lattice));trusted.append(True)
+            publish(index,1,candidate)
+            continue
         tiles.append(tile)
         grid_tiles.append(placed)
         registered.append(placement=='registered')
@@ -1471,23 +1595,50 @@ def run_resolution(j,request,reports):
         trusted.append(placement=='registered' and tile.confidence>=.84 and not chosen['issues'])
 
     if j['state']=='cancel':return
-    j['msg']='正在校色与融合接缝'
-    result,details,restored,conflicts=resolution.stitch(tiles,grid_tiles,source.size,grid)
+    if native_mode:
+        j['msg']='正在原位拼合'
+        result,details=resolution_native.compose(native_tiles,lattice.size,grid)
+        restored={};conflicts={}
+    else:
+        result=None
+        if smart:
+            j['msg']='V7 正在对齐原片与融合接缝'
+            try:
+                result,details=resolution_v7.assemble(archive,checkpoint['focusProtection'],lambda:j['state']=='cancel')
+                restored={};conflicts={}
+            except resolution_v7.Cancelled:return
+            except resolution_v7.Unsupported as error:
+                j['resolution']['v7Refusal']=str(error)
+                raise ValueError(f'V7 未合成：{error}。已保留全部原片；不使用兼容拼合，不会自动重新生图。') from None
+        else:
+            # Only pre-V7 authenticated checkpoints are allowed to retain their original renderer.
+            j['msg']='正在按历史任务的原算法拼合'
+            result,details,restored,conflicts=resolution.stitch(tiles,grid_tiles,source.size,grid,edge_aware=edge_aware,local_alignment=local_alignment)
     if j['state']=='cancel':return
     for i,reason in restored.items():
         blocks[i].pop('shift',None)
         blocks[i].update(placement='grid',reason=reason)
     issues=[dict(where=label(i),reason=block['reason'],kind='grid')
-            for i,block in enumerate(blocks) if block.get('placement')=='grid']
+            for i,block in enumerate(blocks) if block.get('placement')=='grid' and details.get('assemblyMethod')!='v7']
     issues.extend(dict(where=f'{label(a)} ↔ {label(b)}',reason=reason,
                        kind='corner' if a//grid[0]!=b//grid[0] and a%grid[0]!=b%grid[0] else 'side')
                   for (a,b),reason in sorted(conflicts.items()))
-    initial=sum(b['attempts'][0].get('placement')=='registered' and not b['attempts'][0].get('issues') for b in blocks)
+    initial=sum(b['attempts'][0].get('placement') in ('registered','native') and not b['attempts'][0].get('issues') for b in blocks)
     stats=dict(firstPass=initial,tiles=len(blocks),retries=sum(len(b['attempts'])-1 for b in blocks),
                guidedCalls=sum(bool(a.get('neighborBands')) for b in blocks for a in b['attempts']))
     j['resolution'].update(details,degraded=bool(issues),issues=issues,stats=stats)
     if details['resourceLimited']:j['warning']='超过安全像素上限，已等比缩至可用最大尺寸'
-    save_result(j,resolution.png(result),None)
+    final_tiles=native_tiles if native_mode else [grid_tiles[i] if i in restored else tile for i,tile in enumerate(tiles)]
+    archive.assembled(final_tiles,[block['placement'] for block in blocks],details)
+    pixels=resolution.png(result)
+    save_result(j,pixels,None)
+    if j.get('image'):
+        try:archive.finish(j['image'],pixels)
+        except resolution_archive.ArchiveError:
+            # All real originals and final coordinates were committed before
+            # the full image write. Keep the valid image and avoid a false
+            # claim that the final link was saved too.
+            j['resolution']['rawArchiveLinkIncomplete']=True
     return copies
 
 
@@ -1559,6 +1710,16 @@ def clean_resolution_checkpoint(job):
     except (OSError,ValueError) as ex:print('清理续跑记录失败：'+str(ex),file=sys.stderr)
 
 
+def retain_resolution_checkpoint(j):
+    if any(b.get('accepted') for b in j['resolution'].get('blocks',[])):
+        return True
+    try:
+        saved=resolution_checkpoints.get(j['id'])
+        return resolution_checkpoints.plan(saved) is not None
+    except (OSError,ValueError,KeyError,TypeError):
+        return False
+
+
 def worker():
     while True:
         j,r=queue.get()
@@ -1612,7 +1773,7 @@ def worker():
             else:j.update(state='error',msg=failure)
             j.update(details)
             if not save_history(j):continue
-            if r.get('resolution') and (j['state']=='done' or not any(b.get('accepted') for b in j['resolution'].get('blocks',[]))):
+            if r.get('resolution') and (j['state']=='done' or not retain_resolution_checkpoint(j)):
                 clean_resolution_checkpoint(j['id'])
             for key in claimed:
                 try:(PREPARATIONS/key).unlink(missing_ok=True)
@@ -1632,8 +1793,8 @@ def enqueue(r):
     local_ui=r.get('uiExact') is True and 'uiPlan' in r
     if 'resolution' in r:
         config=r['resolution']
-        if (not isinstance(config,dict) or set(config)-{'tiles','neighborGuide'} or type(config.get('tiles')) is not int
-                or type(config.get('neighborGuide',False)) is not bool
+        if (not isinstance(config,dict) or set(config)-{'tiles','neighborGuide','nativePaste','focusProtection'} or type(config.get('tiles')) is not int
+                or type(config.get('focusProtection',True)) is not bool or type(config.get('neighborGuide',False)) is not bool or type(config.get('nativePaste',False)) is not bool
                 or config['tiles'] not in resolution.TILE_COUNTS or r.get('alpha') is not False or r.get('contentReview')
                 or any(k in r for k in ('gif','localGif','rebuild','uiTask','uiExact','uiPlan','uiLayout','uiSource','targetRatio','outputSize'))):
             raise ValueError('分块重绘只支持 2、4、8、16、24、32 块与一张静态原图；旧版工作流请重新选择分块数量')
@@ -1643,6 +1804,14 @@ def enqueue(r):
             raise ValueError('重构分辨率仅支持一张 PNG、JPEG 或 WebP 原图')
         if Image is None:raise ValueError('重构分辨率需要 Pillow，请安装后重启应用')
         if provider=='api':raise ValueError('「重构分辨率」仅支持 Codex 接入，未提交 API 或 Codex 请求')
+        # Clients with a saved legacy checkbox can start a new ordinary job.
+        # Only an authenticated checkpoint can still enter the native path.
+        if 'nativePaste' in config:r={**r,'resolution':{k:v for k,v in config.items() if k!='nativePaste'}}
+        try:original=base64.b64decode(refs[0].split(',',1)[1],validate=True)
+        except (ValueError,IndexError):raise ValueError('重构原图无效，未提交生图') from None
+        if len(original)>resolution_checkpoint.MAX_BLOB:raise ValueError('原图超过本机归档上限，未提交生图')
+        resolution_v7.require_plan(resolution_v7.source_header_size(original),config['tiles'])
+
     if provider=='api' and not local_ui:
         if not isinstance(api_revision,str) or not re.fullmatch('[0-9a-f]{32}',api_revision):
             raise ValueError('请先保存 API 配置')

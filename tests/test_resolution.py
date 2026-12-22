@@ -16,7 +16,7 @@ from urllib.request import Request,urlopen
 
 from PIL import Image,ImageChops,ImageDraw,ImageStat
 
-from backend import codex_tile, resolution
+from backend import codex_tile, resolution, resolution_native
 
 ROOT=Path(__file__).resolve().parents[1]
 
@@ -281,11 +281,16 @@ elif sys.argv[1]=='exec':
     assert not prompt['transparent_background'] and 'gif' not in prompt
     refs=[pathlib.Path(p) for p in prompt['referenced_image_paths']]
     sheet=Image.open(refs[0])
-    info=dict(main=hashlib.sha256(refs[0].read_bytes()).hexdigest(),overview=hashlib.sha256(refs[1].read_bytes()).hexdigest(),refs=len(refs))
+    focus='原有焦平面与景深' in prompt['prompt']
+    if focus:
+        assert '焦外前景与背景' in prompt['prompt'] and '不要锐化虚焦处' in prompt['prompt']
+    info=dict(main=hashlib.sha256(refs[0].read_bytes()).hexdigest(),overview=hashlib.sha256(refs[1].read_bytes()).hexdigest(),refs=len(refs),keepFocus=focus)
+    info.update(native='原位重制：' in prompt['prompt'],fixedPixels='回图固定为' in prompt['prompt'],inputSize=sheet.size)
     if len(refs)==3:
         guide=Image.open(refs[2]);alpha=guide.getchannel('A')
         assert guide.mode=='RGBA' and guide.size==sheet.size and alpha.getbbox() and guide.getpixel((guide.width//2,guide.height//2))[3]==0
-        assert '图 3 不是重绘目标' in prompt['prompt'] and '块中心正常高清重绘' in prompt['prompt']
+        assert '图 3 不是重绘目标' in prompt['prompt']
+        assert ('对焦与虚焦程度只以图 1 为准' if focus else '块中心正常高清重绘') in prompt['prompt']
         info['guideSize']=guide.size
     else:
         assert '图 3' not in prompt['prompt']
@@ -303,6 +308,9 @@ elif sys.argv[1]=='exec':
     def marked(name):
         flag=root/name
         return flag.exists() and str(i) in flag.read_text().split(',')
+    if marked('disconnect'):
+        print(json.dumps(dict(type='turn.failed',error=dict(message='stream disconnected before completion'))),flush=True)
+        sys.exit(1)
     if marked('missing'):
         print(json.dumps(dict(type='turn.failed',error=dict(message='No fixture image returned'))),flush=True)
         sys.exit(1)
@@ -350,12 +358,17 @@ elif sys.argv[1]=='exec':
         print(json.dumps(dict(type='item.completed',item=dict(type='tool_call',tool='image_generation'))),flush=True)
         print(json.dumps(dict(type='turn.completed',usage=dict(input_tokens=21,output_tokens=3))),flush=True)
         sys.exit(0)
-    if (root/'same-framing').exists():f.draw_edit(source,rate=2).save(path)
-    elif marked('misalign'):Image.new('RGB',(500,1100),(1,7,20)).save(path)
-    elif marked('weak'):Image.new('RGB',(500,1100),(74,91,70)).save(path)
+    if marked('shift-one'):f.draw_edit(source,rate=2,shift=(1,0)).save(path)
+    elif marked('wrong-native-size'):f.draw_edit(source,rate=3).save(path)
+    elif marked('wrong-ratio'):Image.new('RGB',(500,1100),(1,7,20)).save(path)
+    elif (root/'same-framing').exists():f.draw_edit(source,rate=2).save(path)
+    elif marked('misalign'):Image.new('RGB',(source.width*2,source.height*2),(1,7,20)).save(path)
+    elif marked('weak'):Image.new('RGB',(source.width*2,source.height*2),(74,91,70)).save(path)
     else:
         rate=root/'pixel-ratio'
         f.draw_edit(source,exposure=(i%3-1)*6,rate=int(rate.read_text()) if rate.exists() else 2,shift=(3,-2)).save(path)
+    with (root/'fixture-returns.jsonl').open('a') as out:
+        print(json.dumps(dict(call=i,sha256=hashlib.sha256(path.read_bytes()).hexdigest())),file=out)
     print(json.dumps(dict(type='item.completed',item=dict(type='image_generation',saved_path=str(path)))),flush=True)
     gate=root/'gate'
     if gate.is_dir() and (not (root/'hold-only').exists() or marked('hold-only')):
@@ -367,6 +380,317 @@ elif sys.argv[1]=='exec':
     print(json.dumps(dict(type='turn.completed',usage=dict(input_tokens=21,output_tokens=3))),flush=True)
 else:sys.exit(1)
 '''
+
+
+class EdgeFusion(unittest.TestCase):
+    @staticmethod
+    def wire(size,shift=0):
+        im=Image.new('RGB',size,(232,232,232))
+        points=[(260+round(10*(1-math.cos(y*math.pi/150)))+shift,y) for y in range(size[1])]
+        ImageDraw.Draw(im).line(points,fill=(20,20,20),width=5)
+        return im
+
+    @staticmethod
+    def tile(im,box):
+        l,t,_,_=box
+        return resolution.Tile(im.crop(box),box,1,(-l,-t),(0,0))
+
+    @staticmethod
+    def segments(im,y):
+        vals=[im.getpixel((x,y))[0] for x in range(245,310)]
+        return sum(v<170 and (not i or vals[i-1]>=170) for i,v in enumerate(vals))
+
+    def test_curved_displaced_contours_use_one_unsoftened_source(self):
+        size=(540,320)
+        boxes=[(0,0,340,320),(200,0,540,320)]
+        for transpose in (False,True):
+            for gap in (8,12,16):
+                with self.subTest(transpose=transpose,gap=gap):
+                    ims=[self.wire(size),self.wire(size,gap)]
+                    actual_boxes=boxes
+                    actual_size=size
+                    grid=(2,1)
+                    if transpose:
+                        ims=[i.transpose(Image.Transpose.TRANSPOSE) for i in ims]
+                        actual_boxes=[(t,l,b,r) for l,t,r,b in boxes]
+                        actual_size=size[::-1]
+                        grid=(1,2)
+                    tiles=[self.tile(im,box) for im,box in zip(ims,actual_boxes)]
+                    previous,prior=resolution.compose(tiles,actual_size,grid,[],conflicts={(0,1):'mismatch'})
+                    once,info=resolution.compose(tiles,actual_size,grid,[],conflicts={(0,1):'mismatch'},edge_aware=True)
+                    self.assertEqual(once.size,previous.size)
+                    self.assertEqual(info['seamBands'],prior['seamBands'])
+                    trace,=info['seamPaths']
+                    self.assertGreater(len({pt[1 if transpose else 0] for pt in trace}),5)
+                    if transpose:
+                        once=once.transpose(Image.Transpose.TRANSPOSE)
+                        previous=previous.transpose(Image.Transpose.TRANSPOSE)
+                    self.assertGreater(sum(self.segments(previous,y)==2 for y in range(10,310,5)),15)
+                    for y in range(10,310,5):
+                        self.assertEqual(self.segments(once,y),1)
+                        self.assertEqual(min(once.getpixel((x,y))[0] for x in range(245,310)),20)
+
+    def test_matched_defocus_and_in_focus_edges_keep_previous_pixels(self):
+        from PIL import ImageFilter
+
+        base=self.wire((540,320))
+        draw=ImageDraw.Draw(base)
+        draw.rectangle((205,170,320,300),fill=(50,85,130))
+        defocus=base.crop((0,160,540,320)).filter(ImageFilter.GaussianBlur(12))
+        base.paste(defocus,(0,160))
+        boxes=[(0,0,340,320),(200,0,540,320)]
+        tiles=[self.tile(base,b) for b in boxes]
+        previous,_=resolution.compose(tiles,base.size,(2,1),[])
+        once,info=resolution.compose(tiles,base.size,(2,1),[],edge_aware=True)
+        self.assertIsNone(ImageChops.difference(previous,once).getbbox())
+        self.assertNotIn('seamPaths',info)
+        self.assertLess(once.getpixel((268,145))[0],235)
+
+    def test_four_way_crossing_and_resource_guard(self):
+        from unittest.mock import patch
+
+        size=(360,360)
+        grid=(2,2)
+        boxes=[(0,0,230,230),(130,0,360,230),(0,130,230,360),(130,130,360,360)]
+        tiles=[]
+        for direction,box in enumerate(boxes):
+            im=Image.new('RGB',size,(232,232,232))
+            shift=(direction%2)*10
+            draw=ImageDraw.Draw(im)
+            draw.line([(163+shift+round(y/18),y) for y in range(size[1])],fill=(25,25,25),width=6)
+            shift=(direction//2)*12
+            draw.line([(x,167+shift-round(x/27)) for x in range(size[0])],fill=(25,25,25),width=6)
+            tiles.append(self.tile(im,box))
+        with patch.object(resolution,'MAX_PIXELS',260*260):
+            image,details=resolution.compose(tiles,size,grid,[],edge_aware=True)
+        self.assertTrue(details['resourceLimited'])
+        self.assertEqual(image.size,(260,260))
+        self.assertEqual(image.mode,'RGB')
+        # Bicubic sampling can ring along the line; verify that the smooth
+        # central overlap has no holes, unilateral dark corners, or extra lines.
+        for point in [(100,100),(109,109),(111,146),(145,112),(146,146)]:
+            self.assertTrue(all(227<=c<=238 for c in image.getpixel(point)),image.getpixel(point))
+        self.assertEqual(len(details['seamBands']),4)
+        for band,path in zip(details['seamBands'],details['seamPaths']):
+            self.assertIsNotNone(path)
+            _,l,t,r,b=band
+            self.assertTrue(all(l<=x<=r and t<=y<=b for x,y in path))
+        for cut in [image.crop((98,109,165,110)),image.crop((109,98,110,165))]:
+            values=list(cut.convert('L').tobytes())
+            self.assertEqual(sum(v<160 and (not i or values[i-1]>=160) for i,v in enumerate(values)),1)
+        with self.assertRaisesRegex(ValueError,'不支持透明'):
+            resolution.read_image(resolution.png(Image.new('RGBA',(100,100),(0,0,0,1))))
+
+
+class LocalFlow(unittest.TestCase):
+    @staticmethod
+    def overlap_scene():
+        size=(700,400)
+        scene=Image.new('RGB',size,(192,189,176))
+        draw=ImageDraw.Draw(scene)
+        for y,n in [(33,4),(133,-14),(245,23),(317,-17),(391,3)]:
+            draw.line([(0,y+20),(236,y-61),(418,y+n),(700,y-21)],fill=(35,32,42),width=6)
+        for x,y,r,col in [(272,68,22,(103,49,91)),(338,181,19,(40,88,128)),(381,267,16,(168,111,63)),
+                          (435,313,27,(50,96,79)),(293,377,21,(46,69,91))]:
+            draw.ellipse((x-r,y-r,x+r,y+r),outline=col,width=5)
+        return scene
+
+    @staticmethod
+    def run_pair(a,b,grid=(2,1),local=False):
+        if grid==(2,1):boxes=[(0,0,435,400),(265,0,700,400)]
+        else:boxes=[(0,0,400,435),(0,265,400,700)]
+        return resolution.compose([EdgeFusion.tile(a,boxes[0]),EdgeFusion.tile(b,boxes[1])],
+                                  a.size,grid,[],edge_aware=True,local_alignment=local)
+
+    def test_local_matches_reduce_known_error_and_never_touch_tile_cores(self):
+        from backend import resolution_overlap
+        if resolution_overlap.bundled_core() is None:
+            self.skipTest('requires the optional bundled C seam core')
+        im=self.overlap_scene()
+        edit=im.transform(im.size,Image.Transform.AFFINE,(1,0,-12,0,1,6),Image.Resampling.BICUBIC,fillcolor=im.getpixel((1,1)))
+        for k in (0,1):
+            a,b=(v.transpose(Image.Transpose.TRANSPOSE) for v in (im,edit)) if k else (im,edit)
+            grid=(1,2) if k else (2,1)
+            raw,initial=self.run_pair(a,b,grid)
+            output,meta=self.run_pair(a,b,grid,local=True)
+            self.assertGreater(meta['localSeamMatches'],50)
+            self.assertEqual(meta['seamBands'],initial['seamBands'])
+            self.assertEqual(meta['seamPaths'],initial['seamPaths'])
+            diff=ImageChops.difference(output,raw)
+            self.assertIsNotNone(diff.getbbox())
+            x,t,r,y=diff.getbbox()
+            self.assertTrue(265<=(t if k else x)<=(y if k else r)<=435)
+            estimate=im.transform(im.size,Image.Transform.AFFINE,(1,0,-6,0,1,3),Image.Resampling.BICUBIC)
+            if k:estimate=estimate.transpose(Image.Transpose.TRANSPOSE)
+            region=(35,315,375,385) if k else (315,35,385,375)
+            def difference(result):
+                return sum(ImageStat.Stat(ImageChops.difference(result.crop(region),estimate.crop(region))).mean)
+            self.assertLess(difference(output),difference(raw)*.98)
+
+    def test_low_confidence_and_flat_patches_keep_original_fusion(self):
+        a=self.overlap_scene()
+        for left,right in ((a,a),(Image.new('RGB',a.size,(100,93,77)),Image.new('RGB',a.size,(143,120,119)))):
+            raw,_=self.run_pair(left,right)
+            output,meta=self.run_pair(left,right,local=True)
+            self.assertEqual(meta['localSeamMatches'],0)
+            self.assertEqual(output.tobytes(),raw.tobytes())
+
+
+class NativeAssembly(unittest.TestCase):
+    def test_native_core_bytes_and_conflicting_overlap(self):
+        size=(540,320)
+        boxes=[(0,0,340,320),(200,0,540,320)]
+        samples=[EdgeFusion.wire(size),EdgeFusion.wire(size,12)]
+        tiles=[resolution_native.NativeTile(image,box,box) for image,box in zip(samples,boxes)]
+        from unittest.mock import patch
+        # The native compositor must never fall through to a geometric resampler.
+        with patch.object(resolution.Tile,'warp',side_effect=AssertionError('warped returned pixels')), \
+             patch('backend.resolution_overlap.refine',side_effect=AssertionError('strict changed local coordinates')):
+            result,info=resolution_native.compose(tiles,size,(2,1))
+        self.assertEqual(info['outputSize'],size)
+        self.assertEqual(info['borderTrim'],(0,0,0,0))
+        self.assertEqual(info['seamBands'],[(0,200,0,340,320)])
+        self.assertTrue(info['seamPaths'][0])
+        for rect,image in zip(((0,0,200,320),(340,0,540,320)),samples):
+            self.assertEqual(result.crop(rect).tobytes(),image.crop(rect).tobytes())
+        for y in range(10,310,5):
+            self.assertEqual(EdgeFusion.segments(result,y),1)
+            for x in range(200,340):
+                self.assertIn(result.getpixel((x,y)),[im.getpixel((x,y)) for im in samples])
+        # Matching soft foreground stays soft, including inside a shared region.
+        from PIL import ImageFilter
+        blurred=samples[0].filter(ImageFilter.GaussianBlur(14))
+        identical=[resolution_native.NativeTile(blurred,b,b) for b in boxes]
+        same,_=resolution_native.compose(identical,size,(2,1))
+        self.assertEqual(same.tobytes(),blurred.tobytes())
+        # Small tonal differences can feather; conflicting RGBs may not be mixed.
+        for gap,mixed in ((10,True),(45,False)):
+            pair=[Image.new('RGB',size,(120+n*gap,)*3) for n in (0,1)]
+            same,_=resolution_native.compose([resolution_native.NativeTile(im,b,b) for im,b in zip(pair,boxes)],size,(2,1))
+            self.assertEqual(any(120<same.getpixel((x,40))[0]<120+gap for x in range(200,340)),mixed)
+
+    def test_first_geometry_fractional_and_all_adaptive_tiers(self):
+        # Source variation is only resampled to make the synthetic model response;
+        # use the same pure integer output mapping and compose for every tier.
+        from random import Random
+        rng=Random(78450)
+        source=Image.new('RGB',(1152,864),(212,195,162))
+        draw=ImageDraw.Draw(source)
+        for y in range(6,source.height,31):
+            for x in range(6,source.width,31):
+                hue=tuple(rng.randrange(24,160) for _ in range(3))
+                draw.rounded_rectangle((x,y,x+rng.randrange(10,25),y+rng.randrange(10,25)),4,fill=hue)
+        for tier,flipped in ((2,False),(4,True),(8,False),(16,False),(24,True),(32,False)):
+            im=source.transpose(Image.Transpose.TRANSPOSE) if flipped else source
+            grid,boxes=resolution.split_boxes(im.size,tier)
+            pieces=[]
+            lattice=None
+            for index,box in enumerate(boxes):
+                frame,crop=resolution.edit_frame(im,box)
+                gcd=math.gcd(*frame.size)
+                native=tuple(v*max(gcd+1,290*gcd//min(frame.size))//gcd for v in frame.size)
+                photo=frame.resize(native,Image.Resampling.LANCZOS).point([min(i+4,255) for i in range(256)]*3)
+                lattice=lattice or resolution_native.Lattice(im.size,frame.size,photo.size)
+                with self.subTest(tier=tier,index=index):
+                    piece=lattice.tile(frame,photo,crop,box)
+                    pieces.append(piece)
+            joined,details=resolution_native.compose(pieces,lattice.size,grid)
+            self.assertEqual(joined.size,lattice.size)
+            self.assertFalse(details['resourceLimited'])
+            for index,piece in enumerate(pieces):
+                l,t,r,b=piece.bounds
+                inner=(l+(r-l)//2,t+(b-t)//2)
+                self.assertEqual(joined.getpixel(inner),piece.photo.getpixel((inner[0]-l+piece.cut[0],inner[1]-t+piece.cut[1])))
+
+    def test_blurry_corner_rejects_even_identical_geometry_before_any_request(self):
+        source=scene()
+        grid,boxes=resolution.split_boxes(source.size,16)
+        # A broad locally flat corner is surrounded by identifiable structure
+        # elsewhere. The original case image is intentionally not a fixture.
+        l,t,r,b=boxes[0]
+        source.paste((112,123,111),(l,t,r+35,b+35))
+        frame,crop=resolution.edit_frame(source,boxes[0])
+        unit=math.gcd(*frame.size)
+        native=tuple((1536*unit//max(frame.size))*v//unit for v in frame.size)
+        perfect=frame.resize(native,Image.Resampling.LANCZOS)
+        g=resolution_native.Lattice(source.size,frame.size,perfect.size)
+        with self.assertRaises(resolution_native.PositionError) as got:
+            g.tile(frame,perfect,crop,boxes[0])
+        self.assertEqual(got.exception.code,resolution_native.SOURCE_EVIDENCE)
+        self.assertIn(0,resolution_native.preflight(source,boxes))
+        self.assertIn(2,resolution_native.compatible_smaller_counts(source,16))
+        self.assertIsNone(resolution_native.preflight(source,boxes,lambda:True))
+        blank=Image.new('RGB',source.size,(114,96,40))
+        self.assertEqual(resolution_native.compatible_smaller_counts(blank,16),[])
+
+    def test_geometry_guard_rejects_scale_shift_flat_and_safety_cap(self):
+        import PIL.ImageOps
+        from unittest.mock import patch
+        source=scene()
+        _,boxes=resolution.split_boxes(source.size,2)
+        for box in boxes:
+            frame,crop=resolution.edit_frame(source,box)
+            valid=draw_edit(frame)
+            lattice=resolution_native.Lattice(source.size,frame.size,valid.size)
+            self.assertTrue(resolution_native.verify_position(frame,valid,crop))
+            for i,j in ((1,0),(0,-1),(2,-2),(-5,4)):
+                with self.assertRaisesRegex(ValueError,'回图轮廓'):
+                    lattice.tile(frame,ImageChops.offset(valid,i,j),crop,box)
+            zoomed=PIL.ImageOps.expand(valid,4).resize(valid.size,Image.Resampling.LANCZOS)
+            with self.assertRaisesRegex(ValueError,'回图轮廓'):lattice.tile(frame,zoomed,crop,box)
+            bogus=valid.resize((valid.width+4,valid.height+4))
+            with self.assertRaisesRegex(ValueError,'首块锁定'):lattice.tile(frame,bogus,crop,box)
+            with self.assertRaisesRegex(ValueError,'回图轮廓'):
+                lattice.tile(frame,Image.new('RGB',valid.size,'white'),crop,box)
+            with patch.object(resolution,'MAX_PIXELS',100000):
+                with self.assertRaisesRegex(ValueError,'不会缩小回图'):
+                    resolution_native.Lattice(source.size,frame.size,valid.size)
+        expected=Image.new('RGB',(256,320),'black')
+        exif=expected.getexif();exif[274]=8
+        out=io.BytesIO();expected.save(out,'PNG',exif=exif)
+        with self.assertRaisesRegex(ValueError,'不会旋转'):resolution.read_image(out.getvalue(),native=True)
+
+
+class LegacyFocusCheckpoint(unittest.TestCase):
+    def test_signed_old_checkpoint_keeps_prompt_stitch_and_missing_count(self):
+        from unittest.mock import patch
+        from backend import resolution_checkpoint
+
+        source=scene()
+        image=resolution.png(source)
+        grid,boxes=resolution.split_boxes(source.size,2)
+        j=dict(id='f0'*16,state='running')
+        request=dict(resolution=dict(tiles=2,neighborGuide=False),refs=[data_url(source)],_resolution_resume=True)
+        expected={}
+        with tempfile.TemporaryDirectory() as root:
+            j.update(folder=str(Path(root).resolve()),time=1)
+            with patch.dict(os.environ,{'FLOW_DATA':root,'FLOW_CODEX':str(Path(root)/'not-a-real-cli')}):
+                from backend import generation
+            checkpoints=resolution_checkpoint.Checkpoints(root)
+            data=checkpoints.start(j['id'],request,image,source.size,grid,legacy=True)
+            data['legacy']=False  # Old ordinary jobs also used v1.
+            frame,_=resolution.edit_frame(source,boxes[0])
+            placed=draw_edit(frame,shift=(0,0))
+            block=dict(side='1 行 1 列',accepted=True,placement='grid',reason='旧配准失败', selectedAttempt=1,returnedSize=list(placed.size),
+                       attempts=[dict(number=1,placement='grid',issues=[])])
+            checkpoints.accept(data,0,resolution.png(placed),block)
+            proof=checkpoints.get(j['id'])
+            self.assertEqual(proof['algorithm'],resolution_checkpoint.LEGACY_ALGORITHM)
+            self.assertEqual(checkpoints.plan(proof),dict(accepted=1,total=2,remaining=1,maxCalls=3,legacy=False))
+            def fake_run(job,params,reports,*,receive,stage,receipt):
+                expected.update(prompt=params['prompt'],refs=len(params['refs']),stage=stage)
+                other,_=resolution.edit_frame(source,boxes[1])
+                receive(resolution.png(draw_edit(other,shift=(0,0))))
+            with patch.object(generation,'DATA',Path(root)),patch.object(generation,'resolution_checkpoints',checkpoints),patch.object(generation,'resolution_previews',{}),                 patch.object(generation,'save_result') as save,patch.object(generation,'run',side_effect=fake_run) as mock,                 patch.object(resolution,'stitch',wraps=resolution.stitch) as stitch:
+                generation.run_resolution(j,request,[])
+                mock.assert_called_once()
+                save.assert_called_once()
+                self.assertEqual(stitch.call_args.kwargs,{'edge_aware':False,'local_alignment':False})
+            self.assertEqual(expected['refs'],2)
+            self.assertEqual(expected['stage'],'重绘 · 1 行 2 列' if grid==(2,1) else '重绘 · 2 行 1 列')
+            self.assertIn('用真实、清晰的细节重新渲染',expected['prompt'])
+            self.assertNotIn('原有焦平面',expected['prompt'])
+            self.assertEqual(j['resolution']['stats']['retries'],0)
 
 
 class CodexTileEvents(unittest.TestCase):
@@ -459,6 +783,10 @@ class RoundTrip(unittest.TestCase):
                 self.assertEqual(attempts[0]['codex'],dict(turnCompleted=True,imageTool='attempted',exitCode=0))
                 self.assertEqual(attempts[-1]['codex'],dict(turnCompleted=True,imageTool='not-observed',exitCode=0))
                 data=json.loads((root/'data'/'resolution-checkpoints'/id/'manifest.json').read_text())['data']
+                from backend.resolution_checkpoint import SMART_ALGORITHM
+                self.assertEqual(data['algorithm'],SMART_ALGORITHM)
+                self.assertTrue(data['focusProtection'])
+                self.assertTrue(all(j['keepFocus'] for j in map(json.loads,(root/'inputs.jsonl').read_text().splitlines())))
                 self.assertEqual(data['lastStop']['code'],'no-image')
                 self.assertEqual(data['lastStop']['index'],2)
                 self.assertNotIn('private fixture text',j['msg'])
@@ -530,7 +858,7 @@ class RoundTrip(unittest.TestCase):
                     bad=wait(api,api('run',req)['id'],'error');check_calls(n+1)
                     self.assertEqual(bad['resolution']['blocks'][0]['failureCode'],code)
                     self.assertNotIn('private fixture text',bad['msg'])
-                    self.assertNotIn('resolutionResume',bad)
+                    self.assertEqual('resolutionResume' in bad,code=='invalid-image')
                     self.assertNotIn('image',bad)
                 for failing,code in [('generic-no-file','tool-result-unavailable'),('refusal','refusal'),('moderation','moderation')]:
                     n=len((root/'calls').read_text());(root/failing).write_text(str(n+1))
@@ -548,6 +876,196 @@ class RoundTrip(unittest.TestCase):
                         check_calls(n+2)
             finally:
                 server.stdin.close();server.wait(timeout=10);server.stdout.close()
+
+    def test_disconnect_before_first_tile_can_be_retried_after_restart(self):
+        from backend import resolution_checkpoint
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            cli=root/'codex-fixture'
+            cli.write_text(FAKE_CLI.format(python=sys.executable,fixture=str(Path(__file__).resolve())),encoding='utf8')
+            cli.chmod(0o700)
+            env=dict(os.environ,FLOW_DATA=str(root/'data'),FLOW_CODEX=str(cli),CODEX_HOME=str(root/'codex'),
+                     NO_BROWSER='1',PORT='0',PYTHONPATH=str(ROOT),PYTHONDONTWRITEBYTECODE='1')
+            work=dict(tabId='d93599ed-2111-43a4-b4c4-3579e9a78003',nodeId=1,name='模拟网络中断')
+            request=dict(resolution=dict(tiles=2),alpha=False,refs=[data_url(scene())],prompt='分块重绘',workflow=work)
+            def launch():
+                server=subprocess.Popen([sys.executable,'-B','server.py','--desktop'],cwd=ROOT,env=env,
+                       stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
+                url=server.stdout.readline().decode().strip()
+                def api(path,payload=None):
+                    body=None if payload is None else json.dumps(payload).encode()
+                    with urlopen(Request(url+'/'+path,data=body,headers={'Origin':url,'Content-Type':'application/json'}),timeout=6) as reply:
+                        return json.load(reply)
+                return server,api
+            def close(s):
+                s.stdin.close()
+                s.wait(timeout=8)
+                s.stdout.close()
+            def wait(api,id,state):
+                for _ in range(400):
+                    j=next(r for r in api('jobs/'+id)['items'] if r['id']==id)
+                    if j['state'] not in ('waiting','running'):
+                        self.assertEqual(j['state'],state,j.get('msg'))
+                        return j
+                    time.sleep(.05)
+                self.fail('simulated first-block network state did not finish')
+            (root/'disconnect').write_text('0')
+            s,api=launch()
+            try:
+                jid=api('run',request)['id']
+                fail=wait(api,jid,'error')
+                self.assertEqual(fail['resolution']['blocks'][0]['failureCode'],'network')
+                self.assertEqual(fail['resolutionResume'],dict(accepted=0,total=2,remaining=2,maxCalls=4,legacy=False))
+                self.assertEqual((root/'calls').read_text(),'x')
+                store=resolution_checkpoint.Checkpoints(root/'data')
+                rec=store.get(jid)
+                self.assertEqual(rec['lastStop']['code'],'network')
+                self.assertEqual(rec['accepted'],[])
+                self.assertEqual(store.original(rec),resolution.png(scene()))
+            finally:
+                close(s)
+            s,api=launch()
+            try:
+                plan=wait(api,jid,'error')
+                payload=dict(id=jid,remaining=2,maxCalls=4,revision=plan['resolutionResumeRevision'])
+                with self.assertRaises(HTTPError) as invalid:
+                    api('resolution/resume',dict(payload,maxCalls=6))
+                self.assertEqual(invalid.exception.code,409)
+                self.assertEqual((root/'calls').read_text(),'x')
+                (root/'gate').mkdir()
+                (root/'hold-only').write_text('1')
+                ok=api('resolution/resume',payload)
+                self.assertEqual(ok['accepted'],0)
+                with self.assertRaises(HTTPError):
+                    api('resolution/resume',payload)
+                (root/'gate'/'release-1').touch()
+                done=wait(api,jid,'done')
+                self.assertEqual((root/'calls').read_text(),'xxx')
+                self.assertEqual(done['resolution']['assemblyMethod'],'v7')
+                self.assertTrue(done['resolution']['focusProtection'])
+                self.assertNotIn('resolutionResume',done)
+                self.assertFalse(store.directory(jid).exists())
+            finally:
+                close(s)
+
+    def test_legacy_native_checkpoint_reopens_only_missing(self):
+        from backend import resolution_checkpoint
+
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            cli=root/'codex-fixture'
+            cli.write_text(FAKE_CLI.format(python=sys.executable,fixture=str(Path(__file__).resolve())),encoding='utf8')
+            cli.chmod(0o700)
+            env=dict(os.environ,FLOW_DATA=str(root/'data'),FLOW_CODEX=str(cli),CODEX_HOME=str(root/'codex'),
+                     NO_BROWSER='1',PORT='0',PYTHONPATH=str(ROOT),PYTHONDONTWRITEBYTECODE='1')
+            source=scene()
+            req=dict(resolution=dict(tiles=4,nativePaste=True,neighborGuide=True),alpha=False,refs=[data_url(source)],prompt='原位重制',
+                     workflow=dict(tabId='d93599ed-2111-43a4-b4c4-3579e9a78003',nodeId=1,name='原位工作流'))
+            (root/'same-framing').touch()
+            def launch():
+                server=subprocess.Popen([sys.executable,'-B','server.py','--desktop'],cwd=ROOT,env=env,
+                       stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
+                url=server.stdout.readline().decode().strip()
+                self.assertRegex(url,r'^http://127\.0\.0\.1:\d+$')
+                def api(path,payload=None):
+                    body=None if payload is None else json.dumps(payload).encode()
+                    with urlopen(Request(url+'/'+path,data=body,headers={'Origin':url,'Content-Type':'application/json'}),timeout=6) as reply:
+                        return json.load(reply)
+                return server,api,url
+            def wait(api,id,state):
+                deadline=time.monotonic()+25
+                while time.monotonic()<deadline:
+                    info=next(j for j in api('jobs/'+id)['items'] if j['id']==id)
+                    if info['state'] not in ('waiting','running'):
+                        self.assertEqual(info['state'],state,info.get('msg'))
+                        return info
+                    time.sleep(.05)
+                self.fail('Isolated native resolution job did not finish')
+            def close(server):
+                server.stdin.close();server.wait(timeout=10);server.stdout.close()
+            def calls(n):self.assertEqual(len((root/'calls').read_text()),n)
+
+            # Seed a real signed native record exactly as a previous release
+            # saved it; the new run endpoint cannot create another native task.
+            c=resolution_checkpoint.Checkpoints(root/'data')
+            c.root.parent.mkdir()
+            id='1'*32
+            grid,boxes=resolution.split_boxes(source.size,4)
+            frame,crop=resolution.edit_frame(source,boxes[0])
+            returned=draw_edit(frame,rate=2)
+            lattice=resolution_native.Lattice(source.size,frame.size,returned.size)
+            piece=lattice.tile(frame,returned,crop,boxes[0])
+            snap=c.start(id,req,resolution.png(source),source.size,grid)
+            self.assertEqual(snap['algorithm'],resolution_checkpoint.NATIVE_ALGORITHM)
+            saved=resolution.png(returned)
+            first=dict(accepted=True,nativeRect=piece.bounds,placement='native',side='1 行 1 列',
+                       returnedSize=returned.size,selectedAttempt=1,attempts=[dict(state='usable',placement='native',issues=[])])
+            c.accept(snap,0,saved,first)
+            j=dict(id=id,folder=str((root/'data').resolve()),state='error',time=1,prompt=req['prompt'],alpha=False,
+                   msg='旧版的原位任务已中断',workflow=req['workflow'],
+                   resolution=dict(tiles=4,grid=grid,sourceSize=source.size,blocks=[first],neighborGuide=True,nativePaste=True))
+            (root/'data'/(id+'.json')).write_text(json.dumps(j))
+            plan=dict(accepted=1,total=4,remaining=3,maxCalls=3,legacy=False,nativePaste=True)
+            # Fixture call 0 has the wrong locked dimensions on the missing block.
+            (root/'wrong-native-size').write_text('0')
+
+            server,api,url=launch()
+            try:
+                def confirm(j):
+                    plan=j['resolutionResume']
+                    return dict(id=id,remaining=plan['remaining'],maxCalls=plan['maxCalls'],
+                                revision=j['resolutionResumeRevision'],canvas=dict(source=j['resolutionResumeSource'],views=[]))
+                restart=wait(api,id,'error')
+                previous=confirm(restart)
+                with self.assertRaises(HTTPError) as wrong:api('resolution/resume',dict(previous,maxCalls=9))
+                self.assertEqual(wrong.exception.code,409)
+                self.assertFalse((root/'calls').exists())
+                self.assertEqual(api('resolution/resume',previous)['accepted'],1)
+                wrong=wait(api,id,'error');calls(1)
+                self.assertIn('首块锁定',wrong['msg'])
+                self.assertEqual(c.tile(c.get(id),0),saved)
+                self.assertEqual(wrong['resolutionResume'],plan)
+                with self.assertRaises(HTTPError) as older:api('resolution/resume',previous)
+                self.assertEqual(older.exception.code,409)
+                calls(1)
+                api('resolution/resume',confirm(wrong))
+                done=wait(api,id,'done');calls(4)
+                self.assertTrue(done['resolutionCanvas']['nativePaste'])
+                self.assertTrue(done['resolution']['nativePaste'])
+                self.assertEqual(done['resolution']['stats'],dict(firstPass=4,tiles=4,retries=0,guidedCalls=3))
+                self.assertEqual(done['resolution']['outputSize'],[1280,768])
+                self.assertEqual([b['placement'] for b in done['resolution']['blocks']],['native']*4)
+                with urlopen(url+'/'+done['image'],timeout=5) as response:
+                    image=Image.open(io.BytesIO(response.read()))
+                    l,t,r,b=done['resolution']['blocks'][0]['nativeRect']
+                    ref=resolution.read_image(saved,native=True)
+                    # Exact native core bytes, including the first tile restored from disk.
+                    box=resolution.split_boxes(source.size,4)[1][0]
+                    _,(x,y,*_)=resolution.edit_frame(source,box)
+                    self.assertEqual(image.crop((20,20,64,64)).tobytes(),ref.crop((20+x*2,20+y*2,64+x*2,64+y*2)).tobytes())
+                logs=[json.loads(x) for x in (root/'inputs.jsonl').read_text().splitlines()]
+                self.assertEqual([x['refs'] for x in logs],[3,3,3,3])
+                self.assertTrue(all(x['keepFocus'] and x['native'] for x in logs))
+                self.assertTrue(all(x['fixedPixels'] for x in logs))
+                self.assertEqual(len({x['inputSize'][0] for x in logs}),1)
+                self.assertEqual(len({x['overview'] for x in logs}),1)
+                self.assertFalse(c.directory(id).exists())
+
+                simple=dict(req,resolution=dict(tiles=2,nativePaste=True,neighborGuide=False))
+                prompt_only=wait(api,api('run',simple)['id'],'done')
+                width,height=prompt_only['resolution']['outputSize']
+                self.assertTrue(1269<=width<=1280 and 757<=height<=768)
+                self.assertEqual(prompt_only['resolution']['assemblyMethod'],'v7')
+                self.assertNotIn('nativePaste',prompt_only['resolution'])
+                self.assertFalse(any(json.loads(x)['native'] for x in (root/'inputs.jsonl').read_text().splitlines()[4:]))
+                calls(6)
+                (root/'refusal').write_text('7')
+                stopped=wait(api,api('run',simple)['id'],'error')
+                self.assertEqual(stopped['resolution']['blocks'][-1]['failureCode'],'refusal')
+                self.assertNotIn('resolutionResume',stopped)
+                calls(8)
+            finally:
+                close(server)
 
     def test_real_queue_with_mock_2_4_8_and_refusals(self):
         with tempfile.TemporaryDirectory() as d:
@@ -594,6 +1112,14 @@ class RoundTrip(unittest.TestCase):
             self.assertIn(keyword,json.loads(caught.exception.read())['error'])
         with self.assertRaises(HTTPError) as caught:api('run',dict(req,resolution=dict(tiles=2,neighborGuide='true')))
         self.assertIn('静态原图',json.loads(caught.exception.read())['error'])
+        self.assertFalse((root/'calls').exists())
+
+        blocked=api('resolution/preflight',dict(size=[3840,2160],tiles=4))
+        self.assertFalse(blocked['eligible']);self.assertEqual(blocked['compatibleCounts'],[16,24,32])
+        self.assertTrue(api('resolution/preflight',dict(size=[3840,2160],tiles=16))['eligible'])
+        with self.assertRaises(HTTPError) as upfront:
+            api('run',dict(req,refs=[data_url(Image.new('RGB',(3840,2160)))],resolution=dict(tiles=4)))
+        self.assertIn('未提交任何新生图',json.loads(upfront.exception.read())['error'])
         self.assertFalse((root/'calls').exists())
 
         def inputs():return [json.loads(line) for line in (root/'inputs.jsonl').read_text().splitlines()]
@@ -684,8 +1210,10 @@ class RoundTrip(unittest.TestCase):
         (root/'misalign').write_text(f'{total+2},{total+3}')
         degraded=wait(api('run',dict(req,resolution=dict(tiles=4,neighborGuide=True))),'done')
         self.assertNotIn('warning',degraded)
-        self.assertTrue(degraded['resolution']['degraded'])
-        self.assertTrue(any(i['kind']=='side' for i in degraded['resolution']['issues']))
+        # Same-shaped but photometrically poor pieces still exercise bounded retry selection.
+        # Native V7 did the final registration, not the old degraded/grid renderer.
+        self.assertEqual(degraded['resolution']['assemblyMethod'],'v7')
+        self.assertFalse(any(i['kind']=='grid' for i in degraded['resolution']['issues']))
         self.assertEqual(degraded['resolution']['blocks'][1]['placement'],'grid')
         self.assertEqual(degraded['resolution']['blocks'][1]['selectedAttempt'],1)
         self.assertEqual(len(degraded['resolution']['blocks'][-1]['attempts']),1)
@@ -759,6 +1287,23 @@ class RoundTrip(unittest.TestCase):
                 self.assertEqual(gone.exception.code,404)
                 total+=count
                 self.assertEqual(len((root/'calls').read_text()),total)
+
+        # Unexpected model geometry cannot be known before the first response.
+        # The exact rejected blob must be saved; remaining/refused blocks must
+        # not be dispatched, no legacy final, and accepted originals remain intact.
+        (root/'wrong-ratio').write_text(str(total+1))
+        failed=wait(api('run',dict(req,resolution=dict(tiles=4))),'error')
+        self.assertNotIn('image',failed);self.assertIn('不使用兼容拼合',failed['msg'])
+        self.assertEqual(len((root/'calls').read_text()),total+2)
+        self.assertEqual(failed['resolution']['rawArchive']['saved'],1)
+        rawdir=root/'data'/failed['resolution']['rawArchive']['relativeDir']
+        reject=list(rawdir.glob('V7拒收-*.json'));self.assertEqual(len(reject),1)
+        meta=json.loads(reject[0].read_text());self.assertFalse(meta['accepted'])
+        import hashlib
+        self.assertEqual(meta['sha256'],hashlib.sha256((rawdir/meta['file']).read_bytes()).hexdigest())
+        receipts=[json.loads(x) for x in (root/'fixture-returns.jsonl').read_text().splitlines()]
+        self.assertEqual(meta['sha256'],next(q['sha256'] for q in receipts if q['call']==total+1))
+        self.assertFalse((rawdir/'V7合成报告.json').exists())
 
 
 if __name__=='__main__':

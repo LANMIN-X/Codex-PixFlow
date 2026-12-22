@@ -97,22 +97,33 @@ let g=template()
  for(const count of [2,4,8,16,24,32]){
   scale.resolutionTiles=count+' 张'
   const [task]=compile(graph,scale.id)
-  assert.deepEqual(task.resolution,{tiles:count,neighborGuide:true})
+  assert.deepEqual(task.resolution,{tiles:count,neighborGuide:true,focusProtection:true})
   assert.deepEqual(task.sources,[ref.src])
   assert.equal(task.alpha,false)
  }
  assert.equal(nodeDefs.resolution.icon,'stitch')
+ assert.equal(scale.resolutionNative,undefined)
+ scale.resolutionNative=true // old saved setting cannot silently select native for a new run
+ assert.deepEqual(compile(graph,scale.id)[0].resolution,{tiles:32,neighborGuide:true,focusProtection:true})
+ assert.doesNotMatch(nodeDefs.resolution.render(scale,()=>''),/原位重制|data-resolution-native/)
+ delete scale.resolutionNative
  assert.match(nodeDefs.resolution.render(scale,()=>''),/邻边参考/)
  scale.resolutionGuide=false
  assert.equal(compile(graph,scale.id)[0].resolution.neighborGuide,false)
+ scale.focusProtection=false
+ assert.equal(compile(graph,scale.id)[0].resolution.focusProtection,false)
+ delete scale.focusProtection
+ assert.equal(compile(graph,scale.id)[0].resolution.focusProtection,true)
  assert.doesNotMatch(nodeDefs.resolution.render(scale,()=>''),/每块|各调用|最多重试/)
  assert.doesNotMatch(nodeDefs.resolution.render(scale,()=>''),/本地保真|4K|输出尺寸/)
  const legacy=structuredClone(graph),old=legacy.ns[1]
  delete old.resolutionTiles
+ old.resolutionNative=true
  old.resolutionMode='本地保真'
  old.resolutionTarget='长边 4K'
  restore(legacy)
  assert.equal(old.resolutionTiles,'请选择')
+ assert.equal(old.resolutionNative,undefined)
  assert.equal(old.resolutionMode,undefined)
  assert.equal(old.resolutionTarget,undefined)
  assert.throws(()=>compile(legacy,old.id),/请先选择分块数量/)
@@ -1138,6 +1149,8 @@ for(const p of presets){
  const detail={outputSize:[500,400],seamBands:[[0,110,0,150,400],[1,150,240,500,270]]}
  assert.match(markup(detail,500,400),/viewBox="0 0 500 400".*hidden/)
  assert.match(markup(detail,500,400),/M130 0V400M150 255H500/)
+ assert.match(markup({...detail,seamPaths:[[[119,0],[124,200],[139,400]],null]},500,400),/M119 0L124 200L139 400M150 255H500/)
+ assert.match(markup({...detail,seamPaths:[[[119,0],[200,200]]]},500,400),/M130 0V400/)
  assert.equal(markup(detail,499,400),'')
  assert.equal(markup({outputSize:[500,400]},500,400),'')
  assert.equal(markup({...detail,seamBands:[[0,110,0,501,400]]},500,400),'')
@@ -2014,7 +2027,7 @@ for(const [key,[title,symbol,,,out,ins]] of Object.entries(kinds)){
   assert.doesNotMatch(card({...sized,collapsed:true}),/nodeResize|--node-height/)
  }
  for(const [html,expanded] of [[markup,true],[compact,false]]){
-  assert.equal(html.includes('class="psd-beta">Beta</span>'),['psd','restoreImage','resolution'].includes(key),key)
+  assert.equal(html.includes('class="psd-beta">Beta</span>'),['psd','restoreImage'].includes(key),key)
   assert.equal(html.match(/data-act="collapse"/g)?.length,1,key)
   assert.ok(html.includes('aria-expanded="'+expanded+'">'+icon(symbol)+'</button><span class="node-title">'),key)
  }
@@ -3470,6 +3483,8 @@ async function testAgentActions(){
  const resolutionSchema=schema.nodes.find(n=>n.k==='resolution')
  assert.equal(resolutionSchema.defaults.resolutionTiles,'2 张')
  assert.equal(resolutionSchema.defaults.resolutionGuide,true)
+ assert.equal(resolutionSchema.defaults.resolutionNative,undefined)
+ assert.equal(resolutionSchema.fields.resolutionNative,undefined)
  assert.equal(resolutionSchema.fields.resolutionGuide,'boolean')
  assert.deepEqual(resolutionSchema.fields.resolutionTiles,['2 张','4 张','8 张','16 张','24 张','32 张'])
  const describeSchema=schema.nodes.find(n=>n.k==='describe')
@@ -3598,6 +3613,7 @@ require('node:test').test('resolution node offers only the latest compatible int
  const first=job('10'),latest=job('11'),badImage=job('12',{resolutionResumeSource:'alt'}),
   otherTab=job('13',{workflow:{tabId:'FlowB',nodeId:3}}),
   noCheckpoint=job('14',{resolutionResumeRevision:undefined}),done=job('15',{state:'done',image:'already.png'})
+ const native=job('17',{resolution:{tiles:16,neighborGuide:true,nativePaste:true}})
  const jobs=[first,latest,badImage,otherTab,noCheckpoint,done]
  const actions=eval(source+'\n;({paintResolutionNodeAction,resolutionNodeBusy})')
  const button={hidden:true,dataset:{},isConnected:true},el={querySelector:()=>button}
@@ -3605,6 +3621,11 @@ require('node:test').test('resolution node offers only the latest compatible int
  await settled()
  assert.equal(button.hidden,false)
  assert.equal(button.dataset.jobId,'11')
+ jobs.push(native); await settled(); assert.equal(button.dataset.jobId,'17') // legacy job, normal canvas
+ jobs.pop(); await settled(); assert.equal(button.dataset.jobId,'11')
+ const firstBlock=job('18',{resolutionResume:{accepted:0,total:16,remaining:16,maxCalls:46}})
+ jobs.push(firstBlock); await settled(); assert.equal(button.dataset.jobId,'18')
+ jobs.pop(); await settled(); assert.equal(button.dataset.jobId,'11')
  node.resolutionGuide=false; await settled(); assert.equal(button.hidden,true)
  node.resolutionGuide=true; await settled(); assert.equal(button.dataset.jobId,'11')
  settings={...settings,model:'another'}; await settled(); assert.equal(button.hidden,true)
@@ -3636,4 +3657,16 @@ require('node:test').test('resolution node rechecks the current image after the 
  await eval(source+'\n;resumeResolution')(id,{}, {tab:active,node})
  assert.equal(posts,0)
  assert.match(notices[0],/未提交续跑/)
+})
+
+require('node:test').test('new tiles are ordinary; persisted native and empty resume keep their call limits',()=>{
+ const initial=eval(js.slice(js.indexOf('function resolutionRunMessage('),js.indexOf('function inProgress('))+'\n;resolutionRunMessage')
+ const resume=eval(js.slice(js.indexOf('function resolutionResumeMessage('),js.indexOf('async function resumeResolution('))+'\n;resolutionResumeMessage')
+ const standard={resolution:{tiles:4}},native={resolution:{tiles:4,nativePaste:true}}
+ assert.match(initial('',[native],1,4),/共 4 次.*本次最多 10 次/)
+ assert.match(initial('',[standard],1,4),/共 4 次.*本次最多 10 次/)
+ assert.match(initial('先 8 次',[standard,native],2,8),/先 8 次.*本次最多 20 次/)
+ assert.match(resume({accepted:0,total:4,remaining:4,maxCalls:10}),/重试第一块.*10 次.*可能已计入用量/)
+ assert.match(resume({accepted:1,total:4,remaining:3,maxCalls:3,nativePaste:true}),/已通过的 1／4.*3 次，不自动重试/)
+ assert.match(resume({accepted:4,total:4,remaining:0,maxCalls:0,nativePaste:true}),/不调用 Codex/)
 })

@@ -644,7 +644,7 @@ function promptList(n){
   '<button data-act="addPrompt" '+(count>=maxPrompts?'disabled':'')+'>'+icon('plus')+'添加提示词</button>'+
   '<span aria-live="polite">'+count+' / '+maxPrompts+'</span></div>'
 }
-const betaKind=k=>k==='psd'||k==='restoreImage'||k==='resolution'
+const betaKind=k=>k==='psd'||k==='restoreImage'
 const psdBeta='<span class="psd-beta">Beta</span>'
 const psdBusy=new WeakSet()
 const psdVersion=2
@@ -710,7 +710,7 @@ function content(n){
  }
  const rendered=nodeDefs[n.k].render(n,f,area)
  // The host owns queue-backed actions; signed node definitions stay compatible.
- return n.k==='resolution'?rendered+'<button type="button" class="btn resolution-continue" hidden data-act="resumeResolutionNode">'+icon('play')+'继续生成</button>':rendered
+ return n.k==='resolution'?rendered+'<button type="button" class="btn resolution-continue" hidden data-act="resumeResolutionNode">'+icon('play')+'重试并继续</button>':rendered
 }
 function card(n){
  const fields=hasPromptFields(n.k)?promptFields(n,'positive')+promptFields(n,'negative'):''
@@ -2259,6 +2259,9 @@ main.oninput=e=>{
  else save()
 }
 main.onchange=e=>{
+ if(e.target.hasAttribute('data-focus-protection')){
+  const n=get(e.target);log();n.focusProtection=e.target.checked;paintFeedback();return save()
+ }
  if(e.target.hasAttribute('data-resolution-guide')){
   const n=get(e.target)
   log()
@@ -2643,14 +2646,18 @@ function resolutionSeamMarkup(result,w,h){
  const bands=result?.seamBands
  if(result?.outputSize?.[0]!==w||result.outputSize[1]!==h||
     !Array.isArray(bands)||!bands.length||bands.length>64)return ''
+ const paths=result.seamPaths
  let area='',axis=''
- for(const band of bands){
+ for(const [i,band] of bands.entries()){
   if(!Array.isArray(band)||band.length!==5||!band.every(Number.isSafeInteger))return ''
   const [direction,x,y,X,Y]=band
   if(![0,1].includes(direction)||x<0||y<0||X>w||Y>h||X<=x||Y<=y)return ''
-  const cx=(x+X)/2,cy=(y+Y)/2
+  const cx=(x+X)/2,cy=(y+Y)/2,path=Array.isArray(paths)&&paths[i]
   area+='M'+x+' '+y+'H'+X+'V'+Y+'H'+x+'Z'
-  axis+=direction?'M'+x+' '+cy+'H'+X:'M'+cx+' '+y+'V'+Y
+  if(Array.isArray(path)&&path.length>=2&&path.length<=64&&path.every(p=>Array.isArray(p)&&p.length===2&&
+     p.every(Number.isSafeInteger)&&p[0]>=x&&p[0]<=X&&p[1]>=y&&p[1]<=Y)){
+   axis+='M'+path.map(p=>p.join(' ')).join('L')
+  }else axis+=direction?'M'+x+' '+cy+'H'+X:'M'+cx+' '+y+'V'+Y
  }
  return '<svg class="viewer-seams" viewBox="0 0 '+w+' '+h+'" aria-hidden="true" hidden>'+
   '<path class="viewer-seam-area" d="'+area+'"/><path class="viewer-seam-axis" d="'+axis+'"/></svg>'
@@ -3072,6 +3079,8 @@ function restore(graph){
    // A previously local node must never start spending quota on an old graph.
    n.resolutionTiles??='请选择'
    n.resolutionGuide??=true
+   n.focusProtection??=true
+   delete n.resolutionNative
    delete n.resolutionMode
    delete n.resolutionTarget
   }
@@ -4392,12 +4401,7 @@ async function run({target,resume=false,recovery=null,owner=active,prepared=null
     const steps=[reviews&&reviews+' 次内容检查',readings&&readings+' 次滤镜、明亮度与文字识别',layouts&&'最多 '+layouts+' 次布局规划'].filter(Boolean)
     if(steps.length)title=(imageCalls?'ImageGen '+(detail?'调用 '+imageCalls+' 次':'生成 '+imageTasks.length+' 张')+'，另需 ':'不调用生图，仅需 ')+steps.join('、')+'。是否继续？'
     if(psdRun)title='生成 PSD 素材将调用 ImageGen '+plan.length+' 次'
-    if(detail){
-     const extra=imageTasks.reduce((n,t)=>n+(t.resolution?2*(t.resolution.tiles-1):0),0)
-     const retry='只有共边不合才重试当前块，最多追加 2 次；本次最多 '+(imageCalls+extra)+' 次生图。回图齐全就合成。'
-     if(imageTasks.length===1&&connected.length===1)title='每块先调用 Codex 一次，共 '+imageCalls+' 次。'+retry
-     else title+='。分块任务中，'+retry
-    }
+    if(detail)title=resolutionRunMessage(title,imageTasks,connected.length,imageCalls)+' '+await resolutionMethodNotice(imageTasks)
     if(psdRun)update('等待确认生成')
     if(!await ask(title,multiple?'连续生成':'继续运行'))return
    }
@@ -4750,6 +4754,24 @@ function jobMessage(j){
   '<details><summary>原始错误</summary><p class="copyable">'+esc(j.msg)+'</p></details>':''
  return '<div class="job-message"><p class="copyable">'+esc(message)+'</p>'+original+'</div>'
 }
+async function resolutionMethodNotice(tasks){
+ const lines=new Set()
+ for(const t of tasks.filter(t=>t.resolution)){
+  const src=t.sources?.[0]
+  if(typeof src!=='string')throw Object.assign(Error('上游原图尚未就绪，无法在生图前核对 V7 的原生尺寸。请先单独完成上游，再运行重构节点；本次未提交。'),{nodeId:t.id})
+  const im=await loadBitmap(src),p=await api('resolution/preflight',{size:[im.naturalWidth,im.naturalHeight],tiles:t.resolution.tiles})
+  if(!p.eligible)throw Object.assign(Error('V7 不能在此尺寸和块数下拼合：'+p.reason+(p.compatibleCounts?.length?'。当前原图可改用 '+p.compatibleCounts.join('、')+' 块':'')+'。未提交生图。'),{nodeId:t.id})
+  lines.add('仅用 V7 拼合，单张原生回片至少 '+p.minReturnSize.join('×')+'。没有符合原生要求的回片就停下，已收到的原片保留；不降级。')
+ }
+ return [...lines].join(' ')
+}
+function resolutionRunMessage(title,imageTasks,connectedCount,imageCalls){
+ const extra=imageTasks.reduce((n,t)=>n+(t.resolution?2*(t.resolution.tiles-1):0),0)
+ const one=imageTasks.length===1&&connectedCount===1
+ const retry='只有共边不合才重试当前块，最多追加 2 次；本次最多 '+(imageCalls+extra)+' 次生图。回图齐全就合成。'
+ if(one)return '每块先调用 Codex 一次，共 '+imageCalls+' 次。'+retry
+ return title+'。'+(extra?'分块任务中，'+retry:'')
+}
 function inProgress(j){return j.state==='running'||j.state==='waiting'}
 function pendingCount(){return stop?0:tasks.filter(task=>!task.cached).length}
 function visibleJobs(items,queue,retries,query='',state=''){
@@ -4773,8 +4795,8 @@ function jobMarkup(j,{managed=false,retry=false,linked=false}={}){
  const problem=j.historyError?'<div class="history-problem"><p class="copyable">'+esc(j.historyError)+'</p>'+
   btn('saveHistory','重试保存记录','save')+(j.image?btn('folder','打开所在目录','folder'):'')+'</div>':''
  const resume=j.resolutionResume
- const keep=resume?'<span class="task-resume-label">已保留 '+resume.accepted+'/'+resume.total+' 块</span>':''
- const control=resume?btn('resumeResolution','继续生成','play'):retry?btn('retry',j.resolution?.tiles?'重新生成全部 '+j.resolution.tiles+' 块':'从失败任务继续','play'):active&&!managed?btn('cancel','停止任务','stop'):''
+ const keep=resume?'<span class="task-resume-label">'+(resume.accepted?'已保留 '+resume.accepted+'/'+resume.total+' 块':'未收到裁片')+'</span>':''
+ const control=resume?btn('resumeResolution','重试并继续','play'):retry?btn('retry',j.resolution?.tiles?'重新生成全部 '+j.resolution.tiles+' 块':'从失败任务继续','play'):active&&!managed?btn('cancel','停止任务','stop'):''
  const snippet=esc((j.prompt||format).trim().slice(0,100))
  return '<div class="job-item" data-id="'+esc(j.id)+'" data-state="'+esc(j.state)+'">'+title+image+
   '<details class="history-info"><summary title="任务详情">'+symbol+'<span class="job-heading"><strong>'+snippet+'</strong><span>'+format+badge+keep+'</span>'+
@@ -4800,7 +4822,11 @@ function jobDetail(j){
   '<div class="job-spec"><span>重试次数</span>'+esc(stats.retries+' 次')+'</div>':''
  const resume=j.resolutionResume
  const saved=resume?'<div class="job-spec"><span>已保留裁片</span>'+resume.accepted+' / '+resume.total+'</div>':''
- const resolutionInfo=!scale?'':dimensions+saved+(scale.grid?'<div class="job-spec"><span>分块</span>'+esc(scale.grid.join(' 列 × ')+' 行')+'</div>':'')+comparison+
+ const originalTiles=scale?.rawArchive
+ const archived=originalTiles?'<details><summary>原始分块 '+esc(originalTiles.saved+'/'+originalTiles.total)+'</summary>'+
+  '<p class="copyable">'+esc(originalTiles.relativeDir)+'</p>'+(scale.rawArchiveLinkIncomplete?'<p>原片已保存，清单未能关联成图。</p>':'')+'</details>':''
+ const method=scale?.assemblyMethod==='v7'?'<div class="job-spec"><span>拼合</span>V7 智能拼合</div><div class="job-spec"><span>虚焦保护</span>'+esc(!scale.focusProtection?'关闭 · 仅用回片':scale.focusTriggered?(scale.focusSourceFraction>0?'已触发 · '+(scale.focusSourceFraction*100).toFixed(3)+'% 的像素混入原图低频':'已触发 · 仅重选可信回片'):'未触发 · 仅用回片')+'</div>':scale?.assemblyMethod==='legacy-fallback'?'<div class="job-spec"><span>兼容拼合</span>'+esc(scale.fallbackReason)+'</div>':''
+ const resolutionInfo=!scale?'':dimensions+method+saved+archived+(scale.nativePaste?'<div class="job-spec"><span>重构方式</span>原位重制</div>':'')+(scale.grid?'<div class="job-spec"><span>分块</span>'+esc(scale.grid.join(' 列 × ')+' 行')+'</div>':'')+comparison+
   (scale.mode==='local'?'<div class="job-spec"><span>处理方式</span>本地保真 · 历史记录</div>':
    scale.blocks?.length?'<details><summary>分块结果</summary>'+scale.blocks.map(b=>'<div class="job-spec"><span>'+esc(b.side)+'</span>'+
     esc(b.accepted?(scale.tiles?'已采用':'已对齐 · 采用纹理'):j.state==='error'?(b.reason||'未完成'):'未完成')+
@@ -4936,7 +4962,7 @@ function resolutionCanvasState(origin,scale){
  if(!tab||tab.failed||tab===runningTab||node?.k!=='resolution'||node.execution==='停用'||node.execution==='复用预览')return null
  let task
  try{task=compile(tab.graph,node.id).find(t=>t.id===node.id)}catch{return null}
- if(task?.sources.length!==1||task.resolution.tiles!==scale?.tiles||task.resolution.neighborGuide!==!!scale?.neighborGuide)return null
+ if(task?.sources.length!==1||task.resolution.tiles!==scale?.tiles||task.resolution.neighborGuide!==!!scale?.neighborGuide||(scale.focusProtection!==undefined&&task.resolution.focusProtection!==scale.focusProtection))return null
  const source=task.sources[0], edited=typeof source==='object'&&source?.edit?.crop
  const uri=typeof source==='string'?source:edited?source.src:''
  if(typeof uri!=='string'||!uri||isGif(uri))return null
@@ -5081,6 +5107,7 @@ function resolutionNodeResumeScope(tab,node){
  const candidates=jobs.filter(job=>ownsResolutionJob(tab,node,job)&&job.state==='error'&&!job.image&&
   job.resolutionResume&&job.resolutionResumeRevision&&job.resolutionResumeSource&&
   job.resolution.tiles===tiles&&!!job.resolution.neighborGuide===neighborGuide&&
+  (job.resolution.focusProtection===undefined||job.resolution.focusProtection===(node.focusProtection!==false))&&
   job.resolutionResumeOptions&&Object.keys(settings).every(k=>job.resolutionResumeOptions[k]===settings[k]))
  candidates.sort((a,b)=>(b.startedAt??b.time)-(a.startedAt??a.time))
  if(!candidates.length)return null
@@ -5123,6 +5150,8 @@ async function nodeResolutionResumeBinding(job,origin){
 }
 function resolutionResumeMessage(plan){
  if(!plan.remaining)return '全部裁片都已保留，本次只重新拼接，不调用 Codex。'
+ if(!plan.accepted)return '上一轮还没收到可用裁片。将用原图重试第一块，再继续剩余流程；本次最多调用 Codex '+plan.maxCalls+' 次。上次中断的请求可能已计入用量。'
+ if(plan.nativePaste)return '保留已通过的 '+plan.accepted+'／'+plan.total+' 块，只补剩余 '+plan.remaining+' 块。本次最多调用 Codex '+plan.maxCalls+' 次，不自动重试。'
  return '保留已生成的 '+plan.accepted+'／'+plan.total+' 块，只补剩余 '+plan.remaining+' 块。每块先调用 Codex 一次；共边不合时才重试，每块最多再试两次。本次最多 '+plan.maxCalls+' 次。'+
   (plan.legacy?'旧任务只保存了调度模型记录，其他模型选项使用默认设置。':'')
 }
@@ -5140,10 +5169,12 @@ async function resumeResolution(id,button,origin=null){
    if(!plan||!revision||latest.state!=='error'){
     return toast(latest&&inProgress(latest)?'任务已经在运行或排队，不重复提交':'当前没有可继续的分块任务')
    }
+   if(plan.nativePaste&&config.accessMode==='api')
+    return toast('原位重制仅支持 Codex，请切回 Codex 后继续。未提交任务。')
    if(origin&&!await nodeResolutionResumeBinding(latest,origin))
     return toast('原图或生成设置已变化。仍可在任务队列用原设置继续。')
    const message=(changed?'进度已更新，上一份确认未提交。':'')+resolutionResumeMessage(plan)
-   if(!await ask(message,'继续生成'))return
+   if(!await ask(message,'重试并继续'))return
    const canvas=origin?await nodeResolutionResumeBinding(latest,origin):await prepareResolutionCanvas(latest)
    if(origin&&!canvas)return toast('原图或生成设置已变化，未提交续跑。')
    try{
