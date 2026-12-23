@@ -3487,6 +3487,8 @@ async function testGenerationCache(){
  await hits([true,false,false])
 }
 async function testAgentActions(){
+ let windowsDesktop=false
+ const panel='',api=async(path,data)=>({path,...data})
  const window={},document={body:{},querySelector:()=>null}
  const crypto=require('node:crypto').webcrypto
  const selected=new Set(),appVersion='test',db={},drag=null,runningTab=null,assisting=0
@@ -3506,6 +3508,11 @@ async function testAgentActions(){
    swapNodes({...activeNodes,version:'2.0.0',nodes:{...nodeDefs,extra},groups:[...nodeGroups,['新分组','plus',['extra']]]},activeNodes)
   }})`)
  const schema=await call('schema')
+ assert.equal((await call('storage.set',{folder:'/tmp'})).folder,'/tmp')
+ windowsDesktop=true
+ assert.equal((await call('storage.set',{folder:'C:\\图 片'})).folder,'C:\\图 片')
+ await assert.rejects(call('storage.set',{folder:'C:relative'}),/绝对目录/)
+ windowsDesktop=false
  assert.equal(schema.nodes.length,17)
  const resolutionSchema=schema.nodes.find(n=>n.k==='resolution')
  assert.equal(resolutionSchema.defaults.resolutionTiles,'2 张')

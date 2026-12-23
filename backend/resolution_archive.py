@@ -58,7 +58,33 @@ def _encoded_geometry(data):
         return dict(filePixelSize=list(img.size),exifOrientation=img.getexif().get(274,1))
 
 
+@contextmanager
+def _base(folder):
+    if os.name=='nt':
+        from .windows_files import locked_directory
+        with locked_directory(folder) as path:
+            yield path
+        return
+    fd=os.open(folder,os.O_RDONLY|DIRECTORY|NOFOLLOW)
+    try:yield fd
+    finally:os.close(fd)
+
+
+def _create(fd,name):
+    flags=os.O_WRONLY|os.O_CREAT|os.O_EXCL|NOFOLLOW
+    if os.name=='nt':return os.open(fd/name,flags|os.O_BINARY,0o600)
+    return os.open(name,flags,0o600,dir_fd=fd)
+
+
+def _unlink(fd,name):
+    if os.name=='nt':(fd/name).unlink(missing_ok=True)
+    else:
+        try:os.unlink(name,dir_fd=fd)
+        except FileNotFoundError:pass
+
+
 def _flush_directory(fd):
+    if os.name=='nt':return
     try:
         os.fsync(fd)
     except OSError as err:
@@ -68,6 +94,11 @@ def _flush_directory(fd):
 
 @contextmanager
 def _directory(parent,name):
+    if os.name=='nt':
+        from .windows_files import locked_directory
+        with locked_directory(parent/name,create=True) as path:
+            yield path
+        return
     try:
         os.mkdir(name,mode=0o700,dir_fd=parent)
     except FileExistsError:
@@ -83,7 +114,12 @@ def _directory(parent,name):
 
 
 def _read(fd,name,limit):
-    with os.fdopen(os.open(name,os.O_RDONLY|NOFOLLOW|os.O_NONBLOCK,dir_fd=fd),'rb') as f:
+    if os.name=='nt':
+        from .windows_files import read_fd
+        if Path(name).name!=name or ':' in name:raise ArchiveError('归档文件名无效')
+        handle=read_fd(fd/name)
+    else:handle=os.open(name,os.O_RDONLY|NOFOLLOW|os.O_NONBLOCK,dir_fd=fd)
+    with os.fdopen(handle,'rb') as f:
         p=os.fstat(f.fileno())
         if not stat.S_ISREG(p.st_mode) or p.st_size>limit:raise ArchiveError('现有归档文件无效')
         result=f.read(limit+1)
@@ -92,6 +128,9 @@ def _read(fd,name,limit):
 
 
 def _immutable_publish(fd,temporary,name):
+    if os.name=='nt':
+        # MoveFileEx without REPLACE_EXISTING fails atomically on a collision.
+        return os.rename(fd/temporary,fd/name)
     try:
         os.link(temporary,name,src_dir_fd=fd,dst_dir_fd=fd,follow_symlinks=False)
     except OSError as err:
@@ -116,18 +155,18 @@ def _immutable_publish(fd,temporary,name):
 def _write(fd,name,data,*,replace=False):
     temporary='.pixflow-write-'+secrets.token_hex(16)
     try:
-        with os.fdopen(os.open(temporary,os.O_WRONLY|os.O_CREAT|os.O_EXCL|NOFOLLOW,0o600,dir_fd=fd),'wb') as f:
+        with os.fdopen(_create(fd,temporary),'wb') as f:
             f.write(data)
             f.flush()
             os.fsync(f.fileno())
         if replace:
-            os.replace(temporary,name,src_dir_fd=fd,dst_dir_fd=fd)
+            if os.name=='nt':os.replace(fd/temporary,fd/name)
+            else:os.replace(temporary,name,src_dir_fd=fd,dst_dir_fd=fd)
         else:
             _immutable_publish(fd,temporary,name)
         _flush_directory(fd)
     finally:
-        try:os.unlink(temporary,dir_fd=fd)
-        except FileNotFoundError:pass
+        _unlink(fd,temporary)
 
 
 def _immutable(fd,name,data):
@@ -280,8 +319,7 @@ def open_archive(folder,job_id,current,original,started):
             canonical=Path(folder)
             if not canonical.is_absolute() or canonical.resolve(strict=True)!=canonical:
                 raise ArchiveError('任务的原保存位置不可用')
-            base=os.open(canonical,os.O_RDONLY|DIRECTORY|NOFOLLOW)
-            stack.callback(os.close,base)
+            base=stack.enter_context(_base(canonical))
             group=stack.enter_context(_directory(base,SUBFOLDER))
             fd=stack.enter_context(_directory(group,job_id))
             archive=TileArchive(fd,job_id,current,original,started)

@@ -278,16 +278,16 @@ const appActions={
  'storage.get':['当前目录与默认保存目录',{},()=>api('storage')],
  'storage.usage':['当前目录文件数量与图片占用',{},()=>api('storage/usage')],
  'storage.set':['修改保存目录，须明确授权',{folder:'已有可写目录的绝对路径'},async({folder})=>{
-  if(typeof folder!=='string'||!folder.startsWith('/'))throw Error('需要绝对目录路径')
+  if(typeof folder!=='string'||!(windowsDesktop?/^(?:[a-z]:[\\/]|\\\\[^\\]+\\[^\\]+)/i.test(folder):folder.startsWith('/')))throw Error('需要绝对目录路径')
   const info=await api('storage',{folder})
   if(panel==='settings')show('settings',false)
   return info
  }],
- 'storage.open':['在 Finder 打开保存目录',{},()=>api('storage/open',{})],
+ 'storage.open':[windowsDesktop?'在资源管理器打开保存目录':'在 Finder 打开保存目录',{},()=>api('storage/open',{})],
  'updates.status':['应用与内置库版本、进度及错误',{},updateState],
  'updates.check':['检查应用与内置库更新，不安装',{},async()=>{
   if(!librariesReady||updateBusy||installingLibrary)throw Error('请等待初始化或当前更新完成')
-  await Promise.all([changeVersion('check'),checkLibraries()])
+  await Promise.all([windowsDesktop?null:changeVersion('check'),checkLibraries()])
   return updateState()
  }],
  'updates.install':['安装指定的已检查版本，应用更新需手动重启',{component:'app | nodes | catalog | workflows',version:'available 中的版本'},installUpdate]

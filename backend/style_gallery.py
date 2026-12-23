@@ -1,6 +1,7 @@
 """Opt-in cache for style covers linked to their pinned public source files."""
 import hashlib
 import io
+import os
 import json
 import re
 import shutil
@@ -190,6 +191,9 @@ def raster_svg(data,size):
             for x in doc.iter()) or
             [doc.get('width'),doc.get('height')]!=list(map(str,size))):
         raise ValueError('矢量封面不是静态图形或尺寸不符')
+    if os.name == 'nt':
+        from resvg_py import svg_to_bytes
+        return svg_to_bytes(svg_string=data.decode('utf-8'), skip_system_fonts=True)
     with tempfile.TemporaryDirectory() as d:
         source=Path(d)/'cover.svg'
         output=Path(d)/'cover.png'

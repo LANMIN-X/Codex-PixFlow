@@ -66,8 +66,11 @@ class TileArchive(unittest.TestCase):
             (data/'storage.json').write_text(json.dumps(dict(folder=str(output))))
             cli=root/'local-fixture'
             cli.write_text(FAKE_CLI.format(python=sys.executable,
-                fixture=str(Path(__file__).with_name('test_resolution.py'))))
+                fixture=str(Path(__file__).with_name('test_resolution.py'))),encoding='utf8')
             cli.chmod(0o700)
+            if os.name=='nt':
+                import shutil
+                cli=Path(shutil.copyfile(os.environ['PIXFLOW_FIXTURE_EXE'],cli.with_suffix('.exe')))
             (root/'same-framing').touch()
             (root/'disconnect').write_text('2')
             env=dict(os.environ,FLOW_DATA=str(data),FLOW_CODEX=str(cli),CODEX_HOME=str(root/'codex'),
@@ -83,7 +86,7 @@ class TileArchive(unittest.TestCase):
                 def api(name,payload=None):
                     body=None if payload is None else json.dumps(payload).encode()
                     with urlopen(Request(url+'/'+name,data=body,headers={
-                            'Origin':url,'Content-Type':'application/json'}),timeout=8) as reply:
+                            'Origin':url,'Content-Type':'application/json'}),timeout=45 if os.name=="nt" else 8) as reply:
                         return json.load(reply)
                 return server,api
 
@@ -91,7 +94,7 @@ class TileArchive(unittest.TestCase):
                 server.stdin.close();server.wait(timeout=10);server.stdout.close()
 
             def wait_finish(api,jid,state):
-                for _ in range(1500):
+                for _ in range(4000 if os.name=="nt" else 1500):
                     job=next(record for record in api('jobs/'+jid)['items'] if record['id']==jid)
                     if job['state'] not in ('running','waiting'):
                         self.assertEqual(job['state'],state,job.get('msg'))

@@ -63,6 +63,9 @@ class Settings:
 
     def _read(self):
         try:
+            if os.name == 'nt':
+                from .windows_files import private_bytes
+                return json.loads(private_bytes(self.path.read_bytes(), decrypt=True))
             with self.path.open('r', encoding='utf-8') as f:
                 return json.load(f)
         except FileNotFoundError:
@@ -121,16 +124,19 @@ class Settings:
             return self._public(data)
 
     def _write(self, data):
-        with tempfile.NamedTemporaryFile(dir=self.path.parent, mode='w', encoding='utf-8', delete=False) as f:
-            temp = Path(f.name)
-            try:
-                os.fchmod(f.fileno(), 0o600)
-                json.dump(data, f)
+        payload = json.dumps(data).encode()
+        if os.name == 'nt':
+            from .windows_files import private_bytes
+            payload = private_bytes(payload)
+        fd, name = tempfile.mkstemp(dir=self.path.parent)
+        try:
+            with os.fdopen(fd, 'wb') as f:
+                f.write(payload)
                 f.flush()
                 os.fsync(f.fileno())
-                temp.replace(self.path)
-            finally:
-                temp.unlink(missing_ok=True)
+            os.replace(name, self.path)
+        finally:
+            Path(name).unlink(missing_ok=True)
 
     def record(self, profile, kind, **values):
         url = '' if profile['official'] else profile['base']

@@ -30,8 +30,11 @@ def stub(args,*a,**kw):
 subprocess.run=stub
 runpy.run_path('server.py',run_name='__main__')"""
             cli=root/'codex-fixture'
-            cli.write_text(FAKE_CLI.format(python=sys.executable,fixture=str(Path(__file__).with_name('test_resolution.py'))))
+            cli.write_text(FAKE_CLI.format(python=sys.executable,fixture=str(Path(__file__).with_name('test_resolution.py'))),encoding='utf8')
             cli.chmod(0o700)
+            if os.name=='nt':
+                import shutil
+                cli=Path(shutil.copyfile(os.environ['PIXFLOW_FIXTURE_EXE'],cli.with_suffix('.exe')))
             (root/'same-framing').touch()
             (root/'moderation').write_text('9,10')
             env=dict(os.environ,FLOW_DATA=str(data),FLOW_CODEX=str(cli),CODEX_HOME=str(root/'codex'),
@@ -45,7 +48,7 @@ runpy.run_path('server.py',run_name='__main__')"""
                 def api(p,body=None):
                     req=Request(url+'/'+p,data=json.dumps(body).encode() if body is not None else None,
                                 headers={'Origin':url,'Content-Type':'application/json'})
-                    with urlopen(req,timeout=12) as resp:return json.load(resp)
+                    with urlopen(req,timeout=45 if os.name=="nt" else 12) as resp:return json.load(resp)
                 return proc,api
             def close():
                 proc.stdin.close();proc.wait(timeout=8);proc.stdout.close()

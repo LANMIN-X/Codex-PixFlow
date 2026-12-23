@@ -39,6 +39,12 @@ const preferenceTips={
  prices:'根据任务用量和模型单价估算费用，实际金额以服务商账单为准。'
 }
 
+if(typeof navigator!=='undefined'&&/^Win/.test(navigator.platform)){
+ preferenceTips.notify=preferenceTips.notify.replace('macOS','Windows')
+ preferenceTips.snap=preferenceTips.snap.replace('Option','Alt')
+ preferenceTips.updates='启动时检查风格预设与工作流模板。Windows 预览版的应用和节点随安装包更新。'
+}
+
 function readPreferences(saved={}){
  const result={}
  for(const [,fields] of preferenceGroups)for(const [key,,options] of fields){
@@ -118,12 +124,15 @@ function setupAgent(content){
  content.insertAdjacentHTML('beforeend','<section class="pref-group"><h4>AI 智能体</h4>'+
   '<div class="agent-access"><button id="agent-install" class="btn" data-variant="secondary" disabled>检查中…</button>'+
   '<button id="agent-config" data-tip="复制 MCP 配置" aria-description="复制连接 PixFlow 的配置，粘贴到支持 MCP 的客户端。使用时请保持 PixFlow 运行。" class="btn" data-variant="secondary">复制 MCP 配置</button></div></section>')
- checkAgentInstall()
+ const win=/^Win/.test(navigator.platform)
+ if(win)$('#agent-install').remove()
+ else checkAgentInstall()
  // WebKit requires the clipboard write to start during the click.
  const copy=$('#agent-config')
  copy.disabled=true
  window.mygo.call('Bridge.Command').then(command=>{
-  const config=JSON.stringify({mcpServers:{pixflow:{command,args:['mcp']}}},null,2)
+  const adapter=win?{command:command.replace(/backend\\pixflow_mcp\.py$/i,'runtime\\python.exe'),args:['-I','-X','utf8','-B',command,'mcp']}:{command,args:['mcp']}
+  const config=JSON.stringify({mcpServers:{pixflow:adapter}},null,2)
   copy.disabled=false
   copy.onclick=async()=>{
    try{

@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"time"
 
@@ -65,29 +66,7 @@ func (b *Bridge) serve(w *mygo.Window, c net.Conn) {
 }
 
 func (b *Bridge) listen(w *mygo.Window) (net.Listener, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return nil, err
-	}
-	dir := filepath.Join(home, "Library", "Application Support", "Codex PixFlow", "ipc")
-	if err = os.MkdirAll(dir, 0700); err != nil {
-		return nil, err
-	}
-	info, err := os.Lstat(dir)
-	if err != nil {
-		return nil, err
-	}
-	if !info.IsDir() || info.Mode().Perm()&0077 != 0 {
-		return nil, errors.New("MCP 通信目录需要仅当前用户可访问")
-	}
-	path := filepath.Join(dir, "app.sock")
-	// The desktop service already owns the single-instance port. A leftover socket is stale.
-	if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSocket != 0 {
-		if err = os.Remove(path); err != nil {
-			return nil, err
-		}
-	}
-	l, err := net.Listen("unix", path)
+	l, err := platformListener()
 	if err != nil {
 		return nil, err
 	}
@@ -109,7 +88,7 @@ func (b *Bridge) Command() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(filepath.Dir(exe), "../Resources/backend/pixflow_mcp.py"), nil
+	return filepath.Join(resourcesFor(exe), "backend/pixflow_mcp.py"), nil
 }
 
 func (b *Bridge) Install() error {
@@ -121,6 +100,9 @@ func (b *Bridge) Uninstall() error {
 }
 
 func (b *Bridge) runAgent(action string) error {
+	if runtime.GOOS == "windows" {
+		return errors.New("Windows 预览版请使用 MCP 配置")
+	}
 	path, err := b.Command()
 	if err != nil {
 		return err

@@ -114,7 +114,7 @@ async function installLibrary(name,id,progress){
 
 async function ensureDepthModel(){
  const info=await api('libraries/size',{name:'depth'})
- if(!info.available)throw Error('画质重建需要最新版 Mac 应用和 Pillow')
+ if(!info.available)throw Error(windowsDesktop?'画质重建需要可用的桌面版深度组件':'画质重建需要最新版 Mac 应用和 Pillow')
  if(info.cached)return true
  return showLibraries(info)
 }

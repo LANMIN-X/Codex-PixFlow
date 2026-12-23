@@ -30,11 +30,14 @@ def select_codex():
     # Prefer the user's CLI. The macOS app can ship a newer ImageGen tool.
     cli=os.getenv('FLOW_CODEX') or 'codex'
     bundled=Path('/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex')
+    if os.name=='nt' and not os.getenv('FLOW_CODEX'):
+        from .windows_host import codex_path
+        cli=codex_path()
     candidates=[cli]
     if not os.getenv('FLOW_CODEX') and bundled.is_file():candidates.append(str(bundled))
     for path in candidates:
         try:
-            result=subprocess.run([path,'features','list'],cwd=DATA,env=ENV,capture_output=True,text=True,timeout=8)
+            result=subprocess.run([path,'features','list'],cwd=DATA,env=ENV,stdin=subprocess.DEVNULL,capture_output=True,text=True,encoding='utf8',timeout=8)
         except (OSError,subprocess.SubprocessError):
             continue
         if result.returncode==0 and any(line.split()[:1]==[ANIMATION] for line in result.stdout.splitlines()):
@@ -51,7 +54,7 @@ def codex():
         return _codex
 
 def cli(*args):
-    return subprocess.run([codex()[0],*args],capture_output=True,text=True,timeout=12,env=ENV,cwd=DATA)
+    return subprocess.run([codex()[0],*args],stdin=subprocess.DEVNULL,capture_output=True,text=True,encoding='utf8',timeout=12,env=ENV,cwd=DATA)
 
 def image_model_option(helptext):
     # Only accept an explicit image-only CLI flag with an enumerated value list.
@@ -73,6 +76,7 @@ RESOURCES=Path(__file__).resolve().parents[1]
 if RESOURCES.name!='Resources':
     RESOURCES=RESOURCES/'dist/Codex PixFlow.app/Contents/Resources'
 DEPTH_TOOL=RESOURCES.parent/'MacOS/PixDepth'
+if os.name=='nt':DEPTH_TOOL=RESOURCES/'backend/windows_depth.py'
 
 def depth_available():
     return Image is not None and DEPTH_TOOL.is_file()
@@ -235,9 +239,10 @@ def open_storage_folder(job=None):
     if not folder.is_absolute() or not folder.is_dir():
         raise ValueError('保存目录不存在或无法访问，请重新选择目录')
     try:
-        subprocess.run(['/usr/bin/open','-b','com.apple.finder',str(folder)],check=True,timeout=10)
+        if os.name=='nt':os.startfile(folder)
+        else:subprocess.run(['/usr/bin/open','-b','com.apple.finder',str(folder)],check=True,timeout=10)
     except (OSError,subprocess.SubprocessError) as exc:
-        raise ValueError('Finder 无法打开保存目录，请检查目录和访问权限') from exc
+        raise ValueError('无法打开保存目录，请检查目录和访问权限') from exc
     return info
 
 DATED_IMAGE=re.compile(r'[0-9]{8}\+?[0-9]{13}\.(png|jpg|webp|gif)')
@@ -511,7 +516,7 @@ def collect(p,payload,j,existing,on_image,started=None,tile_root=None):
 def job_process(j,args,root,stdin_arg=True):
     with lock:
         if j['state']=='cancel':raise ValueError('已取消')
-        p=subprocess.Popen(args+(['-'] if stdin_arg else []),cwd=root,env=ENV,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
+        p=subprocess.Popen(args+(['-'] if stdin_arg else []),cwd=root,env=ENV,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=os.name!='nt')
         active[j['id']]=p
     try:
         yield p
@@ -797,7 +802,9 @@ def depth_guides(data,root,j,levels,preserve_detail=False):
     if j['state']=='cancel':raise ValueError('已取消')
     j['msg']='正在估计相对深度'
     try:
-        result=subprocess.run([DEPTH_TOOL,model_input,model],capture_output=True,timeout=90)
+        args=[DEPTH_TOOL,model_input,model]
+        if os.name=='nt':args=[sys.executable,'-I','-X','utf8','-B',*args]
+        result=subprocess.run(args,stdin=subprocess.DEVNULL,capture_output=True,timeout=90)
     except subprocess.TimeoutExpired as ex:
         raise ValueError('本地深度估计超时') from ex
     if result.returncode or len(result.stdout)!=518*392:
@@ -839,7 +846,7 @@ def image_data(data,ext):
 
 
 def api_job(j,payload):
-    with job_process(j,[sys.executable,'-B','-m','backend.image_api'],Path(__file__).resolve().parents[1],stdin_arg=False) as proc:
+    with job_process(j,[sys.executable,'-X','utf8','-B','-m','backend.image_api'],Path(__file__).resolve().parents[1],stdin_arg=False) as proc:
         try:out,_=proc.communicate(json.dumps(payload).encode(),timeout=210)
         except subprocess.TimeoutExpired:raise ValueError('API 请求超时，未自动重试') from None
     if j['state']=='cancel':raise ValueError('已取消')
@@ -1697,6 +1704,9 @@ def staged_resolution(j,request,reports,resources):
 active={}
 def stop(p):
     if p.poll() is None:
+        if os.name=='nt':
+            from .windows_host import stop_tree
+            return stop_tree(p)
         try:os.killpg(p.pid,signal.SIGKILL)
         except ProcessLookupError:pass
 def record_usage(report,event):
@@ -1983,7 +1993,7 @@ def enqueue(r):
                     raise ValueError('这张原图在此节点的上次生成已被拒绝，未重新提交。可导出已保留分块。')
         if r.get('resolution') and resolution_node_busy(workflow):
             raise ValueError('这个重构节点已有任务在运行或排队，未提交重绘')
-        if 'rebuild' in r and not depth_model.MODEL.is_dir():
+        if 'rebuild' in r and not depth_model.cached():
             raise ValueError('请先在「关于」的内置库中下载深度模型')
         if queue.qsize()>=20:raise ValueError('队列已满')
         j=dict(id=uuid.uuid4().hex,folder=str(folder),state='waiting',time=int(time.time()*1000),prompt=r.get('uiSource',r['prompt']),alpha=r['alpha'],msg='排队中',referenceCount=len(r['refs']))

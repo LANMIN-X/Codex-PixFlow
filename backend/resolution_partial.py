@@ -23,10 +23,9 @@ def export(folder, store, manifest):
     grid, boxes = resolution.split_boxes(size, total)
     if tuple(grid) != tuple(manifest['grid']):
         raise ValueError('归档网格不一致，未导出')
-    fd = os.open(folder, os.O_RDONLY | archive.DIRECTORY | archive.NOFOLLOW)
     tmp = '.pixflow-partial-' + secrets.token_hex(16)
-    try:
-        out = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | archive.NOFOLLOW, 0o600, dir_fd=fd)
+    with archive._base(folder) as fd:
+        out = archive._create(fd, tmp)
         try:
             rows = []
             with os.fdopen(out, 'wb') as stream:
@@ -57,7 +56,4 @@ def export(folder, store, manifest):
                 return folder/name
             raise ValueError('同名导出文件过多，请整理保存目录后再试')
         finally:
-            try: os.unlink(tmp, dir_fd=fd)
-            except FileNotFoundError: pass
-    finally:
-        os.close(fd)
+            archive._unlink(fd, tmp)

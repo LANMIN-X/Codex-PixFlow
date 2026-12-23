@@ -35,7 +35,11 @@ def _sha(data):
 
 
 def _read(path, limit):
-    fd = os.open(path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | os.O_NONBLOCK)
+    if os.name == 'nt':
+        from .windows_files import read_fd
+        fd = read_fd(path)
+    else:
+        fd = os.open(path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | os.O_NONBLOCK)
     with os.fdopen(fd, 'rb') as file:
         if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
             raise ValueError('续跑文件无效')
@@ -58,6 +62,9 @@ def _write(path, data):
 
 
 def _private(path):
+    if os.name == 'nt':
+        from .windows_files import check_path
+        return check_path(path, True)
     props = path.lstat()
     if not stat.S_ISDIR(props.st_mode) or props.st_uid != os.getuid() or props.st_mode & 0o077:
         raise ValueError('续跑目录不是当前账户的私有目录')
@@ -77,6 +84,20 @@ class Checkpoints:
             self.root.mkdir(mode=0o700, exist_ok=True)
         _private(self.root)
         path = self.root / 'key'
+        if os.name == 'nt':
+            from .windows_files import private_bytes
+            if create:
+                try:
+                    with path.open('xb') as f:
+                        f.write(private_bytes(secrets.token_bytes(32)))
+                        f.flush()
+                        os.fsync(f.fileno())
+                except FileExistsError:
+                    pass
+            value = private_bytes(_read(path, 4096), decrypt=True)
+            if len(value) != 32:
+                raise ValueError('续跑校验密钥无效')
+            return value
         try:
             value = _read(path, 32)
         except FileNotFoundError:

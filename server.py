@@ -13,6 +13,9 @@ if ROOT.name=='Resources' and ROOT.parent.name=='Contents':
     with (ROOT.parent/'Info.plist').open('rb') as info:
         bundle_info=plistlib.load(info)
         APP_VERSION=bundle_info['CFBundleShortVersionString'];APP_BUILD=bundle_info.get('CFBundleVersion')
+if os.name=='nt' and ROOT.name=='Resources':
+    APP_VERSION=(ROOT/'VERSION').read_text().strip()+' Windows 预览版'
+    APP_BUILD=(ROOT/'BUILD').read_text().strip()+'-win.1'
 ANALYSIS_RULES=dict(ignored=studio.ANALYSIS_IGNORED,blocked=studio.ANALYSIS_BLOCKED.pattern,error=studio.ANALYSIS_ERROR)
 
 # Keep completed results briefly so a reloaded WebView can reconnect by ID.
@@ -209,7 +212,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.path=='/libraries/control':return self.reply(library_update.control(r))
             if self.path=='/libraries/size':
                 if r['name']=='depth':
-                    return self.reply(dict(bytes=depth_model.TOTAL,cached=depth_model.MODEL.is_dir(),available=generation.depth_available()))
+                    return self.reply(dict(bytes=depth_model.TOTAL,cached=depth_model.cached(),available=generation.depth_available()))
                 return self.reply(dict(bytes=catalog.remote_size(r['name'])))
             if self.path=='/psd-error':
                 studio.log_psd_error(r['detail'])

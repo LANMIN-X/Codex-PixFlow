@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -17,53 +16,16 @@ import (
 	_ "github.com/egoist/mygo/locales/zh-Hans"
 )
 
-// Keep the origin stable so WKWebView reopens the same IndexedDB drafts.
+// Keep the origin stable so the WebView reopens the same IndexedDB drafts.
 const port = "17856"
 const origin = "http://127.0.0.1:" + port
-
-// Non-release Intel builds still use the developer’s Python.
-func servicePython() string {
-	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
-		if !filepath.IsAbs(dir) {
-			continue
-		}
-		bin := filepath.Join(dir, "python3")
-		check := exec.Command(bin, "-B", "-c", "import sys; assert sys.version_info >= (3, 9); from PIL import Image, GifImagePlugin")
-		check.Dir = "/"
-		if check.Run() == nil {
-			return bin
-		}
-	}
-	// Without Pillow, static generation and Codex GIF output still work.
-	return "python3"
-}
-
-func serviceCommand(resources, port string) *exec.Cmd {
-	var cmd *exec.Cmd
-	if runtime.GOARCH == "arm64" {
-		cmd = exec.Command(filepath.Join(resources, "runtime/bin/python3"), "-EsB", "server.py", "--desktop")
-		// Main and worker subprocesses must not use Python packages or configuration from the host.
-		for _, item := range os.Environ() {
-			if !strings.HasPrefix(item, "PYTHON") {
-				cmd.Env = append(cmd.Env, item)
-			}
-		}
-		cmd.Env = append(cmd.Env, "PYTHONNOUSERSITE=1", "PYTHONDONTWRITEBYTECODE=1")
-	} else {
-		cmd = exec.Command(servicePython(), "-B", "server.py", "--desktop")
-		cmd.Env = os.Environ()
-	}
-	cmd.Dir = resources
-	cmd.Env = append(cmd.Env, "PORT="+port)
-	return cmd
-}
 
 func startService() (func(), error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return nil, err
 	}
-	resources := filepath.Join(filepath.Dir(exe), "../Resources")
+	resources := resourcesFor(exe)
 	cmd := serviceCommand(resources, port)
 	cmd.Stderr = os.Stderr
 	input, err := cmd.StdinPipe()
@@ -84,7 +46,7 @@ func startService() (func(), error) {
 		}
 	}
 	line, err := bufio.NewReader(output).ReadString('\n')
-	if err != nil || line != origin+"\n" {
+	if err != nil || strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r") != origin {
 		stop()
 		return nil, fmt.Errorf("本地服务无法启动，请检查端口 %s 是否已被占用；仍失败请重新解压应用。%s", port, line)
 	}
@@ -200,6 +162,9 @@ func setupTray(w *mygo.Window, alerts *TaskAlerts) {
 		w.Show()
 		w.Focus()
 	}
+	if runtime.GOOS == "windows" {
+		mygo.App.OnSecondInstance(func([]string, string) { show() })
+	}
 	w.OnFocus(func() { alerts.setCount(0) })
 	mygo.App.OnNotificationClick(func(string) { show() })
 	tray, err := mygo.NewTray(mygo.TrayOptions{
@@ -274,18 +239,31 @@ func main() {
 	mygo.App.SetLanguages("zh-Hans")
 	alerts := &TaskAlerts{}
 	bridge := &Bridge{}
-	mygo.Bind(Storage{}, &Updates{}, alerts, bridge)
-	os.Setenv("PATH", "/opt/homebrew/bin:/usr/local/bin:"+os.Getenv("PATH"))
+	if runtime.GOOS == "windows" {
+		if !mygo.App.RequestSingleInstanceLock() {
+			return
+		}
+		mygo.Bind(Storage{}, alerts, bridge)
+	} else {
+		mygo.Bind(Storage{}, &Updates{}, alerts, bridge)
+		os.Setenv("PATH", "/opt/homebrew/bin:/usr/local/bin:"+os.Getenv("PATH"))
+	}
 	mygo.App.WhenReady(func() {
-		w := mygo.NewWindow(mygo.WindowOptions{
+		opts := mygo.WindowOptions{
 			Title: "Codex PixFlow",
 			Width: 1390, Height: 890, MinWidth: 920, MinHeight: 620,
 			TitleBarStyle:        mygo.TitleBarHidden,
 			TrafficLightPosition: &mygo.Point{X: 14, Y: 13},
 			BackgroundColor:      "#171717",
 			Page:                 mygo.PageOptions{TrustedOrigins: []string{origin}, BackgroundThrottling: mygo.ThrottlingOff},
-		})
-		setupMenu(w)
+		}
+		configureDesktop(&opts)
+		w := mygo.NewWindow(opts)
+		if runtime.GOOS == "windows" {
+			w.SetWindowButtonsTheme(mygo.ThemeDark)
+		} else {
+			setupMenu(w)
+		}
 		setupDownloads(w)
 		setupScrollSource(w)
 		setupTray(w, alerts)

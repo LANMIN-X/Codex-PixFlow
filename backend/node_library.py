@@ -1,6 +1,7 @@
 """Build one node module from the bundled definitions. Remote code is verified in the WebView."""
 import json
 import re
+import sys
 import subprocess
 from pathlib import Path
 
@@ -11,11 +12,11 @@ DIRECTORY = ROOT / 'frontend' / 'nodes'
 API = 1
 # This channel requires the 17-kind host (including resolution) and signs its own envelope.
 # Older clients continue to use resources/nodes.json with the earlier signature format.
-CHANNEL = 'pixflow-2'
+CHANNEL = 'pixflow-windows-1' if sys.platform == 'win32' else 'pixflow-2'
 REMOTE_FILE = f'nodes-{CHANNEL}.json'
 
 
-def bundle():
+def bundle(channel=CHANNEL):
     manifest = json.loads((DIRECTORY / 'library.json').read_text(encoding='utf-8'))
     ids = [key for _, _, group in manifest['groups'] for key in group]
     if len(set(ids)) != len(ids) or set(ids) != {p.stem for p in DIRECTORY.glob('*.js')}:
@@ -28,7 +29,7 @@ def bundle():
             raise ValueError('节点标识无效')
         source = (DIRECTORY / (key + '.js')).read_text(encoding='utf-8').strip()
         definitions.append(f'{key}:{source}')
-    metadata = json.dumps(dict(manifest, api=API, channel=CHANNEL), ensure_ascii=False)
+    metadata = json.dumps(dict(manifest, api=API, channel=channel), ensure_ascii=False)
     return manifest['version'], '({...' + metadata + ',nodes:{\n' + ',\n'.join(definitions) + '\n}})'
 
 
@@ -38,10 +39,14 @@ def builtin_script():
 
 
 def remote():
+    if sys.platform == 'win32':
+        raise ValueError('Windows 预览版仅使用内置节点库')
     return json.loads(download(REMOTE_FILE, 1024 * 1024))
 
 
 def release():
+    if sys.platform == 'win32':
+        raise ValueError('Windows 预览版使用独立的构建与校验流程')
     version, source = bundle()
     source = 'export default ' + source
     subprocess.run(['node', '--input-type=module', '--check'], input=source.encode(), check=True)

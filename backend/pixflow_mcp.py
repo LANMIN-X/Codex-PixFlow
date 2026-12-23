@@ -40,15 +40,26 @@ def call_app(request):
     data = json.dumps(request, ensure_ascii=False, allow_nan=False).encode()
     if len(data) > 16 << 20:
         raise ValueError("请求超过 16 MiB")
+    if os.name == "nt":
+        import hashlib
+        pipe = r"\\.\pipe\PixFlow-" + hashlib.sha256(os.environ["USERPROFILE"].encode()).hexdigest()
+        with open(pipe, "r+b", buffering=0) as conn:
+            conn.write(data + b"\n")
+            response = json.loads(conn.read())
+    else:
+        response = unix_request(data)
+    if "error" in response:
+        raise ValueError(response["error"])
+    return response["result"]
+
+
+def unix_request(data):
     with socket.socket(socket.AF_UNIX) as conn:
         conn.settimeout(105)
         conn.connect(str(SOCKET))
         conn.sendall(data + b"\n")
         with conn.makefile("rb") as stream:
-            response = json.loads(stream.readline())
-    if "error" in response:
-        raise ValueError(response["error"])
-    return response["result"]
+            return json.loads(stream.readline())
 
 
 def tool(params):

@@ -598,7 +598,7 @@ def run_assist(request):
             result=None
         else:
             result = subprocess.run(args + ['-'], cwd=folder, env=ENV, input=instruction + text,
-                                    text=True, capture_output=True, timeout=600 if mode in ('psd', 'describe') else 180)
+                                    text=True, encoding='utf-8', capture_output=True, timeout=600 if mode in ('psd', 'describe') else 180)
             output = Path(folder) / 'answer.txt'
             if result.returncode or not output.is_file():
                 if mode == 'psd':

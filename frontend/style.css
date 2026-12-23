@@ -54,6 +54,10 @@ body.compact{--rail-progress:0}
 header{grid-column:1/-1;min-width:0;margin:0 -8px 6px;background:var(--sidebar)}
 .titlebar{gap:4px;padding:0 10px;--app-region:drag;height:40px;padding-left:calc(10px + var(--mygo-titlebar-inset-left,0px))}
 header .titlebar{padding-left:calc(4px + var(--mygo-titlebar-inset-left,0px))}
+html.windows header .titlebar{padding-right:calc(6px + var(--mygo-titlebar-inset-right,138px))}
+html.windows header .titlebar em{min-width:52px}
+html.windows{scrollbar-color:#555 transparent;scrollbar-width:thin}
+html.windows *{scrollbar-width:thin}
 header .titlebar em{align-self:stretch;min-width:clamp(96px,10vw,144px)}
 .titlebar button{--app-region:no-drag;color:var(--muted-foreground);padding:6px 8px}
 .workflow-bar{grid-area:2/3;place-self:start end;z-index:4;margin:18px 20px 0 0;gap:4px;padding:5px}

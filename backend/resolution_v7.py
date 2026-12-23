@@ -18,7 +18,7 @@ def runtime_reason():
         if _PROBE_OK:return None
         try:
             env={**os.environ,'OPENBLAS_NUM_THREADS':'1','OMP_NUM_THREADS':'1','VECLIB_MAXIMUM_THREADS':'1'}
-            test=subprocess.run([sys.executable,'-I','-B','-c','from PIL import Image; import cv2, numpy; import scipy.ndimage; from scipy.sparse.linalg import spsolve'],env=env,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=15)
+            test=subprocess.run([sys.executable,'-I','-X','utf8','-B','-c','from PIL import Image; import cv2, numpy; import scipy.ndimage; from scipy.sparse.linalg import spsolve'],env=env,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=15)
             if test.returncode==0:
                 _PROBE_OK=True;return None
         except (OSError,subprocess.TimeoutExpired):pass
@@ -91,7 +91,7 @@ def assemble(archive, protection, cancelled=lambda:False):
             env={**os.environ,'OPENBLAS_NUM_THREADS':'1','OMP_NUM_THREADS':'1','VECLIB_MAXIMUM_THREADS':'1','MKL_NUM_THREADS':'1','TMPDIR':str(root)}
             log=root/'worker.log'
             with log.open('wb') as output:
-                p=subprocess.Popen([sys.executable,'-I','-B','-c',boot,str(Path(__file__).resolve().parents[1]),str(inp),str(out)],
+                p=subprocess.Popen([sys.executable,'-I','-X','utf8','-B','-c',boot,str(Path(__file__).resolve().parents[1]),str(inp),str(out)],
                                    cwd=root,env=env,stdout=output,stderr=output,stdin=subprocess.DEVNULL)
                 try:
                     while p.poll() is None:

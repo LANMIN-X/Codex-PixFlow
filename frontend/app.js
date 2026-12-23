@@ -1,4 +1,11 @@
 const $=s=>document.querySelector(s), all=s=>[...document.querySelectorAll(s)], main=$('main'), world=$('#world'), menu=$('#menu'), side=$('aside')
+const windowsDesktop=/^Win/.test(navigator.platform)
+if(windowsDesktop){
+ document.documentElement.classList.add('windows')
+ $('#undo').title='撤销 Ctrl+Z'
+ $('#redo').title='重做 Ctrl+Shift+Z'
+ $('#run kbd').textContent='Ctrl ↵'
+}
 const paths={
 layers:'M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5',
 resize:'M5 19 19 5M12 19l7-7',
@@ -4423,7 +4430,7 @@ async function run({target,resume=false,recovery=null,owner=active,prepared=null
     }
    }
    const readings=pending.filter(t=>t.rebuild==='depthImage').length
-   if(readings&&!depthAvailable)throw Error('画质重建需要最新版 Mac 应用和 Pillow，请完全退出后重新打开')
+   if(readings&&!depthAvailable)throw Error(windowsDesktop?'画质重建需要可用的桌面版深度组件，请检查安装包是否完整':'画质重建需要最新版 Mac 应用和 Pillow，请完全退出后重新打开')
    const reviews=pending.filter(t=>t.contentReview).length
    if(reviews&&!contentReviewAvailable)throw Error('当前服务不支持内容检查，请完全退出后打开最新版 PixFlow')
    if(!useApi&&!uiLayoutAvailable&&pending.some(t=>t.uiSource))throw Error('当前服务不支持 UI 规划，请完全退出后打开最新版 PixFlow')
@@ -4704,7 +4711,7 @@ function primaryAction(graph){
 function renderRunAction(){
  if(runningTab)return
  const button=$('#run'),action=primaryAction(g)
- button.innerHTML=icon(action.icon)+esc(action.label)+' <kbd>⌘ ↵</kbd>'
+ button.innerHTML=icon(action.icon)+esc(action.label)+' <kbd>'+(windowsDesktop?'Ctrl':'⌘')+' ↵</kbd>'
  button.title=action.title||action.label
 }
 async function downloadPreview(n){
@@ -5454,7 +5461,7 @@ function renderAbout(){
  manage.onclick=()=>showLibraries()
  manage.dataset.variant=pending.length?'primary':'secondary'
  const button=$('#check-update')
- button.hidden=!appVersion||!window.mygo?.call
+ button.hidden=!appVersion||!window.mygo?.call||windowsDesktop
  button.onclick=changeVersion
  renderUpdateButton()
  $('#update-message').textContent=updateMessage
@@ -5864,7 +5871,7 @@ function show(key,preserveCenter=true){
  if(key=='flows'){
  const tools=document.createElement('div')
  tools.className='flow-tools toolRow'
- button('保存',storeFlow,'save',tools).title='保存当前工作流 ⌘S'
+ button('保存',storeFlow,'save',tools).title=windowsDesktop?'保存当前工作流 Ctrl+S':'保存当前工作流 ⌘S'
  button('新建',newFlow,'plus',tools).title='新建空白画布'
  const more=button('',()=>{
   const rect=more.getBoundingClientRect()
@@ -5956,7 +5963,7 @@ function show(key,preserveCenter=true){
  html('<div class="storage-heading">图片保存位置'+
   '<button hidden id="reset-folder" data-tip="恢复默认目录" aria-description="后续图片将保存到默认目录，已保存的文件留在原处。">恢复默认</button></div>'+
   '<div class="storage-setting">'+icon('folder')+'<span id="folder-name" data-tip="图片保存位置" aria-description="正在读取保存目录。" class="copyable">读取中…</span>'+
-  '<button id="open-folder" aria-label="打开目录" data-tip="打开目录" aria-description="在 Finder 中打开当前保存目录。">'+icon('folderSearch')+'</button>'+
+  '<button id="open-folder" aria-label="打开目录" data-tip="打开目录" aria-description="在 '+(windowsDesktop?'资源管理器':'Finder')+' 中打开当前保存目录。">'+icon('folderSearch')+'</button>'+
   '<button id="choose-folder" data-tip="选择保存目录" aria-description="为后续生成的图片选择保存位置，已有文件不会移动。">浏览</button></div>'+
   '<div class="storage-stats" aria-live="polite"><span data-tip="文件数量" aria-description="统计当前目录中的可见文件，不包含子目录里的文件。">共 <span id="folder-count">…</span> 个文件</span>'+
   '<span data-tip="图片占用" aria-description="统计当前目录中图片和动图的大小。">图片占用 <span id="folder-size">…</span></span></div>')
@@ -5980,7 +5987,7 @@ window.onkeydown=e=>{
  let k=e.key.toLowerCase(),mod=e.ctrlKey||e.metaKey
  if(document.body.inert||$('dialog[open]')||e.defaultPrevented||drag)return
  // The desktop menu owns this shortcut on macOS. Browser hosts may reserve it themselves.
- if(mod&&k==='w'&&!e.shiftKey&&!e.altKey&&!e.isComposing&&!window.mygo?.call){
+ if(mod&&k==='w'&&!e.shiftKey&&!e.altKey&&!e.isComposing&&(windowsDesktop||!window.mygo?.call)){
   if(tabs.length>1||!blankWorkflow(active)||active.baselineTask||active.undo.length||active.failed){
    e.preventDefault()
    void closeTab(active)
@@ -6131,7 +6138,7 @@ restoreNodes().then(()=>{
  initLibraries()
 })
 if(config.accessMode==='api')readApiSettings().catch(()=>paintApiAccess())
-;(config.accessMode==='api'?loadApiCapabilities().catch(()=>{}):check()).then(()=>{if(prefs.updates&&appVersion&&window.mygo?.call&&!updateMessage&&!release.version)changeVersion()})
+;(config.accessMode==='api'?loadApiCapabilities().catch(()=>{}):check()).then(()=>{if(!windowsDesktop&&prefs.updates&&appVersion&&window.mygo?.call&&!updateMessage&&!release.version)changeVersion()})
 refresh().catch(err=>console.error('读取任务失败',err))
 setInterval(()=>{
  if(!runningTab&&jobs.some(inProgress))refresh('active').catch(err=>console.error('同步队列失败',err))

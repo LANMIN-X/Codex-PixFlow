@@ -51,6 +51,7 @@ async function verifyNodes(pack){
 }
 
 async function checkNodes(){
+ if(bundledNodes.channel==='pixflow-windows-1')return
  const pack=await api('nodes/check',{})
  await verifyNodes(pack)
  nodeUpdate=newerNodes(pack.version)?pack:null
@@ -99,6 +100,7 @@ async function applyNodes(pack,live){
 }
 
 async function restoreNodes(){
+ if(bundledNodes.channel==='pixflow-windows-1')return
  try{
   const saved=localStorage.getItem(nodeCacheKey)
   if(!saved)return

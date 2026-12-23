@@ -58,7 +58,7 @@ def update(request, send):
         send(dict(started=True))
         if name == 'depth':
             if not generation.depth_available():
-                raise ValueError('请先安装 Mac 版应用和 Pillow')
+                raise ValueError('请检查桌面应用的深度组件与 Pillow')
             depth_model.prepare(generation.DEPTH_TOOL, progress)
         else:
             catalog.refresh(name, progress)

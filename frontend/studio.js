@@ -447,7 +447,7 @@ async function editor(src,nodeToEdit,library,saved=nodeToEdit?.edit){
  <h2>画布尺寸 <small>px</small></h2>
  <div class="dimensions">${studioNumber('w','宽度',original.width,1,12000)}<span aria-hidden="true">×</span>${studioNumber('h','高度',original.height,1,12000)}</div>
  <p class="sizeError" role="alert" hidden></p>
- <p>拖动框内移动，拖动边缘调整大小。按住 Option 可对称调整。</p>
+ <p>拖动框内移动，拖动边缘调整大小。按住 ${windowsDesktop?'Alt':'Option'} 可对称调整。</p>
  </div></section>
  <section data-pane="paint"><h2>局部重绘</h2>
  <div class="pairs">${action('brush','画笔')+action('arrow','箭头')}</div>
@@ -506,7 +506,7 @@ async function editor(src,nodeToEdit,library,saved=nodeToEdit?.edit){
  let paintFrame
  signal.addEventListener('abort',()=>{observer.disconnect();cancelAnimationFrame(paintFrame)})
  const dimensions=q('.dimensions'),sizeError=q('.sizeError'),undoButton=q('[data-do=undo]')
- undoButton.title='撤销 ⌘Z'
+ undoButton.title=/^Win/.test(navigator.platform)?'撤销 Ctrl+Z':'撤销 ⌘Z'
  undoButton.setAttribute('aria-keyshortcuts','Meta+Z Control+Z')
  function render(){
   if(paintFrame!=null){cancelAnimationFrame(paintFrame);paintFrame=null}

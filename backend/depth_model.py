@@ -1,4 +1,4 @@
-"""Install the pinned Core ML model on request, outside the signed app."""
+"""Install the pinned platform model on request, outside the app."""
 import hashlib
 import os
 import subprocess
@@ -16,6 +16,9 @@ FILES = {
 }
 CACHE = Path(os.environ.get('FLOW_DATA', Path.home() / 'Library/Caches/Codex PixFlow')) / 'models'
 MODEL = CACHE / f'Depth-{REVISION[:12]}.mlmodelc'
+if os.name == 'nt':
+    from .windows_depth import FILES, REVISION, SOURCE
+    MODEL = CACHE / f'Depth-{REVISION[:12]}.onnx-model'
 TOTAL = sum(size for size, _ in FILES.values())
 
 
@@ -39,9 +42,20 @@ def download(package, progress):
             raise ValueError('深度模型校验失败，请重新下载')
 
 
+def cached():
+    if os.name != 'nt':
+        return MODEL.is_dir()
+    try:
+        return all((MODEL/name).stat().st_size == size and
+                   hashlib.sha256((MODEL/name).read_bytes()).hexdigest() == digest
+                   for name, (size, digest) in FILES.items())
+    except OSError:
+        return False
+
+
 def prepare(tool, progress):
     # Library updates are serialized by library_update.update.
-    if MODEL.is_dir():
+    if cached():
         return
     CACHE.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=CACHE) as folder:
@@ -50,6 +64,11 @@ def prepare(tool, progress):
             download(package, progress)
         except (OSError, HTTPException) as exc:
             raise ValueError(f'深度模型下载失败，请检查网络和磁盘空间后重试。{exc}') from exc
+        if os.name == 'nt':
+            MODEL.mkdir(exist_ok=True)
+            for name in FILES:
+                os.replace(package/name, MODEL/name)
+            return
         compiled = Path(folder) / 'Depth.mlmodelc'
         try:
             result = subprocess.run([tool, '--compile', package, compiled], capture_output=True, timeout=120)

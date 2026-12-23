@@ -1,7 +1,7 @@
 """Isolated offline assembly worker. Only authenticated, staged bytes enter the engine."""
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-import hashlib, json, math, resource, sys, time
+import hashlib, json, math, sys, time
 from PIL import Image
 from .. import resolution, v7_budget as budget
 from .geom import np, g, unpack_work
@@ -96,13 +96,21 @@ def run(man, root, out, workers=2, canvas=None, *, keep_pure=False):
         evidence,_,_=ribbons.calc(dataset,grid)
         full,protection=focus_guard.apply(dataset,evidence,full,items,blend['offsets'],out,focus_b.close_contact)
     full.save(out/'full.png',compress_level=3)
-    usage=resource.getrusage(resource.RUSAGE_SELF)
-    details=dict(workerCPUSeconds=round(usage.ru_utime+usage.ru_stime,2),workerMaxRSSBytes=int(usage.ru_maxrss)*(1 if sys.platform=='darwin' else 1024),registrationWorkers=concurrency,phaseSeconds=dict(stage=round(staged-start,2),register=round(registered-staged,2),blend=round(blended-registered,2),guardAndWrite=round(time.monotonic()-blended,2)),algorithm=VERSION,grid=list(grid),outputSize=list(size),map=mp,
+    if sys.platform=='win32':
+        from ..windows_files import peak_rss
+        cpu,peak=time.process_time(),peak_rss()
+        rss=peak
+    else:
+        import resource
+        usage=resource.getrusage(resource.RUSAGE_SELF)
+        cpu,rss=usage.ru_utime+usage.ru_stime,usage.ru_maxrss
+        peak=int(rss)*(1 if sys.platform=='darwin' else 1024)
+    details=dict(workerCPUSeconds=round(cpu,2),workerMaxRSSBytes=peak,registrationWorkers=concurrency,phaseSeconds=dict(stage=round(staged-start,2),register=round(registered-staged,2),blend=round(blended-registered,2),guardAndWrite=round(time.monotonic()-blended,2)),algorithm=VERSION,grid=list(grid),outputSize=list(size),map=mp,
                  boundedDensity=native>dens+1e-8,coveredPixels=blend['covered'],
                  noSamplePixels=blend['no_sample_pixels'],focusProtection=protected,protection=protection,
                  placements=[{'sourceRect':list(tile['box']),'outputBounds':list(pos[i]),'nativePixelWindow':list(tile['rawWindow']),'trimmedSampleExtent':tile['extent'],'sha256':tile['sha']} for i,tile in enumerate(tiles)],
                  inputs=[x['sha'] for x in tiles],warpLimits=checks,render=blend,
-                 seconds=round(time.monotonic()-start,2),maxRSS=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+                 seconds=round(time.monotonic()-start,2),maxRSS=rss)
     (out/'report.json').write_text(json.dumps(details,allow_nan=False,ensure_ascii=False))
     return details
 

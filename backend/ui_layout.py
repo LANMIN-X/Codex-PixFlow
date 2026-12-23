@@ -1,5 +1,7 @@
 """Render Codex's UI layout in logical units as an internal ImageGen reference."""
 import io
+import os
+from pathlib import Path
 import re
 from collections import Counter
 from math import ceil
@@ -16,6 +18,17 @@ FLAT_GUIDE=(
     'radius、size 分别为原画布的圆角和字号像素值。文字使用 weight 400（常规）或 700（粗），'
     '按 align 对齐，每行单独一项，仅原图有省略时 ellipsis=true。形状项 text 为空，radius 不适用填 0。'
 )
+
+
+def _font(size, bold):
+    from PIL import ImageFont
+    if os.name == 'nt':
+        fonts = Path(os.environ['SystemRoot']) / 'Fonts'
+        for name in (('msyhbd.ttc', 'msyh.ttc', 'simsun.ttc') if bold else ('msyh.ttc', 'simsun.ttc')):
+            if (fonts/name).is_file():
+                return ImageFont.truetype(str(fonts/name), size)
+        raise ValueError('请先在 Windows 语言设置中安装简体中文字体')
+    return ImageFont.truetype('/System/Library/Fonts/Hiragino Sans GB.ttc', size, index=2 if bold else 0)
 
 
 def flat_schema():
@@ -80,7 +93,7 @@ def render_flat(plan, logical, output=None):
         else:
             key=(item['weight'],max(1,round(item['size']*scale)))
             if key not in fonts:
-                fonts[key]=ImageFont.truetype('/System/Library/Fonts/Hiragino Sans GB.ttc',key[1],index=2 if key[0]==700 else 0)
+                fonts[key]=_font(key[1], key[0]==700)
             font=fonts[key]
             text=item['text']
             if font.getlength(text)>bw:
@@ -176,8 +189,7 @@ def render(layout, spec):
         bold=weight>=600 if weight else kind in ('title','heading')
         key=(size,bold)
         if key not in fonts:
-            fonts[key] = ImageFont.truetype('/System/Library/Fonts/Hiragino Sans GB.ttc',
-                                           max(1,round(scale*size)),index=2 if bold else 0)
+            fonts[key] = _font(max(1,round(scale*size)), bold)
         labels.append(text)
         # Keep type sizes fixed. Never let a long label bleed into the next control.
         font = fonts[key]
