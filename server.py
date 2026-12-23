@@ -238,6 +238,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.path=='/resolution/preflight':
                 if set(r)!={'size','tiles'}:raise ValueError('预检只接收原图尺寸和块数')
                 return self.reply(generation.resolution_v7.preflight(r['size'],r['tiles']))
+            if self.path=='/resolution/export-partial':return self.reply(generation.export_resolution_partial(r))
             if self.path=='/resolution/resume':return self.reply(generation.enqueue_resolution_resume(r))
             if self.path=='/history/folder':
                 with lock:job=jobs[r['id']]

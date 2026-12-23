@@ -53,6 +53,26 @@ useCatalog(fixture)
  assert.equal(images.filter(i=>i.src).length,4)
 }
 const studio=fs.readFileSync(frontend+'/studio.js','utf8')
+require('node:test').test('pre-comparison drafts only regain a proven original, never a changed input',async()=>{
+ const full='data:image/png;base64,aW5wdXQ=',other='data:image/png;base64,b3RoZXI='
+ const gen={id:1,k:'restoreImage'},view={id:2,k:'view',src:'output.png'}
+ const g={ns:[gen,view],links:[[1,2,0]]},settings={model:'test',effort:'',imageModel:''}
+ let input=full,draws=0,fetches=0
+ const compile=()=>[{id:1,rebuild:'depthImage',prompt:'keep',sources:[input]}]
+ const runSettings=()=>settings,previewIds=()=>[view.id],draw=()=>draws++
+ const fetch=async()=>{fetches++;throw Error('no remote source may be read')}
+ const {recoverRebuildPair,generationKey,sourceHash}=eval('"use strict";'+studio+'\n'+js.slice(js.indexOf('async function sourceHash'),js.indexOf('async function cachedPlan'))+
+  '\n;({recoverRebuildPair,generationKey,sourceHash})')
+ const key=await generationKey(compile()[0],settings,[await sourceHash(full)])
+ const old=()=>view.generationCache={key,image:view.src}
+ old();await recoverRebuildPair(g,view);assert.equal(view.generationCache.before,full);assert.equal(draws,1)
+ input=other;old();await recoverRebuildPair(g,view);assert.equal(view.generationCache.before,undefined)
+ input=full;settings.model='different';old();await recoverRebuildPair(g,view);assert.equal(view.generationCache.before,undefined)
+ settings.model='test';input='https://example.invalid/private.png';old();await recoverRebuildPair(g,view);assert.equal(fetches,0)
+ input=full;gen.k='resolution';old();await recoverRebuildPair(g,view);assert.equal(view.generationCache.before,undefined)
+ gen.k='restoreImage';old();const pending=recoverRebuildPair(g,view);view.src='newer-output.png';await pending
+ assert.equal(view.generationCache.before,undefined);assert.equal(draws,1)
+})
 const analysisRules=JSON.parse(require('node:child_process').execFileSync('python3',
  ['-B','-c','import json,os,tempfile;d=tempfile.TemporaryDirectory();os.environ["FLOW_DATA"]=d.name;import server;print(json.dumps(server.ANALYSIS_RULES))'],
  {cwd:root}))
@@ -1741,6 +1761,12 @@ assert.deepEqual(visibleJobs(allJobs,false,null,'#7'),[lost])
 assert.match(jobMarkup(lost,{linked:true}),/旅行&lt;海报>.*#7.*原图已保存.*saveHistory.*folder/)
 assert.doesNotMatch(jobMarkup(job,{managed:true}),/cancel/)
 assert.match(jobMarkup(retry,{retry:true}),/retry/)
+const stopped={...job,state:'error',resolution:{tiles:16},resolutionStop:{code:'moderation',saved:9,total:16,exportable:true},id:'denied'}
+assert.deepEqual(visibleJobs([...allJobs,stopped],true,new Set(['5'])),[job,queued,lost,retry,stopped])
+assert.match(jobMarkup(stopped,{retry:true}),/审核中止.*已保留 9.16 块.*exportResolution/)
+assert.doesNotMatch(jobMarkup(stopped,{retry:true}),/>retry<|resumeResolution/)
+assert.doesNotMatch(jobMarkup({...stopped,resolutionStop:{...stopped.resolutionStop,saved:0,exportable:false}},{retry:true}),/exportResolution|resumeResolution|>retry</)
+
 assert.match(running,/<time data-time="1" title="[^"]+">[0-9]+天前/)
 assert.match(running,/<details class="history-info">/)
 assert.match(running,/<\\/details><button>cancel/)
@@ -2463,6 +2489,7 @@ assert.ok(!root.inert&&!library.page.isConnected)
  const result={id:1,k:'view',src:'new.gif'},recent={id:2,k:'recent'},preview={id:3,k:'view',src:'old.png'}
  const copy={...preview,id:4},pinned={...copy,id:5,pinned:true},psd={id:6,k:'psd'}
  const g={ns:[copy,preview,pinned,recent,result,psd],links:[[1,4],[1,5],[2,3]]}
+ const runningTab=null,recoverRebuildPair=()=>{}
  const recentImages=()=>['new.gif'],selected=new Set(),panel='',focusedId=null
  const rendered=[],bound=[],main={classList:{toggle(){}}}
  const card=n=>{rendered.push(n);return String(n.id)}

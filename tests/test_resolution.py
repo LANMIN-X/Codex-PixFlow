@@ -861,6 +861,8 @@ class RoundTrip(unittest.TestCase):
                     self.assertEqual('resolutionResume' in bad,code=='invalid-image')
                     self.assertNotIn('image',bad)
                 for failing,code in [('generic-no-file','tool-result-unavailable'),('refusal','refusal'),('moderation','moderation')]:
+                    # Independent jobs; a previous refusal remains terminal for its own node/source.
+                    req['workflow']['nodeId']+=1
                     n=len((root/'calls').read_text());(root/failing).write_text(str(n+1))
                     bad=wait(api,api('run',req)['id'],'error');check_calls(n+2)
                     self.assertEqual(bad['resolution']['blocks'][1]['failureCode'],code)

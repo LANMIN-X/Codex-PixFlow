@@ -21,6 +21,10 @@ save:'M4 3h12l5 5v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1 M8 3v6h8V3 M7
 search:'M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0 M15 15l6 6',
 upload:'M12 16V4m-5 5 5-5 5 5M4 16v5h16v-5',
 left:'M15 5l-7 7 7 7',right:'M9 5l7 7-7 7',expand:'M4 9V4h5M15 4h5v5M4 15v5h5M15 20h5v-5M4 4l6 6M20 4l-6 6M4 20l6-6M20 20l-6-6',
+link:'M10 13a4 4 0 0 0 6 .4l3.2-3.2a4 4 0 0 0-5.6-5.6l-1.8 1.8M14 11a4 4 0 0 0-6-.4l-3.2 3.2a4 4 0 0 0 5.6 5.6l1.8-1.8',
+grab:'M7 13.5v-7a1.75 1.75 0 0 1 3.5 0V11M10.5 6.5V4a1.75 1.75 0 0 1 3.5 0v6.5M14 6a1.75 1.75 0 0 1 3.5 0v5.5M17.5 9A1.75 1.75 0 0 1 21 9v5.5c0 4.3-2.7 7-6.8 7h-1.5c-2.1 0-3.7-.8-5-2.4l-4.3-5.4a1.7 1.7 0 0 1 2.5-2.3L7 13.5',
+marquee:'M8 4H4v4M10.8 4h2.4M16 4h4v4M20 10.8v2.4M20 16v4h-4M13.2 20h-2.4M8 20H4v-4M4 13.2v-2.4',
+wheel:'M12 2.5c-4.1 0-7 2.8-7 7v5c0 4.3 2.9 7 7 7s7-2.7 7-7v-5c0-4.2-2.9-7-7-7zM12 6v4',
 nodes:'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
 folder:'M2 6q0-2 2-2h6l2 3h8q2 0 2 2v10H2z M3 11h18',
 folderSearch:'M10 20H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4l3 3h9a2 2 0 0 1 2 2v4 M19.5 17a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0 M18.5 19.5 21 22',
@@ -710,7 +714,9 @@ function content(n){
  }
  const rendered=nodeDefs[n.k].render(n,f,area)
  // The host owns queue-backed actions; signed node definitions stay compatible.
- return n.k==='resolution'?rendered+'<button type="button" class="btn resolution-continue" hidden data-act="resumeResolutionNode">'+icon('play')+'重试并继续</button>':rendered
+ return n.k==='resolution'?rendered+'<button type="button" class="btn resolution-continue" hidden data-act="resumeResolutionNode">'+icon('play')+'重试并继续</button>'+
+  '<div class="resolution-stop" hidden role="group" aria-label="上次任务已中止"><p class="copyable"></p>'+
+  '<button type="button" class="btn full" data-act="exportResolutionNode" hidden>'+icon('save')+'<span>导出已保留分块</span></button></div>':rendered
 }
 function card(n){
  const fields=hasPromptFields(n.k)?promptFields(n,'positive')+promptFields(n,'negative'):''
@@ -820,7 +826,7 @@ function paintFeedback(){
   if(n.k==='view')paintResolutionCard(el,resolutionDraftAt(resolutionPreview,n.id)?resolutionPreview.progress:null)
   if(isGenerator(n))el.querySelector('.generate').disabled=!!runningTab||
    (n.k==='resolution'&&resolutionNodeBusy(active,n))
-  if(n.k==='resolution')paintResolutionNodeAction(active,n,el)
+  if(n.k==='resolution'){paintResolutionNodeAction(active,n,el);paintResolutionStopAction(active,n,el)}
   if(n.k==='psd')for(const button of el.querySelectorAll('.body button[data-act]:not([data-act=psdPreview])')){
    button.disabled=!!runningTab||psdBusy.has(n)
    if(button.dataset.act==='psdLayer'){
@@ -932,11 +938,13 @@ function draw(persist=true,result){
  refreshUiDrafts().catch(err=>toast(err.message))
  if($('.modelChoice')&&$('#status.online'))fetchStyleModels()
  paintFeedback()
- $('#summary').textContent=g.ns.length+' 个节点　'+g.links.length+' 条连接'
+ $('#nodeCount').textContent=g.ns.length
+ $('#linkCount').textContent=g.links.length
  buttons()
  if(focusedId!=null)focusNode(N(focusedId))
  else transform()
  if(persist)save()
+ if(!runningTab)for(const n of changed||g.ns)if(n.k==='view')void recoverRebuildPair(g,n)
 }
 function get(el){return N(+el.closest('.node')?.id.slice(1))}
 const genInputTips=[
@@ -2978,7 +2986,11 @@ main.onclick=async e=>{
   if(resolutionDraftAt(draft,n.id))openImg([],0,null,{progress:draft.progress})
   return
  }
- if(a==='compareClean')return openImg([n.generationCache.before,n.src],1,['修复前','修复后'])
+ if(a==='compareClean'){
+  const pair=n.generationCache
+  if(!pair?.before||pair.image!==n.src)return toast('当前结果没有可核对的原图')
+  return openImg([],0,null,{compare:[{name:'修复前',src:pair.before},{name:'修复后',src:pair.image}]})
+ }
  if(a==='psdPreview')return openImg(n.psd.layers[+t.dataset.index].image)
  if(a==='manualStyle'){log();manualStyle(n);return draw()}
  if(a==='unlinkPromptImage'){
@@ -3014,6 +3026,10 @@ main.onclick=async e=>{
   const slots=albumSlots(n),visible=slots.slice(0,albumCapacity(g,n)||slots.length)
   if(visible[index])openImg(visible.filter(Boolean),visible.slice(0,index).filter(Boolean).length)
   return
+ }
+ if(a==='exportResolutionNode'){
+  if(t.hidden||t.disabled||n.k!=='resolution'||!t.dataset.jobId)return
+  return exportResolutionPartial(t.dataset.jobId,t).catch(err=>toast(err.message))
  }
  if(a==='resumeResolutionNode'){
   if(t.hidden||t.disabled||n.k!=='resolution'||!t.dataset.jobId)return
@@ -4144,6 +4160,36 @@ function generationKey(task,settings,hashes){
  if(task.uiExact)inputs.push(['uiExact',task.uiPlan])
  return sha256(JSON.stringify(inputs))
 }
+// Old drafts stored the generation fingerprint but not the original. Only
+// recover a pair if the full settings + exact input still match that fingerprint.
+// Never fetch arbitrary paths from an imported workflow or guess at old inputs.
+const checkedRebuildCaches=new WeakSet()
+async function recoverRebuildPair(graph,view){
+ const cache=view.generationCache
+ if(!cache?.key||cache.before||cache.image!==view.src||view.pinned||view.sample||checkedRebuildCaches.has(cache))return
+ const link=graph.links.find(([,to])=>to===view.id)
+ const gen=link&&graph.ns.find(n=>n.id===link[0])
+ if(gen?.k!=='restoreImage')return
+ checkedRebuildCaches.add(cache)
+ try{
+  const slot=previewIds(graph,gen.id).indexOf(view.id)
+  const task=compile(graph,gen.id).filter(t=>t.id===gen.id)[slot]
+  const src=task?.sources[0],settings=task&&runSettings(graph,task)
+  if(typeof src!=='string'||task?.rebuild!=='depthImage')return
+  let blob
+  if(!/^data:image\/(?:png|jpeg|webp);base64,/.test(src)){
+   if(!/^(?:(?:\d{8}\+?\d{13}|[0-9a-f]{32})\.(?:png|jpg|webp)|example-inputs\/[a-z-]+\.(?:png|jpg)|sample\.png)$/.test(src))return
+   const response=await fetch(src,{cache:'no-store'})
+   if(!response.ok)return
+   blob=await response.blob()
+  }
+  if(await generationKey(task,settings,[await sourceHash(src,blob)])!==cache.key)return
+  const before=blob?await read(blob):src
+  if(g!==graph||!graph.ns.includes(view)||view.generationCache!==cache||view.src!==cache.image||view.pinned||view.sample||cache.before)return
+  cache.before=before
+  draw(false,view)
+ }catch{/* The old result stays usable, even when its exact source is gone. */}
+}
 // Plans are topological. A missing result invalidates only the slots that consume it.
 async function cachedPlan(graph,plan,settings,target,results={}){
  const outputs=structuredClone(results),hashes=new Map(),ratios=new Map()
@@ -4172,7 +4218,7 @@ async function cachedPlan(graph,plan,settings,target,results={}){
   slots.push(null)
   if(task.id===target||graph.ns.find(n=>n.id===task.id).execution==='始终生成')continue
   const cache=view?.generationCache
-  if(!cache||view.pinned||view.sample||cache.image!==view.src||!sources.every(Boolean))continue
+  if(!cache?.key||view.pinned||view.sample||cache.image!==view.src||!sources.every(Boolean))continue
   if(!await resolveTaskRatio(graph,task,outputs,ratios))continue
   const inputs=[]
   for(const src of sources)inputs.push(await fingerprint(src))
@@ -4503,6 +4549,15 @@ async function run({target,resume=false,recovery=null,owner=active,prepared=null
      refs.push(src)
     }
     if(stop)break
+    if(task.resolution){
+     // Also guard the toolbar/shortcut and a stale workflow retry: never replay
+     // this stopped node with the same source through a generic new-job action.
+     const stopped=jobs.filter(j=>j.resolutionStop?.source&&j.workflow?.tabId===owner.id&&j.workflow.nodeId===task.id)
+     if(stopped.length){
+      const input=await resolutionSourceDigest({uri:refs[0]})
+      if(stopped.some(j=>j.resolutionStop.source===input))throw Error('此节点的原图已被生图服务拒绝，未重新提交。已保留的分块可从该任务导出。')
+     }
+    }
     update('提交中')
     if(!psdRun)task.key=await generationKey(task,requestSettings,hashes)
     if(db){
@@ -4526,6 +4581,9 @@ async function run({target,resume=false,recovery=null,owner=active,prepared=null
     }
     if(db&&current&&!stop)sessionStorage.flowRun=JSON.stringify({key:runKey,requestId,jobId:current})
    }
+   // Capture the bytes submitted for THIS execution, not whichever image the
+   // input card contains when the job finishes. A recovered run has its saved plan.
+   const before=task.rebuild==='depthImage'?(refs[0]||resolveSource(task.sources[0],results)):null
    let shownImage
    const outputWarning=job=>job.resolution?.tiles?
     (job.resolution.resourceLimited?'超过安全像素上限，已等比缩小':''):job.warning
@@ -4537,8 +4595,10 @@ async function run({target,resume=false,recovery=null,owner=active,prepared=null
     const imageFeedback={phase:'done',label,detail,jobId:job.id,percent:100}
     let result
     if(view?.k=='view'&&owner.graph.links.some(([a,b])=>a===task.id&&b===out)){
-     if(shownImage!==job.image){
-      view.generationCache=task.key&&!job.sizeWarning&&!job.resolution?.degraded?{key:task.key,image:job.image}:null
+     const paired=job.state==='done'&&typeof before==='string'&&!!before
+     if(shownImage!==job.image||(paired&&view.generationCache?.before!==before)){
+      const key=!job.sizeWarning&&!job.resolution?.degraded&&task.key
+      view.generationCache=key||paired?{image:job.image,...(key?{key}:{}),...(paired?{before}:{})}:null
       result=Object.assign(view,{src:job.image,sample:false,results:[],edit:null,pinned:false})
       shownImage=job.image
      }
@@ -4563,7 +4623,7 @@ async function run({target,resume=false,recovery=null,owner=active,prepared=null
    owner.attempts.push({nodeId:task.id,usage:j.usage,usagePartial:j.usagePartial,...(j.provider==='api'?{provider:'api'}:{})})
    if(j.state=='cancel'){stop=true;break}
    if(j.state!='done'||!j.image){
-    owner.retry={jobId:j.id,tasks:[task,...tasks],results,graph,settings:requestSettings,target}
+    owner.retry=j.resolutionStop?null:{jobId:j.id,tasks:[task,...tasks],results,graph,settings:requestSettings,target}
     throw Error(jobError(j)||'未收到生成图片')
    }
    if(!j.historyError&&(j.sizeWarning||outputWarning(j)))toast(j.sizeWarning||outputWarning(j))
@@ -4775,7 +4835,7 @@ function resolutionRunMessage(title,imageTasks,connectedCount,imageCalls){
 function inProgress(j){return j.state==='running'||j.state==='waiting'}
 function pendingCount(){return stop?0:tasks.filter(task=>!task.cached).length}
 function visibleJobs(items,queue,retries,query='',state=''){
- if(queue)return items.filter(j=>inProgress(j)||j.historyError||j.resolutionResume||retries.has(j.id))
+ if(queue)return items.filter(j=>inProgress(j)||j.historyError||j.resolutionResume||j.resolutionStop||retries.has(j.id))
  return items.filter(j=>['done','error','cancel'].includes(j.state)&&(!state||state===j.state)&&
   (!query||[j.workflow?.name,j.workflow&&'#'+j.workflow.nodeId,j.prompt,j.image,j.rebuildStyle,j.originalText,j.revised,jobError(j),j.historyError,j.state==='error'?j.msg:null]
    .some(value=>value?.toLowerCase().includes(query))))
@@ -4783,7 +4843,7 @@ function visibleJobs(items,queue,retries,query='',state=''){
 function jobMarkup(j,{managed=false,retry=false,linked=false}={}){
  const date=new Date(j.time).toLocaleString('zh-CN',{hour12:false})
  const progress=j.resolutionPreview
- const state={running:j.localClean?'修复中':progress?'生成中 · '+progress.received+'/'+(progress.grid[0]*progress.grid[1]):'生成中',waiting:'等待中',error:'失败',cancel:'已取消'}[j.state]
+ const state={running:j.localClean?'修复中':progress?'生成中 · '+progress.received+'/'+(progress.grid[0]*progress.grid[1]):'生成中',waiting:'等待中',error:j.resolutionStop?(j.resolutionStop.code==='moderation'?'审核中止':'生成被拒绝'):'失败',cancel:'已取消'}[j.state]
  const active=inProgress(j)
  const image=j.image?'<button class="thumb" data-act="open" aria-label="放大预览 '+date+'"><img data-loading loading="lazy" alt="" src="'+esc(j.image)+'"></button>':''
  const symbol=image?'':'<span class="task-symbol">'+icon(j.gif?'film':'image')+'</span>'
@@ -4795,8 +4855,9 @@ function jobMarkup(j,{managed=false,retry=false,linked=false}={}){
  const problem=j.historyError?'<div class="history-problem"><p class="copyable">'+esc(j.historyError)+'</p>'+
   btn('saveHistory','重试保存记录','save')+(j.image?btn('folder','打开所在目录','folder'):'')+'</div>':''
  const resume=j.resolutionResume
- const keep=resume?'<span class="task-resume-label">'+(resume.accepted?'已保留 '+resume.accepted+'/'+resume.total+' 块':'未收到裁片')+'</span>':''
- const control=resume?btn('resumeResolution','重试并继续','play'):retry?btn('retry',j.resolution?.tiles?'重新生成全部 '+j.resolution.tiles+' 块':'从失败任务继续','play'):active&&!managed?btn('cancel','停止任务','stop'):''
+ const stopped=j.resolutionStop
+ const keep=stopped?'<span class="task-resume-label">已保留 '+Number(stopped.saved)+'/'+Number(stopped.total)+' 块</span>':resume?'<span class="task-resume-label">'+(resume.accepted?'已保留 '+resume.accepted+'/'+resume.total+' 块':'未收到裁片')+'</span>':''
+ const control=stopped?(stopped.exportable?btn('exportResolution','导出已保留分块','save'):''):resume?btn('resumeResolution','重试并继续','play'):retry?btn('retry',j.resolution?.tiles?'重新生成全部 '+j.resolution.tiles+' 块':'从失败任务继续','play'):active&&!managed?btn('cancel','停止任务','stop'):''
  const snippet=esc((j.prompt||format).trim().slice(0,100))
  return '<div class="job-item" data-id="'+esc(j.id)+'" data-state="'+esc(j.state)+'">'+title+image+
   '<details class="history-info"><summary title="任务详情">'+symbol+'<span class="job-heading"><strong>'+snippet+'</strong><span>'+format+badge+keep+'</span>'+
@@ -4896,7 +4957,7 @@ function list(){
   managed:!!runningTab&&(j.id===current||j.workflow?.tabId===runningTab.id),
   retry:queue&&!runningTab&&retries.has(j.id),linked:!!jobNode(j)
  }))
- const keys=data.map((j,i)=>JSON.stringify([j.id,j.state,j.historyError,j.resolutionResume,j.resolutionResumeRevision,j.resolutionPreview?.received,options[i]]))
+ const keys=data.map((j,i)=>JSON.stringify([j.id,j.state,j.historyError,j.resolutionStop,j.resolutionResume,j.resolutionResumeRevision,j.resolutionPreview?.received,options[i]]))
  const signature=pending+':'+keys.join(',')
  if(box.dataset.signature===signature)return
  box.dataset.signature=signature
@@ -5103,6 +5164,7 @@ function resolutionNodeBusy(tab,node,includeConfirmation=true){
 function resolutionNodeResumeScope(tab,node){
  if(tab!==active||!db||tab.failed||runningTab||node.collapsed||config.accessMode==='api'||
     !tab.graph.ns.includes(node)||node.k!=='resolution'||resolutionNodeBusy(tab,node,false))return null
+ if(jobs.find(job=>ownsResolutionJob(tab,node,job))?.resolutionStop)return null
  const settings=modelValues(),tiles=parseInt(node.resolutionTiles,10),neighborGuide=node.resolutionGuide!==false
  const candidates=jobs.filter(job=>ownsResolutionJob(tab,node,job)&&job.state==='error'&&!job.image&&
   job.resolutionResume&&job.resolutionResumeRevision&&job.resolutionResumeSource&&
@@ -5140,6 +5202,54 @@ function paintResolutionNodeAction(tab,node,el){
  button.dataset.jobId=job.id
  button.hidden=false
  button.disabled=resolutionResuming.has(job.id)
+}
+// The archive action belongs to the latest job of this exact tab/node, not a
+// guessed tile count. Disabled generation and the export button are separate:
+// changing inputs never edits the old job or its saved files.
+const stopSourceChecks=new WeakMap(),partialExports=new Set()
+function paintResolutionStopAction(tab,node,el){
+ const panel=el.querySelector('.resolution-stop')
+ if(!panel)return
+ const button=panel.querySelector('button'),generate=el.querySelector('.generate'),resume=el.querySelector('.resolution-continue')
+ const latest=jobs.find(j=>ownsResolutionJob(tab,node,j)),stop=latest?.resolutionStop
+ function clear(){panel.hidden=true;generate.hidden=false;button.hidden=true;delete button.dataset.jobId;stopSourceChecks.delete(panel)}
+ if(!stop||node.collapsed||runningTab){clear();return}
+ panel.hidden=false
+ const reason=stop.code==='moderation'?'未通过图像审核':'生图服务拒绝了请求'
+ panel.querySelector('p').textContent=(stop.side?stop.side+'：':'')+reason+'。已保留 '+stop.saved+'/'+stop.total+' 块，本次任务已中止。'+(stop.saved&&!stop.exportable?' 可在生成历史查看原片保存位置。':'')
+ button.hidden=!stop.exportable
+ button.disabled=partialExports.has(latest.id)
+ button.dataset.jobId=latest.id
+ button.querySelector('span').textContent='导出已保留的 '+stop.saved+' 块'
+ const state=resolutionCanvasState(latest.workflow,{tiles:parseInt(node.resolutionTiles,10),neighborGuide:node.resolutionGuide!==false,focusProtection:node.focusProtection!==false})
+ if(!state||!stop.source){generate.hidden=false;stopSourceChecks.delete(panel);return}
+ const old=stopSourceChecks.get(panel)
+ if(old&&old.id===latest.id&&old.source===stop.source&&sameResolutionSource(state,old.state)){
+  generate.hidden=old.pending||old.digest===stop.source
+  if(generate.hidden&&resume)resume.hidden=true
+  return
+ }
+ // No accidental fresh job while checking the image in the open canvas.
+ generate.hidden=true
+ if(resume)resume.hidden=true
+ const entry={state,id:latest.id,source:stop.source,pending:true}
+ stopSourceChecks.set(panel,entry)
+ void resolutionSourceDigest(state).catch(()=>null).then(digest=>{
+  if(stopSourceChecks.get(panel)!==entry||!panel.isConnected||tab!==active)return
+  entry.pending=false; entry.digest=digest
+  paintResolutionNodeAction(tab,node,el)
+  paintResolutionStopAction(tab,node,el)
+ })
+}
+async function exportResolutionPartial(id,button){
+ if(partialExports.has(id))return
+ partialExports.add(id);button.disabled=true
+ try{
+  const job=jobs.find(j=>j.id===id)
+  if(!job?.resolutionStop?.exportable)return toast('此任务没有可导出的已保留分块')
+  const result=await api('resolution/export-partial',{id})
+  toast(result.revealed?'已导出 '+result.saved+' 块，已在 Finder 中显示 ZIP。':'已导出：'+result.path)
+ }finally{partialExports.delete(id);button.disabled=false}
 }
 async function nodeResolutionResumeBinding(job,origin){
  const {tab,node}=origin
@@ -5207,8 +5317,10 @@ function bindJobActions(box,filtered){
   switchTab(target.tab)
   locateNode(target.node)
  }
+ if(a==='exportResolution')return await exportResolutionPartial(id,t)
  if(a==='resumeResolution')return await resumeResolution(id,t)
  if(a==='retry'){
+  if(j.resolutionStop)return toast('审核中止的任务不能继续提交')
   const owner=tabs.find(tab=>tab.retry?.jobId===j.id)
   if(!owner||runningTab)return toast('任务状态已变化，请刷新队列')
   switchTab(owner)
