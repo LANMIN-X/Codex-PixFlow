@@ -41,8 +41,10 @@ elif [[ -x "$actool" ]]; then
     mkdir -p "$icons/ImageFlow.icon/Assets"
     cp brand/icon.json "$icons/ImageFlow.icon/"
     cp brand/mark.svg "$icons/ImageFlow.icon/Assets/"
-    "$actool" --compile "$PWD/$res" --output-format human-readable-text --platform macosx --minimum-deployment-target 13.0 \
-        --app-icon ImageFlow --output-partial-info-plist "$icons/info.plist" "$icons/ImageFlow.icon"
+    # ibtoold can outlive a deleted build worktree. Use a persistent working directory.
+    build_root=$PWD
+    (cd / && "$actool" --compile "$build_root/$res" --output-format human-readable-text --platform macosx --minimum-deployment-target 13.0 \
+        --app-icon ImageFlow --output-partial-info-plist "$build_root/$icons/info.plist" "$build_root/$icons/ImageFlow.icon")
 else
     echo "Icon Composer unavailable, using the prebuilt macOS icon" >&2
     rm -f "$res/Assets.car"
