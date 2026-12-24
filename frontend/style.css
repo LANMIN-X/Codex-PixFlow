@@ -56,6 +56,9 @@ header{grid-column:1/-1;min-width:0;margin:0 -8px 6px;background:var(--sidebar)}
 header .titlebar{padding-left:calc(4px + var(--mygo-titlebar-inset-left,0px))}
 html.windows header .titlebar{padding-right:calc(6px + var(--mygo-titlebar-inset-right,138px))}
 html.windows header .titlebar em{min-width:52px}
+html.windows #windowIcon{flex:none;width:32px;height:32px;padding:0;justify-content:center;border-radius:5px;cursor:default}
+html.windows #windowIcon img{width:20px;height:20px;pointer-events:none}
+html.windows #windowIcon+#flowTabs{padding-left:0}
 html.windows{scrollbar-color:#555 transparent;scrollbar-width:thin}
 html.windows *{scrollbar-width:thin}
 header .titlebar em{align-self:stretch;min-width:clamp(96px,10vw,144px)}

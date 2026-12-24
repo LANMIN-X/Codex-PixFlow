@@ -15,7 +15,7 @@ if ROOT.name=='Resources' and ROOT.parent.name=='Contents':
         APP_VERSION=bundle_info['CFBundleShortVersionString'];APP_BUILD=bundle_info.get('CFBundleVersion')
 if os.name=='nt' and ROOT.name=='Resources':
     APP_VERSION=(ROOT/'VERSION').read_text().strip()+' Windows 预览版'
-    APP_BUILD=(ROOT/'BUILD').read_text().strip()+'-win.1'
+    APP_BUILD=(ROOT/'BUILD').read_text().strip()+'-win.2'
 ANALYSIS_RULES=dict(ignored=studio.ANALYSIS_IGNORED,blocked=studio.ANALYSIS_BLOCKED.pattern,error=studio.ANALYSIS_ERROR)
 
 # Keep completed results briefly so a reloaded WebView can reconnect by ID.

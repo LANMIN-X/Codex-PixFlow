@@ -62,7 +62,7 @@ def desktop():
         subprocess.run(['go', 'run', 'github.com/tc-hib/go-winres@v0.3.3', 'simply', '--arch', 'amd64',
                         '--manifest', 'gui', '--icon', 'windows/icon.png', '--out', 'pixflow',
                         '--product-name', 'Codex PixFlow', '--file-description', 'Codex PixFlow Windows Preview',
-                        '--product-version', VERSION+'.1', '--file-version', VERSION+'.1'],
+                        '--product-version', VERSION+'.2', '--file-version', VERSION+'.2'],
                        cwd=native, env=dict(os.environ, GOTOOLCHAIN=GO['GOTOOLCHAIN'], GOSUMDB=GO['GOSUMDB']), check=True)
         subprocess.run(['go', 'build', '-trimpath', '-ldflags', flags, '-o', str(APP / 'Codex PixFlow.exe'), '.'],
                        env=GO, cwd=native, check=True)

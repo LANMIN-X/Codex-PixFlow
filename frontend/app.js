@@ -5,6 +5,35 @@ if(windowsDesktop){
  $('#undo').title='撤销 Ctrl+Z'
  $('#redo').title='重做 Ctrl+Shift+Z'
  $('#run kbd').textContent='Ctrl ↵'
+ if(window.mygo?.call)setupWindowIcon().catch(err=>console.error('加载窗口图标失败',err))
+}
+async function setupWindowIcon(){
+ const {image,doubleClickMS}=await window.mygo.call('Bridge.WindowIcon')
+ const button=document.createElement('button'),img=new Image()
+ button.id='windowIcon'
+ button.setAttribute('aria-label','Codex PixFlow 窗口菜单')
+ button.setAttribute('aria-haspopup','menu')
+ img.alt=''
+ img.draggable=false
+ img.src=image
+ button.append(img)
+ let pending
+ function cancel(){clearTimeout(pending)}
+ function activate(close){
+  cancel()
+  window.mygo.call('Bridge.WindowMenu',close).catch(err=>toast('窗口操作失败 · '+err.message))
+ }
+ // A native popup takes mouse capture. Wait for the second click before opening it.
+ button.onclick=e=>{
+  cancel()
+  if(!e.detail)activate(false)
+  else if(e.detail===2)activate(true)
+  else pending=setTimeout(()=>activate(false),doubleClickMS)
+ }
+ button.oncontextmenu=e=>{e.preventDefault();activate(false)}
+ button.onblur=cancel
+ window.addEventListener('blur',cancel)
+ $('#flowTabs').before(button)
 }
 const paths={
 layers:'M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5',

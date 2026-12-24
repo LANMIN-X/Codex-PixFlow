@@ -4,6 +4,8 @@ package main
 
 import (
 	"crypto/sha256"
+	_ "embed"
+	"encoding/base64"
 	"fmt"
 	"net"
 	"os"
@@ -60,4 +62,37 @@ func configureDesktop(opts *mygo.WindowOptions) {
 	opts.Width, opts.Height = 1140, 760
 	opts.TrafficLightPosition = nil
 	opts.Maximized = true
+}
+
+//go:embed windows/icon.png
+var windowIcon []byte
+
+var user32 = windows.NewLazySystemDLL("user32.dll")
+
+type windowIconInfo struct {
+	Image         string `json:"image"`
+	DoubleClickMS int    `json:"doubleClickMS"`
+}
+
+func (*Bridge) WindowIcon() windowIconInfo {
+	delay, _, _ := user32.NewProc("GetDoubleClickTime").Call()
+	return windowIconInfo{"data:image/png;base64," + base64.StdEncoding.EncodeToString(windowIcon), int(delay)}
+}
+
+func (*Bridge) WindowMenu(doubleClick bool) error {
+	w := mygo.FocusedWindow()
+	if w == nil || !w.IsVisible() || w.IsMinimized() {
+		return nil
+	}
+	if doubleClick {
+		w.Close()
+		return nil
+	}
+	// Let Windows handle Alt+Space, including menu placement, disabled items and keyboard navigation.
+	const wmSysCommand, scKeyMenu, vkSpace = 0x0112, 0xf100, 0x20
+	ok, _, err := user32.NewProc("PostMessageW").Call(w.NativeHandle(), wmSysCommand, scKeyMenu, vkSpace)
+	if ok == 0 {
+		return err
+	}
+	return nil
 }
