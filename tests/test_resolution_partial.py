@@ -72,6 +72,7 @@ runpy.run_path('server.py',run_name='__main__')"""
                 job=wait(jid)
                 digest=hashlib.sha256(base64.b64decode(req['refs'][0].partition(',')[2])).hexdigest()
                 stop=dict(code='moderation',side='3 行 2 列',saved=9,total=16,exportable=True,source=digest)
+                self.assertIn('resolutionStop',job,job.get('msg'))
                 self.assertEqual(job['resolutionStop'],stop)
                 self.assertNotIn('resolutionResume',job)
                 self.assertNotIn('image',job)

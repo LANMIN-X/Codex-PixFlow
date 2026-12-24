@@ -249,11 +249,11 @@ class Composition(unittest.TestCase):
 
 
 
-FAKE_CLI = '''#!/bin/sh
+FAKE_CLI = ('''#!{python}\n''' if os.name == 'nt' else '''#!/bin/sh
 """:"
 exec "{python}" -B "$0" "$@"
 ":"""
-import hashlib,importlib.util,json,os,pathlib,sys,time,uuid
+''') + '''import hashlib,importlib.util,json,os,pathlib,sys,time,uuid
 if os.environ.get('PIXFLOW_FIXTURE_SITE'):
     sys.path[:0]=[os.environ['PIXFLOW_FIXTURE_RESOURCES'],os.environ['PIXFLOW_FIXTURE_SITE']]
 from PIL import Image

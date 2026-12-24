@@ -27,7 +27,7 @@ class Transfers(unittest.TestCase):
 
     def download(self, responses, official=False):
         opener = Mock()
-        opener.open.side_effect = responses
+        opener.open.side_effect = [*responses, OSError("备用镜像离线")]
         with patch.object(wheels, 'build_opener', return_value=opener):
             result = wheels.fetch(self.pkg, self.cache, official, lambda **_: None, lambda: None)
         return result, opener.open.call_args_list
@@ -54,9 +54,9 @@ class Transfers(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'SHA-256'):
             self.download([Body(b'wrong!')])
         self.assertFalse(self.part.exists())
-        got, calls = self.download([OSError('镜像缺少版本'), Body(b'abcdef')], True)
+        got, calls = self.download([OSError('镜像缺少版本'), OSError('备用镜像离线'), Body(b'abcdef')], True)
         self.assertEqual([c.args[0].host for c in calls],
-                         ['mirrors.tuna.tsinghua.edu.cn', 'files.pythonhosted.org'])
+                         ['mirrors.tuna.tsinghua.edu.cn', 'mirrors.bfsu.edu.cn', 'files.pythonhosted.org'])
         self.assertEqual(got.read_bytes(), b'abcdef')
 
 

@@ -14,9 +14,23 @@ with tempfile.TemporaryDirectory(prefix='PixFlow-离线 ') as work:
                       FLOW_CODEX=str(Path(work)/'missing.exe'),
                       PIXFLOW_FIXTURE_PYTHON=sys.executable,
                       PIXFLOW_FIXTURE_EXE=str(source/'dist/fixture.exe'))
-    if os.environ.get('PIXFLOW_FIXTURE_SITE'):
-        from tests.runtime_fixture import setup
-        setup(resources, os.environ['PIXFLOW_FIXTURE_SITE'])
+    from backend.runtime_wheels import Records
+    from backend.runtime_env import load_lock, PLATFORM, lock_id
+    from tests.runtime_fixture import setup
+    location = Path(os.environ['LOCALAPPDATA']) / 'Codex PixFlow Candidate/Data/python'
+    pool = location / (PLATFORM + '-cp313-' + lock_id())
+    site = os.environ.get('PIXFLOW_FIXTURE_SITE')
+    if not site:
+        import json
+        import re
+        selection = pool / 'selection.json'
+        if not selection.is_file():
+            sys.exit('请先在候选应用的「管理内置库」中下载依赖')
+        key = json.loads(selection.read_bytes())[0]['generation']
+        assert re.fullmatch('[a-f0-9]{12}', key)
+        site = pool / key
+    Records(load_lock()).verify(Path(site))
+    setup(resources, site)
     from tests import test_resolution_partial, test_resolution_archive
     from backend import generation
     assert Path(generation.__file__).resolve().parents[1] == resources

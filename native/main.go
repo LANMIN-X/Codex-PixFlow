@@ -3,13 +3,13 @@ package main
 import (
 	"bufio"
 	_ "embed"
-	"encoding/json"
 	"fmt"
 	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/egoist/mygo"
 	_ "github.com/egoist/mygo/locales/zh-Hans"
@@ -27,23 +27,7 @@ func desktopProfile() string {
 	return "Codex PixFlow"
 }
 
-// Launch Services may discard inherited environment variables. Carry only the three
-// profile paths across an explicit relaunch, using MyGo's supported argument channel.
-const reopenFlag = "--pixflow-reopen"
-
-var profileKeys = []string{"FLOW_DATA", "FLOW_CODEX", "CODEX_HOME"}
-
 func init() {
-	if len(os.Args) == 3 && os.Args[1] == reopenFlag {
-		var paths map[string]string
-		if json.Unmarshal([]byte(os.Args[2]), &paths) == nil {
-			for _, key := range profileKeys {
-				if path := paths[key]; path != "" {
-					os.Setenv(key, path)
-				}
-			}
-		}
-	}
 	if candidate != "1" {
 		return
 	}
@@ -121,9 +105,38 @@ var mark string
 //go:embed brand/wordmark.svg
 var wordmark string
 
-type Storage struct{}
+type Storage struct {
+	mu     sync.Mutex
+	stop   func()
+	closed bool
+}
 
-func (Storage) ChooseFolder() (string, error) {
+func (s *Storage) close() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closed = true
+	if s.stop != nil {
+		s.stop()
+		s.stop = nil
+	}
+}
+
+// Restart only the local service. Keep the window, drafts and profile intact.
+func (s *Storage) RestartPython() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return fmt.Errorf("应用正在退出")
+	}
+	if s.stop != nil {
+		s.stop()
+	}
+	var err error
+	s.stop, err = startService()
+	return err
+}
+
+func (*Storage) ChooseFolder() (string, error) {
 	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 		Title: "选择图片保存位置", ButtonLabel: "选择文件夹", Directory: true, CreateDirectories: true,
 	})
@@ -131,29 +144,6 @@ func (Storage) ChooseFolder() (string, error) {
 		return "", err
 	}
 	return paths[0], nil
-}
-
-func (Storage) ChoosePython() (string, error) {
-	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Title: "选择 Python 解释器", ButtonLabel: "选择"})
-	if err != nil || len(paths) == 0 {
-		return "", err
-	}
-	return paths[0], nil
-}
-
-func (Storage) RestartPython() error {
-	paths := map[string]string{}
-	for _, key := range profileKeys {
-		if value := os.Getenv(key); value != "" {
-			paths[key] = value
-		}
-	}
-	data, err := json.Marshal(paths)
-	if err != nil {
-		return err
-	}
-	mygo.App.Relaunch(reopenFlag, string(data))
-	return nil
 }
 
 type saveResult struct {
@@ -284,7 +274,8 @@ func main() {
 	if !prepareDesktop() {
 		return
 	}
-	mygo.Bind(Storage{}, alerts, bridge)
+	storage := &Storage{}
+	mygo.Bind(storage, alerts, bridge)
 	mygo.App.WhenReady(func() {
 		opts := mygo.WindowOptions{
 			Title:    "Codex PixFlow",
@@ -300,9 +291,9 @@ func main() {
 		setupTray(w, alerts)
 		w.Page().LoadHTML(strings.NewReplacer("{{mark}}", mark, "{{wordmark}}", wordmark).Replace(startupHTML), "")
 		go func() {
-			stop, err := startService()
+			err := storage.RestartPython()
 			if err == nil {
-				mygo.App.OnQuit(stop)
+				mygo.App.OnQuit(storage.close)
 				listener, listenErr := bridge.listen(w)
 				if listenErr != nil {
 					mygo.RunOnMain(func() { mygo.Dialog.Error("无法启动本机 MCP", listenErr.Error()) })

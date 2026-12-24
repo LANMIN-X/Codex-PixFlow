@@ -107,6 +107,7 @@ class TileArchive(unittest.TestCase):
             try:
                 i=api('run',p)['id']
                 partial=wait_finish(api,i,'error')
+                self.assertIn('resolutionResume',partial,partial.get('msg'))
                 self.assertEqual(partial['resolutionResume']['accepted'],2)
                 self.assertEqual(partial['resolution']['blocks'][2]['failureCode'],'network')
                 self.assertEqual(len((root/'calls').read_text()),3)

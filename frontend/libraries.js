@@ -345,7 +345,10 @@ function showLibraries(depth=null){
  }
  later.onclick=()=>transfer?control('cancel'):d.close()
  close.onclick=()=>d.close()
- main.onclick=()=>{
+ main.onclick=async()=>{
+  if(!transfer&&phase!=='done'&&selected().some(i=>i.name==='catalog')){
+   try{await requireImageEnvironment()}catch(e){sub.textContent=e.message;return}
+  }
   if(phase==='done'||!selected().length)d.close()
   else if(transfer)control(phase==='paused'?'resume':'pause')
   else runUpdate()

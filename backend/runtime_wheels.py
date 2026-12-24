@@ -16,6 +16,7 @@ import zipfile
 
 DIRECTORY = Path(__file__).with_name('wheels')
 MIRROR = 'https://mirrors.tuna.tsinghua.edu.cn/pypi/web'
+BACKUP = 'https://mirrors.bfsu.edu.cn/pypi/web'
 OFFICIAL = 'https://files.pythonhosted.org'
 CHUNK = 256 * 1024
 
@@ -83,7 +84,7 @@ def fetch(pkg, cache, allow_official, update, stop):
     if target.is_file() and target.stat().st_size == pkg['size'] and sha(target) == pkg['sha256']:
         return target
     part = target.with_suffix('.whl.part')
-    sources = [(MIRROR, '清华镜像')]
+    sources = [(MIRROR, '清华镜像'), (BACKUP, '北外镜像')]
     if allow_official:
         sources.append((OFFICIAL, 'PyPI 官方源'))
     errors = []

@@ -27,7 +27,9 @@ def info():
                 abi=sys.implementation.cache_tag, bits=struct.calcsize('P') * 8,
                 compatible=(sys.implementation.name == 'cpython' and sys.version_info[:2] == (3, 13)
                             and not sysconfig.get_config_var('Py_GIL_DISABLED')
-                            and struct.calcsize('P') == 8 and machine in ('win-amd64', 'arm64')),
+                            and not sysconfig.get_config_var('Py_DEBUG')
+                            and struct.calcsize('P') == 8 and (sys.platform, machine) in
+                            (('win32', 'win-amd64'), ('darwin', 'arm64'))),
                 dataPath=sysconfig.get_path('data'), sites=list(dict.fromkeys([*sites, sysconfig.get_path('purelib'), sysconfig.get_path('platlib'),
                                           str(Path(sys.executable).parent / 'packages')])))
 

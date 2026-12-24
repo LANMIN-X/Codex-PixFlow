@@ -21,7 +21,7 @@
 
 用 `PIXF_CANDIDATE=1 make mac` 和 `PIXF_CANDIDATE=1 make windows` 构建隔离候选。候选使用单独的桌面标识、端口 17865、MCP 通道和用户数据目录。Mac 候选的节点频道为 pixflow-3，读取同包签名快照。Windows 使用 pixflow-windows-1。两次构建均核对签名、节点源码和风格、模板摘要，资源候选位于 dist/mac-resources 和 dist/windows-resources。正式启用新 Mac 频道之前，须单独验收公开 URL 与同源快照。
 
-随包提供 CPython 3.13、标准库、证书和许可证。「关于 → 管理内置库 → Python 环境」可选择内置或本机同架构 CPython 3.13。两种解释器都使用隔离启动参数和 PixFlow 专用模块目录。解释器与图像任务在重开应用时一起切换。软件不调用 pip 或编译器。安装记录、已校验的 wheel 和续传文件位于 PixFlow 数据目录下的 python 子目录。Mac 常规桌面的缺省位置为用户的 Library/Application Support/Codex PixFlow/Python。
+随包提供 CPython 3.13、标准库、证书和许可证。「关于 → 管理内置库 → Python 环境」可选择内置或本机同架构 CPython 3.13。两种解释器都使用隔离启动参数和 PixFlow 专用模块目录。系统解释器自动检测，不支持时回到内置。切换只重启本地服务，保留画布，有任务时延后启用。先校验本机旧包与缓存，缺少的依赖由用户点「下载依赖」后从清华镜像下载，失败再试北外镜像。软件不调用 pip 或编译器。安装记录、已校验的 wheel 和续传文件位于 PixFlow 数据目录下的 python 子目录。Mac 常规桌面的缺省位置为用户的 Library/Application Support/Codex PixFlow/Python。
 
 backend/wheels 的分平台锁包含文件名、精确版本、大小、SHA-256 和公开下载路径。对应的压缩 RECORD 来自同一批已验 wheel。legacy.json 只补充正式 Mac 包重签名后的二进制摘要。增加依赖或升级时必须重新审核相应平台的完整传递依赖和二进制，确认清华 simple 索引实际列出相同摘要，并复测真实导入和离线 V7。
 

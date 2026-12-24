@@ -5451,7 +5451,7 @@ function renderAbout(){
  refreshLibraries.onclick=()=>checkLibraries(true)
  const manage=$('#manage-libraries')
  manage.disabled=!librariesReady
- manage.textContent=hasLibraryUpdate()?'热更新内置库':pending.length?'继续更新内置库':'管理内置库'
+ manage.textContent='管理内置库'
  manage.onclick=()=>showLibraries()
  manage.dataset.variant=pending.length?'primary':'secondary'
  const button=$('#check-update')

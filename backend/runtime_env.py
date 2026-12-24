@@ -49,7 +49,10 @@ def selections():
         value = json.loads((pool() / 'selection.json').read_bytes())
     except FileNotFoundError:
         return []
-    if not isinstance(value, list) or len(value) > 2:
+    if (not isinstance(value, list) or len(value) > 2 or
+            any(not isinstance(r, dict) or r.get('mode') not in ('builtin', 'system')
+                or not all(isinstance(r.get(k), str) for k in ('path', 'generation', 'version', 'arch'))
+                for r in value)):
         raise ValueError('Python 环境选择记录无效')
     return value
 
@@ -105,7 +108,9 @@ def inspect(exe):
 
 
 def discover():
-    candidates = [shutil.which(s) for s in ('python3.13', 'python3', 'python')]
+    # Search only absolute PATH entries, skipping Windows' working-directory lookup.
+    names = ('python.exe', 'python3.13.exe', 'python3.exe') if os.name == 'nt' else ('python3.13', 'python3', 'python')
+    candidates = [Path(d) / name for name in names for d in os.get_exec_path() if Path(d).is_absolute()]
     if os.name == 'nt':
         import winreg
         for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
@@ -261,7 +266,7 @@ class Manager:
             if self.state['phase'] == 'working':
                 raise ValueError('已有 Python 环境任务正在进行')
             self.cancelled.clear()
-            self.state = dict(phase='working', detail='正在检测解释器', packages={}, done=0, total=0)
+            self.state = dict(phase='working', requested=request['mode'], detail='正在检测解释器', packages={}, done=0, total=0)
             threading.Thread(target=self.run, args=(dict(request),), daemon=True).start()
         return self.status()
 
@@ -269,7 +274,24 @@ class Manager:
         started = time.monotonic()
         try:
             with exclusive():
-                self.prepare(request)
+                self.started = started
+                auto = request['mode'] == 'system' and not request.get('path') and request['action'] != 'rollback'
+                if auto:
+                    found = next((r for r in discover() if r['compatible']), None)
+                    self.stop()
+                    if found:
+                        request['path'] = found['path']
+                    else:
+                        request['mode'] = 'builtin'
+                        self.update(fallback=True)
+                try:
+                    self.prepare(request)
+                except (ValueError, OSError, subprocess.SubprocessError):
+                    if not auto or request['mode'] != 'system' or self.state.get('downloading'):
+                        raise
+                    self.stop()
+                    self.update(fallback=True)
+                    self.prepare(dict(request, mode='builtin', path=''))
         except Cancelled as exc:
             self.update(phase='cancelled', detail=str(exc))
         except Exception as exc:
@@ -296,7 +318,7 @@ class Manager:
             mode, path = rows[1]['mode'], rows[1]['path']
         exe = interpreter(mode, path)
         info = inspect(exe)
-        self.update(interpreter=info)
+        self.update(interpreter=info, mode=mode)
         if not info['compatible']:
             raise ValueError(f'检测到 Python {info["version"]} / {info["arch"]} / {info["abi"]}，需要 {PLATFORM} 的常规 CPython 3.13')
         records = Records(load_lock())
@@ -325,6 +347,7 @@ class Manager:
         with tempfile.TemporaryDirectory(dir=pool(), prefix='.stage-') as tmp:
             stage = Path(tmp)
             missing = []
+            downloads = []
             for pkg in load_lock()['packages']:
                 self.stop()
                 name = pkg['name']
@@ -357,9 +380,20 @@ class Manager:
                             self.package(name, 'wheel 缓存校验失败')
                             missing.append(name)
                             continue
-                    wheel = fetch(pkg, cache, request.get('official', False), self.update, self.stop)
-                    records.install(pkg, stage, wheel, self.stop, wheel=True)
-                    self.package(name, 'wheel 已校验')
+                    downloads.append(pkg)
+            total = sum(p['size'] for p in downloads)
+            completed = 0
+
+            def progress(**values):
+                self.update(detail=values['detail'], done=completed + values['done'], total=total)
+
+            for pkg in downloads:
+                self.update(downloading=True)
+                wheel = fetch(pkg, cache, request.get('official', False), progress, self.stop)
+                self.update(downloading=False)
+                records.install(pkg, stage, wheel, self.stop, wheel=True)
+                completed += pkg['size']
+                self.package(pkg['name'], 'wheel 已校验')
             if missing:
                 self.update(phase='missing', detail='待安装或修复 · ' + '、'.join(missing))
                 return
@@ -384,7 +418,7 @@ class Manager:
         with self.guard:
             self.stop()
             save_selections([row, *(old for old in rows if old != row)][:2])
-            self.update(phase='ready', detail='文件、版本、真实导入与 V7 双块拼接均已通过')
+            self.update(phase='ready', seconds=round(time.monotonic() - self.started, 2), detail='文件、版本、真实导入与 V7 双块拼接均已通过')
 
 
 manager = Manager()
@@ -398,7 +432,11 @@ def launch():
     except (OSError, ValueError) as exc:
         failures.append(str(exc))
         rows = []
-    for row in [*rows, None]:
+    candidates = list(rows)
+    if rows and rows[0]['mode'] == 'system':
+        # A removed system interpreter does not invalidate the private wheels.
+        candidates.insert(1, dict(rows[0], mode='builtin', path='', version=entry.info()['version']))
+    for row in [*candidates, None]:
         try:
             if row is None:
                 exe, ctx = BUNDLED, dict(mode='builtin', path='', site='', generation='')
