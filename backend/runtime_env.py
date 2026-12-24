@@ -425,16 +425,22 @@ class Manager:
                 if installed % 32 == 0:
                     self.update(unpacked=installed)
 
+            # Finish the whole transfer before unpacking. A per-wheel switch
+            # makes the UI bounce between download and installation.
+            wheels = []
             for pkg in downloads:
-                self.update(downloading=request['action'] != 'check', unpacking=False)
+                self.stop()
+                self.update(downloading=request['action'] != 'check')
                 # A check must never initiate a download, even if the cache
                 # disappears after inspection. install() checks each member.
                 wheel = (cache / pkg['file'] if request['action'] == 'check' else
                          fetch(pkg, cache, request.get('official', False), progress, self.stop))
-                self.update(downloading=False, unpacking=True, unpacked=installed, fileCount=file_count,
-                            detail='正在安装依赖', done=0, total=0)
-                records.install(pkg, stage, wheel, unpacked, wheel=True)
+                wheels.append((pkg, wheel))
                 completed += pkg['size']
+            self.update(downloading=False, unpacking=True, unpacked=0, fileCount=file_count,
+                        detail='正在安装依赖', done=0, total=0)
+            for pkg, wheel in wheels:
+                records.install(pkg, stage, wheel, unpacked, wheel=True)
                 self.package(pkg['name'], 'wheel 已校验')
             self.update(detail='正在校验本机已安装环境', done=0, total=0, unpacking=False)
             records.verify(stage, self.stop)
