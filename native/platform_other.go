@@ -22,34 +22,6 @@ func configureDesktop(opts *mygo.WindowOptions) {
 	opts.TrafficLightPosition = &mygo.Point{X: 14, Y: 13}
 }
 
-func restartForPython() error {
-	if runtime.GOOS != "darwin" || os.Getenv("FLOW_DATA") == "" && os.Getenv("FLOW_CODEX") == "" && os.Getenv("CODEX_HOME") == "" {
-		mygo.App.Relaunch()
-		return nil
-	}
-	// Launch Services does not inherit a custom data profile from the old process.
-	exe, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	bundle := filepath.Clean(filepath.Join(filepath.Dir(exe), "../.."))
-	args := []string{"-n"}
-	for _, key := range []string{"FLOW_DATA", "FLOW_CODEX", "CODEX_HOME", "SSL_CERT_FILE"} {
-		if value := os.Getenv(key); value != "" {
-			args = append(args, "--env", key+"="+value)
-		}
-	}
-	args = append(args, bundle)
-	off := mygo.App.OnQuit(func() {
-		if err := exec.Command("/usr/bin/open", args...).Run(); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-		}
-	})
-	mygo.App.OnQuitCanceled(off)
-	mygo.App.Quit()
-	return nil
-}
-
 func prepareDesktop() bool {
 	os.Setenv("PATH", "/opt/homebrew/bin:/usr/local/bin:"+os.Getenv("PATH"))
 	mygo.Bind(&Updates{})

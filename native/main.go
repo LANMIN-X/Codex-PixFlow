@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	_ "embed"
+	"encoding/json"
 	"fmt"
 	"log"
 	"os"
@@ -26,7 +27,23 @@ func desktopProfile() string {
 	return "Codex PixFlow"
 }
 
+// Launch Services may discard inherited environment variables. Carry only the three
+// profile paths across an explicit relaunch, using MyGo's supported argument channel.
+const reopenFlag = "--pixflow-reopen"
+
+var profileKeys = []string{"FLOW_DATA", "FLOW_CODEX", "CODEX_HOME"}
+
 func init() {
+	if len(os.Args) == 3 && os.Args[1] == reopenFlag {
+		var paths map[string]string
+		if json.Unmarshal([]byte(os.Args[2]), &paths) == nil {
+			for _, key := range profileKeys {
+				if path := paths[key]; path != "" {
+					os.Setenv(key, path)
+				}
+			}
+		}
+	}
 	if candidate != "1" {
 		return
 	}
@@ -124,7 +141,20 @@ func (Storage) ChoosePython() (string, error) {
 	return paths[0], nil
 }
 
-func (Storage) RestartPython() error { return restartForPython() }
+func (Storage) RestartPython() error {
+	paths := map[string]string{}
+	for _, key := range profileKeys {
+		if value := os.Getenv(key); value != "" {
+			paths[key] = value
+		}
+	}
+	data, err := json.Marshal(paths)
+	if err != nil {
+		return err
+	}
+	mygo.App.Relaunch(reopenFlag, string(data))
+	return nil
+}
 
 type saveResult struct {
 	URL   string `json:"url"`
