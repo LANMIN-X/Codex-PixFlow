@@ -135,7 +135,8 @@ nav button.active{background:#313131;color:var(--foreground);font-weight:500}
 #railToggle img:first-child{width:25px;flex:none}
 #railToggle span{margin-left:auto;color:var(--muted-foreground)}
 @media(min-width:721px){
- nav{z-index:3;box-shadow:var(--rail-shadow)}
+ nav{z-index:3;box-shadow:var(--rail-shadow);border-radius:0 0 0 14px}
+ html.windows nav{border-bottom-left-radius:8px}
  aside{box-shadow:var(--panel-shadow)}
  /* Keep the icon column centered on the same axis in both rail states. */
  nav button{padding-left:10.5px;overflow:hidden}
