@@ -24,3 +24,5 @@
 随包提供 CPython 3.13、标准库、证书和许可证。「关于 → 管理内置库 → Python 环境」可选择内置或本机同架构 CPython 3.13。两种解释器都使用隔离启动参数和 PixFlow 专用模块目录。解释器与图像任务在重开应用时一起切换。软件不调用 pip 或编译器。安装记录、已校验的 wheel 和续传文件位于 PixFlow 数据目录下的 python 子目录。Mac 常规桌面的缺省位置为用户的 Library/Application Support/Codex PixFlow/Python。
 
 backend/wheels 的分平台锁包含文件名、精确版本、大小、SHA-256 和公开下载路径。对应的压缩 RECORD 来自同一批已验 wheel。legacy.json 只补充正式 Mac 包重签名后的二进制摘要。增加依赖或升级时必须重新审核相应平台的完整传递依赖和二进制，确认清华 simple 索引实际列出相同摘要，并复测真实导入和离线 V7。
+
+用构建机的 Python 和 packaging 运行 `python3 native/verify_wheels.py dist/wheel-audit`，可重新从清华索引核对并下载两端全部 wheel，验证摘要、RECORD 和当前平台依赖闭包。

@@ -138,6 +138,7 @@ function mountPythonEnvironment(dialog){
  if(!window.mygo?.call){get('.runtime-browse').hidden=true;get('.runtime-old-folder').hidden=true}
  function select(on){
   panel.hidden=!on;dialog.classList.toggle('python-open',on)
+  const title=dialog.querySelector('h2');title.textContent=on?'管理内置库':title.dataset.resourcesTitle
   tabs.children[0].setAttribute('aria-pressed',String(!on));tabs.children[1].setAttribute('aria-pressed',String(on))
   clearInterval(timer)
   if(on){refresh();timer=setInterval(()=>{if(!state||state.phase==='working')refresh()},600)}

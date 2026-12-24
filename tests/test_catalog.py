@@ -18,13 +18,19 @@ class CatalogTests(unittest.TestCase):
             response.geturl.return_value = catalog.REMOTE
             response.headers = {}
             response.read.side_effect = [b'{}', b'', b'', b'']
-            node_library.remote()
+            nodes = node_library.remote()
+            names = [node_library.REMOTE_FILE, style_gallery.FILENAME, catalog.WORKFLOW_REMOTE]
+            if (node_library.ROOT / 'runtime-candidate').is_file():
+                version, source = node_library.bundle()
+                self.assertEqual((nodes['channel'], nodes['version'], nodes['source']),
+                                 (node_library.CHANNEL, version, 'export default ' + source))
+                names.pop(0)
             catalog.download(catalog.library_filename('catalog'), 1024)
             catalog.download(catalog.library_filename('workflows'), 1024)
             urls = [call.args[0] for call in request.call_args_list]
             self.assertTrue(all(url.isascii() for url in urls))
             self.assertEqual([url.split('/')[-2:] for url in urls],
-                             [['resources', name] for name in (node_library.REMOTE_FILE, style_gallery.FILENAME, catalog.WORKFLOW_REMOTE)])
+                             [['resources', name] for name in names])
 
     def setUp(self):
         root = tempfile.TemporaryDirectory()

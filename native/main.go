@@ -124,7 +124,7 @@ func (Storage) ChoosePython() (string, error) {
 	return paths[0], nil
 }
 
-func (Storage) RestartPython() { mygo.App.Relaunch() }
+func (Storage) RestartPython() error { return restartForPython() }
 
 type saveResult struct {
 	URL   string `json:"url"`

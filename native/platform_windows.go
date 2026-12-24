@@ -51,6 +51,11 @@ func platformListener() (net.Listener, error) {
 	return winio.ListenPipe(name, &winio.PipeConfig{SecurityDescriptor: "D:P(A;;GA;;;" + u.Uid + ")"})
 }
 
+func restartForPython() error {
+	mygo.App.Relaunch()
+	return nil
+}
+
 func prepareDesktop() bool { return mygo.App.RequestSingleInstanceLock() }
 
 func setupDesktop(w *mygo.Window, show func()) {

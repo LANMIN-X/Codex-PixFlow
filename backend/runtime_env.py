@@ -280,7 +280,10 @@ class Manager:
     def prepare(self, request):
         pool().mkdir(parents=True, exist_ok=True)
         for interrupted in pool().glob('.stage-*'):
-            shutil.rmtree(interrupted)
+            try:
+                shutil.rmtree(interrupted)
+            except PermissionError as exc:
+                print(f'PixFlow: 暂缓清理中断目录 {exc}', file=sys.stderr)
         try:
             rows = selections()
         except (ValueError, OSError):
@@ -363,11 +366,19 @@ class Manager:
             self.update(detail='正在校验文件、导入组件并运行 V7 双块拼接', done=0, total=0)
             records.verify(stage, self.stop)
             row['generation'] = uuid.uuid4().hex[:12]
-            probe(exe, context(row, stage), self.stop)
-            self.stop()
-            # Publish into a fresh immutable directory. Readers may still use the previous one.
-            stage.rename(pool() / row['generation'])
+            # Windows can keep mapped DLLs locked after a probe exits. Move files to their
+            # permanent location first. Only the validated selection pointer publishes them.
+            site = pool() / row['generation']
+            stage.rename(site)
+        try:
+            probe(exe, context(row, site), self.stop)
             self.commit(row, rows)
+        except BaseException:
+            try:
+                shutil.rmtree(site)
+            except OSError as exc:
+                print(f'PixFlow: 暂缓清理未启用环境 {exc}', file=sys.stderr)
+            raise
 
     def commit(self, row, rows):
         with self.guard:

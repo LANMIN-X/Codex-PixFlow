@@ -234,7 +234,8 @@ function showLibraries(depth=null){
    error:depth?['深度模型未就绪','重试','取消']:['部分资源未更新','重试失败项','稍后更新']
   }
   const [heading,action,secondary]=labels[phase]
-  title.textContent=heading
+  title.dataset.resourcesTitle=heading
+  title.textContent=d.classList.contains('python-open')?'管理内置库':heading
   main.textContent=action
   later.textContent=secondary
   later.hidden=!secondary
