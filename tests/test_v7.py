@@ -86,7 +86,7 @@ class V7(unittest.TestCase):
     z,_=render.mesh_native(tile['raw'],field,tile['box'],(0,0,1),tile['box'],i,grid,tile['extent'])
     self.assertTrue(z.info['nativeValid'].all());self.assertEqual(z.getextrema(),tuple((v,v) for v in true))
  def test_grids_and_portrait_end_to_end(self):
-  cases=[(2,(384,224)),(4,(336,240)),(8,(224,384)),(24,(512,384)),(32,(512,448))]
+  cases=[(2,(384,224)),(4,(336,240)),(8,(224,384)),(16,(440,296)),(24,(512,384)),(32,(512,448))]
   for count,size in cases:
    with self.subTest(count=count),tempfile.TemporaryDirectory() as tmp:
     root=Path(tmp);out=root/'out';out.mkdir();grid,boxes=resolution.split_boxes(size,count)

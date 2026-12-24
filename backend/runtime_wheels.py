@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import ssl
+from http.client import HTTPException
 from urllib.error import URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener, HTTPSHandler
@@ -96,7 +97,7 @@ def fetch(pkg, cache, allow_official, update, stop):
             stop()
             os.replace(part, target)
             return target
-        except (OSError, ValueError, URLError, EOFError) as exc:
+        except (OSError, ValueError, URLError, HTTPException, EOFError) as exc:
             errors.append(f'{label} · {exc}')
     raise ValueError('。'.join(errors))
 
@@ -134,7 +135,7 @@ class Records:
         possible = (self.legacy.get(name), expected)
         return any(pair and len(data) == pair[1] and self.digest(data) == pair[0] for pair in possible)
 
-    def install(self, pkg, dest, source, stop, wheel=False):
+    def install(self, pkg, dest, source, stop, wheel=False, data_dir=None):
         # Read only reviewed members. Global pip RECORDs and launch scripts are never run.
         from contextlib import nullcontext
         project = pkg['name']
@@ -148,6 +149,8 @@ class Records:
                     data = archive.read(name)
                 else:
                     file = source / name
+                    if not file.exists() and data_dir and '.data/data/' in name:
+                        file = data_dir / name.split('.data/data/', 1)[1]
                     if not file.is_file() or file.is_symlink():
                         raise ValueError(f'{project} 缺少 {name}')
                     data = file.read_bytes()

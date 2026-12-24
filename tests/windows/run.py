@@ -14,6 +14,9 @@ with tempfile.TemporaryDirectory(prefix='PixFlow-离线 ') as work:
                       FLOW_CODEX=str(Path(work)/'missing.exe'),
                       PIXFLOW_FIXTURE_PYTHON=sys.executable,
                       PIXFLOW_FIXTURE_EXE=str(source/'dist/fixture.exe'))
+    if os.environ.get('PIXFLOW_FIXTURE_SITE'):
+        from tests.runtime_fixture import setup
+        setup(resources, os.environ['PIXFLOW_FIXTURE_SITE'])
     from tests import test_resolution_partial, test_resolution_archive
     from backend import generation
     assert Path(generation.__file__).resolve().parents[1] == resources

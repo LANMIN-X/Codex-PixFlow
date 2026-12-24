@@ -13,6 +13,7 @@ from urllib.error import HTTPError
 from urllib.request import Request,urlopen
 import zipfile
 
+from tests.runtime_fixture import server_args
 from tests.test_resolution import FAKE_CLI,ROOT,data_url,scene
 
 
@@ -41,7 +42,7 @@ runpy.run_path('server.py',run_name='__main__')"""
                      NO_BROWSER='1',PORT='0',PYTHONPATH=str(ROOT),PYTHONDONTWRITEBYTECODE='1')
 
             def start():
-                proc=subprocess.Popen([sys.executable,'-B','-c',test_server,'--desktop'],env=env,cwd=ROOT,
+                proc=subprocess.Popen(server_args(test_server),env=env,cwd=ROOT,
                     stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
                 url=proc.stdout.readline().decode().strip()
                 self.assertRegex(url,r'^http://127\.0\.0\.1:\d+$')

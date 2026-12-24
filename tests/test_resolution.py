@@ -249,8 +249,13 @@ class Composition(unittest.TestCase):
 
 
 
-FAKE_CLI = '''#!{python}
+FAKE_CLI = '''#!/bin/sh
+""":"
+exec "{python}" -B "$0" "$@"
+":"""
 import hashlib,importlib.util,json,os,pathlib,sys,time,uuid
+if os.environ.get('PIXFLOW_FIXTURE_SITE'):
+    sys.path[:0]=[os.environ['PIXFLOW_FIXTURE_RESOURCES'],os.environ['PIXFLOW_FIXTURE_SITE']]
 from PIL import Image
 fixture=importlib.util.spec_from_file_location('resolution_fixture',{fixture!r})
 f=importlib.util.module_from_spec(fixture)

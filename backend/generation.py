@@ -1927,7 +1927,7 @@ def enqueue(r):
             raise ValueError('画质重建请求无效，仅支持静态图')
         if len(r['refs'])!=1:raise ValueError('画质重建仅支持一张待修复图')
         if 'targetRatio' not in r:raise ValueError('画质重建缺少待修复图的构图比例，请刷新后重试')
-        if not depth_available():raise ValueError('请安装最新版 Mac 应用和 Pillow')
+        if not depth_available():raise ValueError('请在「管理内置库 → Python 环境」配置图像组件')
         levels=r.setdefault('depthLevels',dict(blur=5,outline=5))
         if not isinstance(levels,dict) or levels.keys()!={'blur','outline'} or any(type(v)!=int or not 1<=v<=10 for v in levels.values()):
             raise ValueError('模糊和描边强度须为 1 到 10 的整数')

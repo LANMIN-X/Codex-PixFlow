@@ -14,6 +14,7 @@ from urllib.request import Request,urlopen
 from PIL import ImageChops
 
 from backend import resolution, resolution_archive as archive, resolution_checkpoint
+from tests.runtime_fixture import server_args
 from tests.test_resolution import FAKE_CLI,ROOT,data_url,draw_edit,scene
 
 def digest(data):return hashlib.sha256(data).hexdigest()
@@ -79,7 +80,7 @@ class TileArchive(unittest.TestCase):
             p=dict(prompt='离线16块归档',alpha=False,refs=[data_url(source)],resolution=dict(tiles=16,neighborGuide=True))
 
             def start():
-                server=subprocess.Popen([sys.executable,'-B','server.py','--desktop'],
+                server=subprocess.Popen(server_args(),
                     cwd=ROOT,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
                 url=server.stdout.readline().decode().strip()
                 self.assertRegex(url,r'^http://127\.0\.0\.1:\d+$')

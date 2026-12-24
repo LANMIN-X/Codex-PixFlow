@@ -19,12 +19,16 @@ CONTEXT = None
 
 def info():
     machine = sysconfig.get_platform() if os.name == 'nt' else platform.machine()
+    venv = Path(sys.executable).parent.parent
+    sites = []
+    if (venv / 'pyvenv.cfg').is_file():
+        sites.append(str(venv / ('Lib/site-packages' if os.name == 'nt' else 'lib/python3.13/site-packages')))
     return dict(executable=sys.executable, version=platform.python_version(), arch=machine,
                 abi=sys.implementation.cache_tag, bits=struct.calcsize('P') * 8,
                 compatible=(sys.implementation.name == 'cpython' and sys.version_info[:2] == (3, 13)
                             and not sysconfig.get_config_var('Py_GIL_DISABLED')
                             and struct.calcsize('P') == 8 and machine in ('win-amd64', 'arm64')),
-                sites=list(dict.fromkeys([sysconfig.get_path('purelib'), sysconfig.get_path('platlib'),
+                dataPath=sysconfig.get_path('data'), sites=list(dict.fromkeys([*sites, sysconfig.get_path('purelib'), sysconfig.get_path('platlib'),
                                           str(Path(sys.executable).parent / 'packages')])))
 
 
@@ -62,7 +66,7 @@ def offline_stitch():
             # Use actual crops as the already-returned local tiles.
             tiles.append(dict(record(frame, f'{i}.png'), row=1, column=i + 1,
                               inputFrameOrigin=[box[0] - crop[0], box[1] - crop[1]],
-                              inputFrameSize=frame.size, returnedSize=frame.size))
+                              inputFrameSize=list(frame.size), returnedSize=list(frame.size)))
         result = run(dict(grid=grid, tiles=tiles, source=source, focusProtection=False), root, out)
         with Image.open(out / 'full.png') as final:
             final.load()

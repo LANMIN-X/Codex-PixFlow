@@ -99,10 +99,11 @@ function mountPythonEnvironment(dialog){
   if(submitting)return
   submitting=true
   if(state)render(state)
+  let issue=''
   try{render(await api('python/start',{action,mode:mode(),path:path.value.trim(),
     legacy:get('.runtime-legacy').value.trim(),official:get('.runtime-official').checked}))}
-  catch(e){msg.textContent=e.message}
-  finally{submitting=false;if(state)render(state);refresh()}
+  catch(e){issue=e.message}
+  finally{submitting=false;if(state)render(state);if(issue)msg.textContent=issue;else refresh()}
  }
  get('.runtime-install').onclick=()=>start('install')
  get('.runtime-check').onclick=()=>start('check')

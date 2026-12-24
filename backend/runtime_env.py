@@ -335,7 +335,8 @@ class Manager:
                             note = '版本冲突 · ' + ', '.join(versions)
                         continue
                     try:
-                        records.install(pkg, stage, src, self.stop)
+                        records.install(pkg, stage, src, self.stop, data_dir=(
+                            Path(info['dataPath']) if str(src) in info['sites'] else None))
                     except (ValueError, OSError) as exc:
                         note = '文件冲突 · ' + str(exc)
                         continue
@@ -401,6 +402,13 @@ def launch():
                 line = proc.stdout.readline()
                 if not re.fullmatch(rb'http://127\.0\.0\.1:[0-9]+\r?\n', line):
                     raise ValueError(f'Python 服务启动失败（{proc.wait()}）')
+                if failures and rows:
+                    try:
+                        with exclusive():
+                            if selections() == rows:
+                                save_selections([row] if row else [])
+                    except (OSError, ValueError) as exc:
+                        print(f'PixFlow: {exc}', file=sys.stderr)
                 sys.stdout.buffer.write(line)
                 sys.stdout.buffer.flush()
                 return proc.wait()
