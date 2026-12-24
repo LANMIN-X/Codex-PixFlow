@@ -1883,13 +1883,16 @@ assert.equal(box.children[0].dataset.id,'84')
 assert.equal(box.onscroll,null)
 `)
 
-eval(js.slice(js.indexOf('function quotaMarkup'),js.indexOf('function renderAccount'))+js.slice(js.indexOf('function windowLabel'),js.indexOf('let accountRequest'))+js.slice(js.indexOf('function showTokens'),js.indexOf('function isGif'))+`
+eval(js.slice(js.indexOf('function progressMarkup'),js.indexOf('function renderAccount'))+js.slice(js.indexOf('function windowLabel'),js.indexOf('let accountRequest'))+js.slice(js.indexOf('function showTokens'),js.indexOf('function isGif'))+`
+const esc=htmlEscape
+assert.match(progressMarkup('下载'),/role="progressbar".*hidden/)
+assert.match(progressMarkup('下载',120),/aria-valuenow="100"/)
 const weekly={minutes:10080,remaining:80},fiveHours={minutes:300,remaining:0}
 assert.equal(quotaSummary([weekly]),'每周限额：80%')
 assert.equal(quotaSummary([fiveHours,weekly]),'5 小时限额：0% · 每周限额：80%')
 assert.equal(quotaSummary([fiveHours]),'5 小时限额：0%')
 assert.equal(quotaSummary([]),'额度暂不可用')
-assert.match(quotaMarkup({minutes:10080,remaining:0}),/7 天额度.*剩余 0%.*value="0"/)
+assert.match(quotaMarkup({minutes:10080,remaining:0}),/7 天额度.*剩余 0%.*aria-valuenow="0"/)
 assert.match(quotaMarkup({minutes:300,remaining:75,resetsAt:123}),/5 小时额度.*剩余 75%.*重置/)
 const el={},$=()=>el,runningTab=null,active={attempts:[]},jobs=[{state:'done'}]
 showTokens()

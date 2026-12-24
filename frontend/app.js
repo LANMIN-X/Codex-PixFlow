@@ -500,9 +500,11 @@ document.addEventListener('basecoat:popover',e=>{
  const root=e.detail.source
  if(!root.matches('.select'))return
  const pop=root.querySelector('[data-popover]'),r=root.querySelector('button').getBoundingClientRect()
- const width=Math.min(innerWidth-16,Math.max(r.width,156))
+ const compact=root.id==='historyState'||root.closest('.api-model-options')
+ const width=Math.min(innerWidth-16,Math.max(r.width,compact?112:156))
+ const left=root.id==='historyState'?r.right-width:r.left
  const below=innerHeight-r.bottom,above=r.top,up=below<280&&above>below
- Object.assign(pop.style,{width:width+'px',left:Math.max(8,Math.min(r.left,innerWidth-width-8))+'px',
+ Object.assign(pop.style,{width:width+'px',left:Math.max(8,Math.min(left,innerWidth-width-8))+'px',
   top:up?'auto':r.bottom+5+'px',bottom:up?innerHeight-r.top+5+'px':'auto'})
  pop.firstElementChild.style.maxHeight=Math.min(320,(up?above:below)-24)+'px'
  pop.showPopover()
@@ -892,7 +894,39 @@ function syncPreviewImages(graph,changed){
  }
  graph.ns.filter(n=>n.k=='view').forEach(syncPreview)
 }
+function bindNumberSteps(root){
+ for(const input of root.querySelectorAll('input[type=number]')){
+  if(input.closest('.number-field'))continue
+  const wrap=document.createElement('span')
+  wrap.className='number-field'
+  input.before(wrap)
+  wrap.append(input)
+  for(const up of [true,false]){
+   const step=document.createElement('button')
+   step.type='button'
+   step.tabIndex=-1
+   step.setAttribute('aria-label',up?'增加':'减少')
+   step.onpointerdown=e=>e.preventDefault()
+   step.onclick=e=>{
+    e.preventDefault()
+    if(input.disabled||input.readOnly)return
+    input.focus({preventScroll:true})
+    const previous=input.value
+    if(up)input.stepUp()
+    else input.stepDown()
+    if(previous===input.value)return
+    for(const type of ['input','change'])input.dispatchEvent(new Event(type,{bubbles:true}))
+   }
+   wrap.append(step)
+  }
+ }
+}
+function paintDepthRange(input){
+ input.style.setProperty('--level',100*(input.value-input.min)/(input.max-input.min)+'%')
+}
 function bindCards(root){
+ bindNumberSteps(root)
+ root.querySelectorAll('input[data-depth]').forEach(paintDepthRange)
  refreshCollections(root)
  for(const resume of root.querySelectorAll('.resolution-continue')){
   const generate=resume.parentElement.querySelector('button.generate[data-act=generate]')
@@ -2230,6 +2264,7 @@ function setNodeField(n,key,value,feedback){
 main.oninput=e=>{
  const t=e.target,k=t.dataset.key
  if(t.dataset.depth){
+  paintDepthRange(t)
   const n=get(t)
   if(!t.dataset.changing){log();t.dataset.changing='1'}
   n.depthLevels={...n.depthLevels,[t.dataset.depth]:+t.value}
@@ -3720,11 +3755,28 @@ function connection(label,online,description,info){
   else $('.model-settings').replaceChildren()
  }
 }
+// One progress track for quotas, library transfers and the Python installer.
+// An unknown total is distinct from a known transfer at zero.
+function progressMarkup(label,value=null){
+ const percent=value==null?null:Math.max(0,Math.min(100,Number(value)||0))
+ return '<span class="flow-progress" role="progressbar" aria-label="'+esc(label)+'"'+
+  (percent==null?' hidden':' aria-valuenow="'+percent+'" style="--fill:'+percent+'%"')+'></span>'
+}
+function setProgress(bar,value){
+ if(value==null){
+  bar.removeAttribute('aria-valuenow')
+  bar.style.removeProperty('--fill')
+ }else{
+  const percent=Math.max(0,Math.min(100,Number(value)||0))
+  bar.setAttribute('aria-valuenow',Math.floor(percent))
+  bar.style.setProperty('--fill',percent+'%')
+ }
+}
 function quotaMarkup(w){
  const label=windowLabel(w.minutes)
  const reset=w.resetsAt?new Date(w.resetsAt*1000).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}):''
  return '<div class="quota"><div>'+label+'额度<strong>剩余 '+w.remaining+'%</strong></div>'+
-  '<progress aria-label="'+label+'剩余额度" max="100" value="'+w.remaining+'"></progress>'+
+  progressMarkup(label+'剩余额度',w.remaining)+
   (reset?'<span>'+reset+' 重置</span>':'')+'</div>'
 }
 function renderAccount(){
@@ -5632,42 +5684,45 @@ async function renderApiForm(box){
  if(!box.isConnected)return
  const qualities=[['auto','自动'],['low','低'],['medium','中'],['high','高'],['xhigh','超高'],['max','最高']]
  const strengths=['','none','minimal','low','medium','high','xhigh']
- const picker=(label,field)=>'<label>'+label+'<select class="input" aria-label="'+label+'" data-api-pick="'+field+'" hidden></select>'+
-  '<input class="input" name="'+field+'" autocomplete="off" spellcheck="false" placeholder="填写模型 ID"></label>'
+ const picker=(label,field)=>'<div class="api-field">'+label+'<div data-api-pick="'+field+'"></div>'+
+  '<input class="input" aria-label="'+label+'" name="'+field+'" autocomplete="off" spellcheck="false" placeholder="填写模型 ID"></div>'
+ const setting=(label,field)=>'<div class="api-field">'+label+'<div data-api-pick="'+field+'"></div>'+
+  '<input type="hidden" name="'+field+'"></div>'
  box.innerHTML='<div id="api-health" class="api-health" role="status"></div><form class="image-api-form"><label>Base URL'+
   '<input class="input" name="baseUrl" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://api.openai.com/v1"></label>'+
   '<div class="api-key-row"><div class="api-key-title"><label for="image-api-key">API Key</label>'+
   '<button class="btn" type="button" data-variant="ghost" data-clear-key>移除 Key</button></div>'+
   '<input class="input" id="image-api-key" name="key" type="password" autocomplete="off" spellcheck="false"></div>'+
   picker('调度模型','textModel')+picker('生图模型','model')+
-  '<div class="api-model-options"><label>推理强度<select class="input" name="effort">'+strengths.map(v=>'<option value="'+v+'">'+(v||'默认')+'</option>').join('')+'</select></label>'+
-  '<label>画质<select class="input" name="quality">'+qualities.map(([v,l])=>'<option value="'+v+'">'+l+'</option>').join('')+'</select></label></div>'+
+  '<div class="api-model-options">'+setting('推理强度','effort')+setting('画质','quality')+'</div>'+
   '<div class="image-api-controls"><button class="btn" type="button" data-variant="secondary" data-test-api>刷新模型</button>'+
   '<button class="btn" type="submit">保存</button></div>'+
   '<div class="image-api-controls api-trial"><button class="btn" type="button" data-variant="ghost" data-trial-api>试生成 1 张（计费）</button></div><p role="status" class="api-form-status"></p></form>'
  const form=box.querySelector('form'),{baseUrl,key,model,quality,textModel,effort}=form.elements
  const status=form.querySelector('[role=status]'),test=form.querySelector('[data-test-api]'),clear=form.querySelector('[data-clear-key]')
  const card=box.querySelector('#api-health'),trial=form.querySelector('[data-trial-api]')
- const controls=[...form.querySelectorAll('button')]
+ const lockControls=busy=>form.querySelectorAll('button').forEach(button=>button.disabled=busy)
  const imageLike=id=>/(image|dall.?e|flux|seedream|stable.diffusion|sdxl|ideogram|imagen|recraft)/i.test(id)
+ function choose(input,label,items,value,onChange){
+  const slot=form.querySelector('[data-api-pick="'+input.name+'"]')
+  if(!items.length){slot.replaceChildren();slot.hidden=true;return}
+  const labels=new Map(items)
+  slot.hidden=false
+  slot.innerHTML=dropdown(label,value,options(value,[...labels.keys()],v=>labels.get(v)),'',labels.get(value))
+  slot.firstElementChild.onchange=e=>onChange(e.detail.value)
+ }
  function fillPickers(profile){
   const models=profile?.health?.connection?.models||[]
-  for(const [input,items] of [[model,models.slice().sort((a,b)=>Number(imageLike(b))-Number(imageLike(a))||a.localeCompare(b))],
-   [textModel,models.slice().sort((a,b)=>Number(imageLike(a))-Number(imageLike(b))||a.localeCompare(b))]]){
-   const select=form.querySelector('[data-api-pick="'+input.name+'"]')
+  for(const [input,label,items] of [[model,'生图模型',models.slice().sort((a,b)=>Number(imageLike(b))-Number(imageLike(a))||a.localeCompare(b))],
+   [textModel,'调度模型',models.slice().sort((a,b)=>Number(imageLike(a))-Number(imageLike(b))||a.localeCompare(b))]]){
    const known=items.includes(input.value)
-   select.hidden=!items.length
-   select.innerHTML='<option value="">选择模型</option>'+items.map(m=>'<option value="'+esc(m)+'">'+esc(m)+'</option>').join('')+
-    '<option value="__custom__">手动填写</option>'
-   select.value=known?input.value:input.value?'__custom__':''
    input.hidden=items.length>0&&(known||!input.value)
-   if(!input.value&&!items.length)input.hidden=false
-   select.onchange=()=>{
-    const custom=select.value==='__custom__'
-    input.hidden=!custom
-    if(custom)input.focus()
-    else input.value=select.value
-   }
+   choose(input,label,items.length?[['','选择模型'],...items.map(id=>[id,id]),['__custom__','手动填写']]:[],
+    known?input.value:input.value?'__custom__':'',value=>{
+     input.hidden=value!=='__custom__'
+     if(input.hidden)input.value=value
+     else queueMicrotask(()=>input.focus())
+    })
   }
  }
  let selected
@@ -5684,6 +5739,8 @@ async function renderApiForm(box){
   textModel.value=saved?.textModel||''
   effort.value=saved?.effort||''
   quality.value=saved?.quality||'auto'
+  choose(effort,'推理强度',strengths.map(v=>[v,v||'默认']),effort.value,v=>effort.value=v)
+  choose(quality,'画质',qualities,quality.value,v=>quality.value=v)
   fillPickers(saved)
   clear.disabled=!saved?.configured
   status.textContent=''
@@ -5700,7 +5757,7 @@ async function renderApiForm(box){
  }
  const action=async kind=>{
   if(normalizeApiField(baseUrl.value)!==selected)update()
-  controls.forEach(b=>b.disabled=true)
+  lockControls(true)
   status.textContent=kind==='test'?'正在刷新模型…':'正在保存…'
   try{
    if(kind==='test'){
@@ -5718,7 +5775,7 @@ async function renderApiForm(box){
   }catch(err){status.textContent=err.message}
   finally{
    if(kind==='test')try{settings=await readApiSettings();fillPickers(settings.profiles[selected])}catch{}
-   controls.forEach(b=>b.disabled=false)
+   lockControls(false)
    clear.disabled=!settings.profiles[selected]?.configured
   }
  }
@@ -5728,7 +5785,7 @@ async function renderApiForm(box){
    if(!profile.model)throw Error('先选择生图模型。')
    const provider=settings.baseUrl?new URL(settings.baseUrl).host:'OpenAI 官方'
    if(!await ask('用 '+provider+' 的 '+profile.model+' 生成一张测试图。会产生一次实际 API 调用并按服务商计费。','确认试生成'))return
-   controls.forEach(b=>b.disabled=true)
+   lockControls(true)
    status.textContent='正在提交试生图…'
    const item=await tryApiImage(profile,message=>{status.textContent=message})
    status.textContent='试生图成功，图片已保存到生成历史。'
@@ -5742,12 +5799,12 @@ async function renderApiForm(box){
   }catch(err){status.textContent=err.message}
   finally{
    try{settings=await readApiSettings()}catch{}
-   controls.forEach(b=>b.disabled=false)
+   lockControls(false)
    clear.disabled=!settings.profiles[selected]?.configured
   }
  }
  form.onsubmit=e=>{e.preventDefault();action('save')}
- test.onclick=()=>{if(form.reportValidity())action('test')}
+ test.onclick=()=>{if(form.checkValidity())action('test')}
  clear.onclick=async()=>{
   if(await ask('只移除当前 API 地址的 Key，不会影响其他地址。','移除 Key'))action('clear')
  }
@@ -5896,7 +5953,7 @@ function show(key,preserveCenter=true){
  }
  if(key==='history'){
   html('<div class="history-tools"><input id="historySearch" class="input" type="search" aria-label="搜索生成历史" placeholder="工作流、提示词或文件">'+
-   '<select id="historyState" class="input" aria-label="任务状态"><option value="">全部</option><option value="done">完成</option><option value="error">失败</option><option value="cancel">已取消</option></select></div>')
+   dropdown('任务状态','',options('',['','done','error','cancel'],v=>({'':'全部',done:'完成',error:'失败',cancel:'已取消'})[v]),'id="historyState"','全部')+'</div>')
   $('#historySearch').oninput=$('#historyState').onchange=()=>{
    const box=$('#list')
    box.scrollTop=0

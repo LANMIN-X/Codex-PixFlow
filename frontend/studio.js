@@ -20,20 +20,27 @@ function openColorEditor(button){
  const editor=root.querySelector('.colorEditor')
  for(const tile of root.querySelectorAll('[data-color-index]'))tile.classList.toggle('editing',tile===button)
  editor.hidden=false
- editor.innerHTML='<span></span><input type="color" aria-label="选取颜色"><input class="input" aria-label="HEX 色值" maxlength="7" spellcheck="false">'
- const picker=editor.querySelector('[type=color]'),field=editor.querySelector('.input')
+ editor.innerHTML='<span></span><input class="input" aria-label="HEX 色值" maxlength="7" spellcheck="false">'+
+  ['红','绿','蓝'].map((label,i)=>'<label>'+'RGB'[i]+'<input type="range" aria-label="'+label+'色通道" min="0" max="255"><output></output></label>').join('')
+ const field=editor.querySelector('.input'),channels=[...editor.querySelectorAll('[type=range]')]
  editor.querySelector('span').textContent=name
- picker.value=field.value=hex
- function update(value){
-  if(!/^#?[0-9a-f]{6}$/i.test(value))return
-  const color='#'+value.slice(-6).toUpperCase()
+ function preview(color){
+  const rgb=color.slice(1).match(/../g).map(v=>parseInt(v,16))
+  field.value=color
+  button.style.background=color
+  channels.forEach((slider,i)=>{
+   const stop=v=>'rgb('+rgb.map((c,k)=>i===k?v:c).join(',')+')'
+   slider.style.setProperty('--track','linear-gradient(to right,'+stop(0)+','+stop(255)+')')
+   slider.value=slider.nextElementSibling.value=rgb[i]
+  })
+ }
+ function commit(){
+  const color=field.value
   if(color===palette(n.text)[index].hex)return
   const next=editColor(n.text,index,color)
   log()
   n.text=next
   root.querySelector('textarea').value=next
-  picker.value=field.value=color
-  button.style.background=color
   button.title=name+' '+color
   button.setAttribute('aria-label',button.title)
   refreshCollections(root)
@@ -43,17 +50,18 @@ function openColorEditor(button){
  field.onchange=()=>{
   if(!/^#?[0-9a-f]{6}$/i.test(field.value)){
    toast('请输入六位 HEX 色值，例如 #35A7FF')
-   field.value=picker.value.toUpperCase()
+   preview(palette(n.text)[index].hex)
    return
   }
-  update(field.value)
+  preview('#'+field.value.slice(-6).toUpperCase())
+  commit()
  }
  field.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();field.blur()}}
- picker.oninput=()=>{
-  button.style.background=picker.value
-  field.value=picker.value.toUpperCase()
+ for(const slider of channels){
+  slider.oninput=()=>preview('#'+channels.map(c=>Number(c.value).toString(16).padStart(2,'0')).join('').toUpperCase())
+  slider.onchange=commit
  }
- picker.onchange=()=>update(picker.value)
+ preview(hex)
  field.select()
  lines()
 }
@@ -458,8 +466,9 @@ async function editor(src,nodeToEdit,library,saved=nodeToEdit?.edit){
  <label>整体要求<textarea class="textarea" rows="2" id="editNote" placeholder="整张图的调整方向（选填）"></textarea></label></section>
  <div class="markGroup"><div class="markHeading"><h2>局部标注</h2><button data-do="clear">清除全部</button></div><div class="editList"></div></div>
  </div></div>`,library?.page)
+ bindNumberSteps(page)
  const q=s=>page.querySelector(s),field=k=>q('[data-num="'+k+'"]')
- const number=k=>{const el=field(k);if(!el.value||!el.checkValidity())throw Error('请检查'+el.parentNode.textContent);return +el.value}
+ const number=k=>{const el=field(k);if(!el.value||!el.checkValidity())throw Error('请检查'+el.closest('label').textContent);return +el.value}
  const marks=q('.marks'),pen=marks.getContext('2d')
  let w=original.width,h=original.height,box={x:0,y:0,w,h}
  let pane='layout',tool='brush',gesture,draft,items=[]
@@ -602,7 +611,7 @@ async function editor(src,nodeToEdit,library,saved=nodeToEdit?.edit){
  marks.onpointerdown=e=>{
   if(pane!=='paint'||gesture||e.button!==0)return
   const [x,y]=point(e)
-  if(tool==='brush'&&!field('size').reportValidity())return
+  if(tool==='brush'&&!field('size').checkValidity()){q('[role=status]').textContent='请检查笔刷大小';field('size').focus();return}
   marks.setPointerCapture(e.pointerId)
   gesture={id:e.pointerId}
   snapshot()

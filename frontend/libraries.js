@@ -138,17 +138,17 @@ function showLibraries(depth=null){
  let pending=missingLibraries()
  function item(name,label,symbol,desc){
   const row=document.createElement('label')
-  row.className='setup-item download-fill'
+  row.className='setup-item'
   row.innerHTML='<span class="setup-icon">'+icon(symbol)+'</span><span class="setup-info"><strong>'+label+
    '</strong><small></small></span><span class="setup-status"><span></span><small></small></span>'+
-   '<progress max="100" aria-label="'+label+'下载进度" hidden></progress>'
+   progressMarkup(label+'下载进度')
   find('.setup-list').append(row)
   const input=document.createElement('input')
   input.type='checkbox'
   input.setAttribute('aria-label',label)
   input.onchange=render
   row.querySelector('.setup-info small').textContent=desc
-  const entry={name,label,row,input,bar:row.querySelector('progress'),bytes:0,done:0,status:'',complete:false}
+  const entry={name,label,row,input,bar:row.querySelector('.flow-progress'),bytes:0,done:0,status:'',complete:false}
   configure(entry)
   return entry
  }
@@ -262,12 +262,9 @@ function showLibraries(depth=null){
    const active=i===transfer
    i.row.classList.toggle('downloading',active&&phase==='running'&&!stopping)
    i.row.classList.toggle('complete',i.complete)
-   i.row.classList.toggle('indeterminate',active&&!i.bytes&&!i.count)
    if(i.name==='catalog'&&active)i.row.querySelector('.setup-info small').textContent=i.count?'缓存预览图 '+i.images+' / '+i.count:i.stage||'正在连接…'
-   i.row.style.setProperty('--progress',(active||i.complete?value:0)+'%')
    i.bar.hidden=!active
-   if(i.bytes||i.count)i.bar.value=value
-   else i.bar.removeAttribute('value')
+   if(active)setProgress(i.bar,i.bytes||i.count?value:null)
    i.row.classList.toggle('failed',!!i.error)
    const size=i.row.querySelector('.setup-status span'),status=i.row.querySelector('.setup-status small')
    size.textContent=(!ready&&!checked)||ready&&i.input.disabled&&i.status?'':i.bytes?formatBytes(i.bytes):i.name==='catalog'?(active?formatBytes(i.done):'含预览图'):'—'

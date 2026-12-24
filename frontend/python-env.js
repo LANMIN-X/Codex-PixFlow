@@ -24,7 +24,7 @@ function mountPythonEnvironment(dialog){
  <label><input name="runtime-mode" value="system" type="radio">使用系统 Python</label></div>
  <div class="runtime-card">
  <strong class="runtime-current" role="status"></strong><small class="runtime-version"></small>
- <progress aria-label="下载进度" hidden></progress>
+ ${progressMarkup('下载进度')}
  <p class="runtime-message" hidden></p></div>
  <div class="runtime-buttons"><button class="btn runtime-cancel" hidden>取消</button>
  <button class="btn primary runtime-install" disabled>下载依赖</button></div>`
@@ -49,10 +49,9 @@ function mountPythonEnvironment(dialog){
   const info=s.interpreter||s.selected||s.bundled
   const arch=info?.arch==='win-amd64'?'x64':'ARM64'
   get('small').textContent=info?.version?'Python '+info.version+' · '+arch:''
-  const progress=get('progress')
+  const progress=get('.flow-progress')
   progress.hidden=!busy
-  if(s.total){progress.max=s.total;progress.value=s.done}
-  else progress.removeAttribute('value')
+  if(busy)setProgress(progress,s.total?s.done*100/s.total:null)
   lock(busy)
   cancel.hidden=!busy
   cancel.disabled=!busy
