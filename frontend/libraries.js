@@ -117,6 +117,10 @@ async function ensureDepthModel(){
  if(!info.available)await requireImageEnvironment()
  if(!info.available)throw Error(windowsDesktop?'画质重建需要可用的桌面版深度组件':'画质重建需要图像组件，请到「管理内置库 → Python 环境」配置')
  if(info.cached)return true
+ if(windowsDesktop){
+  openPythonEnvironment()
+  throw Error('请在「Python 环境」中补齐画质重建组件。')
+ }
  return showLibraries(info)
 }
 
@@ -201,8 +205,8 @@ function showLibraries(depth=null){
   item('catalog','风格预设','style',catalogUpdate?'提示词和预览图可热更新':missingImages?'待补齐 '+missingImages+' 张预览图':presets.length?presets.length+' 项预设与案例':'提示词、案例和预览图'),
   item('workflows','工作流库','nodes',workflowUpdate?'可热更新，无需重启':templates.length?templates.length+' 个工作流模板':'可直接使用的工作流模板'),
  ]
- const model=item('depth','深度模型','layers','')
- items.push(model)
+ const model=windowsDesktop&&!depth?null:item('depth','深度模型','layers','')
+ if(model)items.push(model)
  // First launch can display the local list before the online check returns.
  if(libraryCheck&&!depth)libraryCheck.then(()=>{
   if(!d.open||phase!=='ready')return
@@ -220,7 +224,7 @@ function showLibraries(depth=null){
   const ready=phase==='ready',busy=phase==='running'||phase==='paused'
   const chosen=selected()
   const viewing=ready&&!pending.length&&!chosen.length
-  const installed=viewing&&model.cached
+  const installed=viewing&&(!model||model.cached)
   const bytes=chosen.reduce((sum,i)=>sum+i.bytes,0)
   const done=chosen.reduce((sum,i)=>sum+i.done,0)
   const known=chosen.every(i=>i.bytes>0)

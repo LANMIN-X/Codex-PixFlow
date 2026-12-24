@@ -53,6 +53,39 @@ def cached():
         return False
 
 
+def install_windows(progress, stop):
+    """Resume the pinned ONNX download. Only this model may follow CDN redirects."""
+    from urllib.parse import urlsplit
+    from urllib.request import HTTPRedirectHandler
+    from .runtime_wheels import transfer
+    from .windows_depth import FILE
+
+    class ModelRedirect(HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            url = urlsplit(newurl)
+            if url.scheme != 'https' or not any(url.hostname == host or (url.hostname or '').endswith('.' + host)
+                                                 for host in ('huggingface.co', 'hf.co', 'hf-mirror.com')):
+                raise ValueError('深度模型重定向地址无效')
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+    size, digest = FILES[FILE]
+    MODEL.mkdir(parents=True, exist_ok=True)
+    part = MODEL / (FILE + '.part')
+    if MODEL.is_symlink() or MODEL.is_junction() or part.is_symlink():
+        raise ValueError('深度模型目录无效')
+    for source in (SOURCE, SOURCE.replace('https://huggingface.co/', 'https://hf-mirror.com/')):
+        stop()
+        try:
+            transfer(source + FILE, part, dict(size=size, sha256=digest), progress, stop, redirects=ModelRedirect())
+        except (OSError, HTTPException, EOFError, ValueError) as exc:
+            error = exc
+            continue
+        stop()
+        os.replace(part, MODEL / FILE)
+        return
+    raise ValueError('画质重建组件下载失败，请检查网络后重试') from error
+
+
 def prepare(tool, progress):
     # Library updates are serialized by library_update.update.
     if cached():

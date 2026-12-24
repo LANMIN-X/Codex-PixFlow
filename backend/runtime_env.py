@@ -15,6 +15,7 @@ import time
 import uuid
 
 from . import runtime_entry as entry
+from . import depth_model
 from .runtime_wheels import Cancelled, DIRECTORY, Records, fetch
 
 ROOT = entry.ROOT
@@ -255,6 +256,8 @@ class Manager:
                       startupError=os.environ.get('PIXF_STARTUP_ERROR', ''),
                       lock=lock_id(), platform=PLATFORM, bundled=entry.info() if not running.get('site') else None,
                       supported=BUNDLED.is_file(), required=load_lock()['packages'])
+        if os.name == 'nt' and running.get('site') and result['phase'] != 'working':
+            result['depthMissing'] = not depth_model.cached()
         return result
 
     def package(self, name, state):
@@ -269,7 +272,7 @@ class Manager:
 
     def start(self, request):
         if (not isinstance(request, dict) or request.keys() - {'action','mode','path','legacy','official'}
-                or request.get('action') not in ('check','install','rollback')
+                or request.get('action') not in ('check','install','rollback','depth')
                 or request.get('mode') not in ('builtin','system')
                 or type(request.get('official', False)) is not bool):
             raise ValueError('Python 环境请求参数无效')
@@ -288,6 +291,14 @@ class Manager:
         try:
             with exclusive():
                 self.started = started
+                if request['action'] == 'depth':
+                    if os.name != 'nt' or not (entry.CONTEXT or {}).get('site'):
+                        raise ValueError('请先配置图像环境')
+                    self.update(mode=entry.CONTEXT['mode'], downloading=True, total=depth_model.TOTAL)
+                    if not depth_model.cached():
+                        self.download_model(0)
+                    self.update(phase='ready', downloading=False, detail='画质重建组件已就绪')
+                    return
                 auto = request['mode'] == 'system' and not request.get('path') and request['action'] != 'rollback'
                 if auto:
                     found = next((r for r in discover() if r['compatible']), None)
@@ -311,6 +322,18 @@ class Manager:
             self.update(phase='error', detail=str(exc) or type(exc).__name__)
         finally:
             self.update(seconds=round(time.monotonic() - started, 2))
+
+    def download_model(self, offset):
+        self.update(downloading=True, detail='正在下载画质重建组件')
+        high = 0
+
+        def progress(done):
+            nonlocal high
+            high = max(high, done)
+            self.update(done=offset + high)
+
+        depth_model.install_windows(progress, self.stop)
+        self.update(done=offset + depth_model.TOTAL)
 
     def prepare(self, request):
         pool().mkdir(parents=True, exist_ok=True)
@@ -416,6 +439,9 @@ class Manager:
             transfer_size = 0 if checking else sum(p['size'] for p in downloads)
             total = transfer_size + sum(size for pkg in downloads
                                         for _, size in records.files[pkg['name']].values())
+            need_model = os.name == 'nt' and not checking and not depth_model.cached()
+            if need_model:
+                total += depth_model.TOTAL
             completed = 0
             high_water = 0
             self.update(done=0, total=total, testing=False)
@@ -446,6 +472,16 @@ class Manager:
                 if not checking:
                     completed += pkg['size']
                     self.update(done=completed)
+            if need_model:
+                try:
+                    self.download_model(completed)
+                    completed += depth_model.TOTAL
+                except (OSError, ValueError) as exc:
+                    # Keep verified Python wheels usable when only the model is offline.
+                    received = self.state['done'] - completed
+                    total -= depth_model.TOTAL - received
+                    completed += received
+                    self.update(total=total, modelError=str(exc))
             self.update(downloading=False, unpacking=True, detail='正在安装依赖')
             for pkg, wheel in wheels:
                 records.install(pkg, stage, wheel, self.stop, wheel=True, on_write=written)

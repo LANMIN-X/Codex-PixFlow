@@ -38,10 +38,10 @@ class SameHost(HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def transfer(url, part, pkg, progress, stop):
+def transfer(url, part, pkg, progress, stop, *, redirects=None):
     context = ssl.create_default_context()
     context.load_verify_locations(cafile=str(DIRECTORY / 'roots.pem'))
-    opener = build_opener(SameHost(), HTTPSHandler(context=context))
+    opener = build_opener(redirects or SameHost(), HTTPSHandler(context=context))
     size = pkg['size']
     offset = part.stat().st_size if part.exists() else 0
     if offset == size and sha(part) == pkg['sha256']:
@@ -76,7 +76,7 @@ def transfer(url, part, pkg, progress, stop):
         raise ValueError('下载中断，已保留续传文件')
     if sha(part) != pkg['sha256']:
         part.unlink()
-        raise ValueError('wheel 的 SHA-256 不匹配')
+        raise ValueError('下载文件的 SHA-256 不匹配')
 
 
 def fetch(pkg, cache, allow_official, update, stop):

@@ -43,7 +43,8 @@ function mountPythonEnvironment(dialog){
  function render(s){
   state=s
   const busy=s.phase==='working',failed=['error','cancelled'].includes(s.phase)
-  const ready=!!s.running?.site&&!s.restart&&!failed&&!busy
+  const incomplete=windowsDesktop&&s.depthMissing&&s.running?.site&&!s.restart
+  const ready=!!s.running?.site&&!s.restart&&!failed&&!busy&&!incomplete
   const choice=s.mode||s.requested||s.selected?.mode||'builtin'
   get('[value="'+choice+'"]').checked=true
   fallback=fallback||s.fallback
@@ -58,15 +59,17 @@ function mountPythonEnvironment(dialog){
   cancel.disabled=!busy
   main.hidden=busy
   main.onclick=ready?()=>dialog.close():submit
-  main.textContent=ready?'完成':failed?'重试':s.restart?'立即启用':'下载依赖'
+  main.textContent=ready?'完成':incomplete?'补齐依赖':failed?'重试':s.restart?'立即启用':'下载依赖'
   head.textContent=busy?(s.testing?'正在应用图像组件…':s.total?
      (s.unpacking?'正在安装依赖':'正在下载依赖')+' · '+percent+'%':'正在检查环境…'):
+    incomplete?(failed?'画质重建组件未下载完成':'画质重建组件待下载'):
     failed?(s.phase==='cancelled'?'下载已取消':s.downloading?'下载失败，请检查网络后重试':'检查未通过，请重试'):
     s.restart?'依赖已就绪':ready?'图像功能已就绪':'下载依赖后即可使用图像功能'
   const hints=[]
   if(fallback||s.startupError&&ready&&choice==='builtin')hints.push('系统 Python 不可用，已切换到内置 Python。')
   else if(s.startupError&&!ready)hints.push('上次使用的环境已失效，将自动修复。')
-  if(s.phase==='missing'&&Object.values(s.packages).some(v=>v.includes('冲突')))hints.push('部分依赖版本不匹配，将自动修复。')
+  if(incomplete&&!busy)hints.push('其他图像功能可正常使用，补齐后即可使用画质重建。')
+  else if(s.phase==='missing'&&Object.values(s.packages).some(v=>v.includes('冲突')))hints.push('部分依赖版本不匹配，将自动修复。')
   else if(failed&&s.running?.site)hints.push('原来的环境仍可使用。')
   note(hints.join(' '))
  }
@@ -113,7 +116,10 @@ function mountPythonEnvironment(dialog){
   }finally{pending=false}
  }
  for(const input of panel.querySelectorAll('input'))input.onchange=()=>{fallback=false;refresh('check')}
- function submit(){refresh(state?.restart?'':'install')}
+ function submit(){
+  const repair=state?.depthMissing&&state.running?.site&&!state.restart
+  refresh(state?.restart?'':repair?'depth':'install')
+ }
  cancel.onclick=async()=>{
   cancel.disabled=true
   try{await api('python/cancel',{})}catch(e){note('取消失败，请重试。');cancel.disabled=false}
