@@ -76,8 +76,26 @@ require('node:test').test('pre-comparison drafts only regain a proven original, 
 const analysisRules=JSON.parse(require('node:child_process').execFileSync('python3',
  ['-B','-c','import json,os,tempfile;d=tempfile.TemporaryDirectory();os.environ["FLOW_DATA"]=d.name;import server;print(json.dumps(server.ANALYSIS_RULES))'],
  {cwd:root}))
+const platformJS=fs.readFileSync(frontend+'/platform.js','utf8')
+function loadPlatform(host,platform){
+ const elements={},classes=new Set()
+ const document={documentElement:{classList:{add:name=>classes.add(name)}},querySelector:name=>elements[name]??={}}
+ const env={navigator:{platform},document,mygo:host?{platform:host}:undefined}
+ env.window=env
+ const result=require('node:vm').runInNewContext(platformJS+'\n;({detectPlatform,desktopPlatform,windowsDesktop,fileManager})',env)
+ assert.equal(classes.has('windows'),result.windowsDesktop)
+ assert.equal(elements['#run kbd']?.textContent,result.windowsDesktop?'Ctrl ↵':undefined)
+ return result
+}
+const {detectPlatform,windowsDesktop,fileManager}=loadPlatform('darwin','Win32')
+assert.equal(windowsDesktop,false)
+assert.equal(fileManager,'Finder')
+assert.equal(loadPlatform('win32','MacIntel').fileManager,'资源管理器')
+assert.equal(loadPlatform(undefined,'macOS').desktopPlatform,'darwin')
+assert.equal(loadPlatform(undefined,'Windows').desktopPlatform,'win32')
+assert.equal(loadPlatform(undefined,'Linux x86_64').desktopPlatform,'other')
 const settings=fs.readFileSync(frontend+'/settings.js','utf8')
-const {prefs,readPreferences,preferenceTips,windowsDesktop}=eval('"use strict";'+settings+'\n;({prefs,readPreferences,preferenceTips,windowsDesktop})')
+const {prefs,readPreferences,preferenceTips}=eval('"use strict";'+settings+'\n;({prefs,readPreferences,preferenceTips})')
 assert.deepEqual(Object.keys(preferenceTips).sort(),Object.keys(prefs).sort())
 assert.ok(Object.values(preferenceTips).every(text=>text.trim()))
 assert.equal(prefs.limit,2000)
@@ -1659,7 +1677,8 @@ frames.shift()(180)
 assert.deepEqual([x,y,z,frames.length],[150,150,.5,0])
 `)
 
-for(const platform of ['MacIntel','Linux x86_64'])eval(`
+for(const platform of ['MacIntel','Win32','Linux x86_64'])eval(`
+const desktopPlatform=detectPlatform(undefined,platform)
 const navigator={platform},document={activeElement:null},handlers={},frames=[]
 const window={addEventListener:(type,fn)=>handlers[type]=fn}
 const main={...window,getBoundingClientRect:()=>({left:100,top:50,right:900,bottom:650,width:800,height:600})}

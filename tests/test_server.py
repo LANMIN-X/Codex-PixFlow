@@ -481,7 +481,7 @@ runpy.run_path('server.py',run_name='__main__')"""
         assert status['version']=='fixture' and status['appVersion'] is None
         assert (Path(d)/'probes').read_text()=='x'
         for path,mime in [
-            ('','text/html'),('app.js','text/javascript'),('style.css','text/css'),('sample.png','image/png'),
+            ('','text/html'),('platform.js','text/javascript'),('app.js','text/javascript'),('style.css','text/css'),('sample.png','image/png'),
             ('vendor/basecoat.min.css','text/css'),('vendor/basecoat.min.js','text/javascript'),
             ('vendor/basecoat-select.min.js','text/javascript'),('vendor/psd-writer.js','text/javascript'),
             ('psd.js','text/javascript'),('templates.js','text/javascript'),('catalog.js','text/javascript'),

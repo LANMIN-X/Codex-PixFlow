@@ -149,7 +149,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self.allowed():return self.send_error(403)
         self.serve_file(urlparse(self.path).path[1:] or 'index.html')
     def serve_file(self,path):
-        if path in ('index.html','app.js','actions.js','settings.js','style.css','catalog.js','templates.js','libraries.js','node-library.js','studio.js','studio.css','psd.js','sample.png',
+        if path in ('index.html','platform.js','app.js','actions.js','settings.js','style.css','catalog.js','templates.js','libraries.js','node-library.js','studio.js','studio.css','psd.js','sample.png',
                     'vendor/basecoat.min.css','vendor/basecoat.min.js','vendor/basecoat-select.min.js','vendor/psd-writer.js'):
             f=ROOT/'frontend'/path
         elif re.fullmatch(r'example-inputs/[a-z-]+\.(jpg|png|gif)',path):

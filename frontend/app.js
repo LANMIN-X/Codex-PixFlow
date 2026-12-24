@@ -1,39 +1,4 @@
 const $=s=>document.querySelector(s), all=s=>[...document.querySelectorAll(s)], main=$('main'), world=$('#world'), menu=$('#menu'), side=$('aside')
-if(windowsDesktop){
- document.documentElement.classList.add('windows')
- $('#undo').title='撤销 Ctrl+Z'
- $('#redo').title='重做 Ctrl+Shift+Z'
- $('#run kbd').textContent='Ctrl ↵'
- if(window.mygo?.call)setupWindowIcon().catch(err=>console.error('加载窗口图标失败',err))
-}
-async function setupWindowIcon(){
- const {image,doubleClickMS}=await window.mygo.call('Bridge.WindowIcon')
- const button=document.createElement('button'),img=new Image()
- button.id='windowIcon'
- button.setAttribute('aria-label','Codex PixFlow 窗口菜单')
- button.setAttribute('aria-haspopup','menu')
- img.alt=''
- img.draggable=false
- img.src=image
- button.append(img)
- let pending
- function cancel(){clearTimeout(pending)}
- function activate(close){
-  cancel()
-  window.mygo.call('Bridge.WindowMenu',close).catch(err=>toast('窗口操作失败 · '+err.message))
- }
- // A native popup takes mouse capture. Wait for the second click before opening it.
- button.onclick=e=>{
-  cancel()
-  if(!e.detail)activate(false)
-  else if(e.detail===2)activate(true)
-  else pending=setTimeout(()=>activate(false),doubleClickMS)
- }
- button.oncontextmenu=e=>{e.preventDefault();activate(false)}
- button.onblur=cancel
- window.addEventListener('blur',cancel)
- $('#flowTabs').before(button)
-}
 const paths={
 layers:'M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5',
 resize:'M5 19 19 5M12 19l7-7',
@@ -1426,7 +1391,7 @@ function centerMap(d){
  }
  mapFrame=requestAnimationFrame(step)
 }
-const macCanvas=navigator.platform.startsWith('Mac')
+const macCanvas=desktopPlatform==='darwin'
 let canvasPinch
 function wheelZoomFactor(e,sensitivity,speed=1){
  const delta=-e.deltaY*speed*(e.deltaMode ? .06 : e.ctrlKey ? .01 : sensitivity)
@@ -5283,7 +5248,7 @@ async function exportResolutionPartial(id,button){
   const job=jobs.find(j=>j.id===id)
   if(!job?.resolutionStop?.exportable)return toast('此任务没有可导出的已保留分块')
   const result=await api('resolution/export-partial',{id})
-  toast(result.revealed?'已导出 '+result.saved+' 块，已在 Finder 中显示 ZIP。':'已导出：'+result.path)
+  toast(result.revealed?'已导出 '+result.saved+' 块，已在 '+fileManager+' 中显示 ZIP。':'已导出：'+result.path)
  }finally{partialExports.delete(id);button.disabled=false}
 }
 async function nodeResolutionResumeBinding(job,origin){
@@ -5991,7 +5956,7 @@ function show(key,preserveCenter=true){
  html('<div class="storage-heading">图片保存位置'+
   '<button hidden id="reset-folder" data-tip="恢复默认目录" aria-description="后续图片将保存到默认目录，已保存的文件留在原处。">恢复默认</button></div>'+
   '<div class="storage-setting">'+icon('folder')+'<span id="folder-name" data-tip="图片保存位置" aria-description="正在读取保存目录。" class="copyable">读取中…</span>'+
-  '<button id="open-folder" aria-label="打开目录" data-tip="打开目录" aria-description="在 '+(windowsDesktop?'资源管理器':'Finder')+' 中打开当前保存目录。">'+icon('folderSearch')+'</button>'+
+  '<button id="open-folder" aria-label="打开目录" data-tip="打开目录" aria-description="在 '+fileManager+' 中打开当前保存目录。">'+icon('folderSearch')+'</button>'+
   '<button id="choose-folder" data-tip="选择保存目录" aria-description="为后续生成的图片选择保存位置，已有文件不会移动。">浏览</button></div>'+
   '<div class="storage-stats" aria-live="polite"><span data-tip="文件数量" aria-description="统计当前目录中的可见文件，不包含子目录里的文件。">共 <span id="folder-count">…</span> 个文件</span>'+
   '<span data-tip="图片占用" aria-description="统计当前目录中图片和动图的大小。">图片占用 <span id="folder-size">…</span></span></div>')

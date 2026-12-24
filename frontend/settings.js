@@ -39,7 +39,6 @@ const preferenceTips={
  prices:'根据任务用量和模型单价估算费用，实际金额以服务商账单为准。'
 }
 
-const windowsDesktop=typeof navigator!=='undefined'&&/^Win/.test(navigator.platform)
 if(windowsDesktop){
  preferenceTips.notify=preferenceTips.notify.replace('macOS','Windows')
  preferenceTips.snap=preferenceTips.snap.replace('Option','Alt')
