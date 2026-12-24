@@ -5503,7 +5503,7 @@ function renderAbout(){
   return esc(version)+(update?' <span class="update-version">'+(update===version?'可热更新':'→ '+esc(update))+'</span>':note)
  }
  $('.library-versions').innerHTML=
-  '<div><dt>节点库</dt><dd>'+libraryVersion(activeNodes.version,nodeUpdate?.version,nodeCheckError?'（检查失败）':'')+'</dd></div>'+
+  '<div><dt>节点库</dt><dd>'+libraryVersion(activeNodes.version,nodeUpdate?.version,nodeCheckError?'（检查失败）':nodeLocalSnapshot?(activeNodes===bundledNodes?'（内置）':'（已安装）'):'')+'</dd></div>'+
   '<div><dt>风格预设</dt><dd>'+libraryVersion(catalogVersion,catalogUpdate,missingImages?' <span class="update-version">缺 '+missingImages+' 张图</span>':catalogError?'（离线）':'')+'</dd></div>'+
   '<div><dt>工作流库</dt><dd>'+libraryVersion(workflowVersion,workflowUpdate)+'</dd></div>'
  const refreshLibraries=$('#check-libraries')

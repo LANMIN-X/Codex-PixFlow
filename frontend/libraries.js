@@ -65,6 +65,7 @@ async function checkLibraries(manual=false){
  if(missingLibraries().length)return showLibraries()
  const error=nodeCheckError||catalogError||workflowError
  if(error)toast('内置库检查失败，'+error)
+ else if(nodeLocalSnapshot)toast('节点更新包尚未上线，继续使用当前版本。其他内置库已是最新版本。')
  else toast('内置库已是最新版本')
 }
 

@@ -1,5 +1,5 @@
 // One signed package owns all node types. The host owns graph traversal and storage.
-let activeNodes=bundledNodes,nodeUpdate=null,nodeCheckError=''
+let activeNodes=bundledNodes,nodeUpdate=null,nodeCheckError='',nodeLocalSnapshot=false
 const nodeCacheKey='pixFlowNodeLibrary:'+bundledNodes.channel
 
 function nodeRegistry(pack,previous){
@@ -54,6 +54,7 @@ async function checkNodes(){
  if(bundledNodes.channel==='pixflow-windows-1')return
  const pack=await api('nodes/check',{})
  await verifyNodes(pack)
+ nodeLocalSnapshot=pack.localSnapshot===true
  nodeUpdate=newerNodes(pack.version)?pack:null
  nodeCheckError=''
 }

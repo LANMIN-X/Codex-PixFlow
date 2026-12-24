@@ -4,6 +4,7 @@ import re
 import sys
 import subprocess
 from pathlib import Path
+from urllib.error import HTTPError
 
 from .catalog import download
 
@@ -44,7 +45,22 @@ def remote():
         raise ValueError('Windows 版仅使用内置节点库')
     if (ROOT / 'runtime-candidate').is_file():
         return json.loads((ROOT / REMOTE_FILE).read_bytes())
-    return json.loads(download(REMOTE_FILE, 1024 * 1024))
+    try:
+        pack = json.loads(download(REMOTE_FILE, 1024 * 1024))
+    except HTTPError as exc:
+        # The new Mac channel can ship locally before its first publication.
+        # Never substitute the incompatible pixflow-2 channel or mask other errors.
+        local = ROOT / REMOTE_FILE
+        if exc.code != 404 or CHANNEL != 'pixflow-3' or not local.is_file():
+            raise
+        exc.close()
+        pack = json.loads(local.read_bytes())
+        version, source = bundle()
+        if pack['version'] != version or pack['source'] != 'export default ' + source:
+            raise ValueError('节点快照与当前内置库不一致')
+        return dict(pack, localSnapshot=True)
+    pack.pop('localSnapshot', None)
+    return pack
 
 
 def release():
