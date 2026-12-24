@@ -287,7 +287,7 @@ const appActions={
  'updates.status':['应用与内置库版本、进度及错误',{},updateState],
  'updates.check':['检查应用与内置库更新，不安装',{},async()=>{
   if(!librariesReady||updateBusy||installingLibrary)throw Error('请等待初始化或当前更新完成')
-  await Promise.all([windowsDesktop?null:changeVersion('check'),checkLibraries()])
+  await Promise.all([canCheckUpdates()?changeVersion('check'):null,checkLibraries()])
   return updateState()
  }],
  'updates.install':['安装指定的已检查版本，应用更新需手动重启',{component:'app | nodes | catalog | workflows',version:'available 中的版本'},installUpdate]

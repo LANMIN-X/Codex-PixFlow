@@ -19,7 +19,7 @@ from package_resources import ROOT, CATALOG_COMMIT, CATALOG_HASHES, stage, catal
 DIST = ROOT / 'dist'
 CACHE = DIST / 'cache'
 APP = DIST / 'windows' / 'Codex PixFlow'
-WINREV = '8'
+WINREV = '9'
 TOOLS = Path.home() / 'Library/Application Support/Codex PixFlow Build Tools'
 VERSION = (ROOT / 'VERSION').read_text().strip()
 NAME = f'Codex-PixFlow-{VERSION}-windows-x64'
@@ -66,6 +66,8 @@ def desktop(app, snapshot, release):
     if candidate:
         flags += ' -X main.candidate=1'
     file_version = VERSION + '.' + (WINREV if release else '2')
+    if release:
+        flags += ' -X main.windowsVersion=' + file_version
     native = ROOT / 'native'
     icon = native / 'pixflow_windows_amd64.syso'
     if icon.exists():
@@ -116,7 +118,7 @@ def resources(res, snapshot, release):
     shutil.copyfile(nodes, res / nodes.name)
     public_name = 'windows.pub' if release else 'preview.pub'
     shutil.copyfile(pub, snapshot / public_name)
-    metadata = dict(platform='windows-x64', preview=not release, applicationUpdates=False,
+    metadata = dict(platform='windows-x64', preview=not release, applicationUpdates=release,
                     nodeUpdates=False, nodeSigning='windows-ed25519' if release else 'ephemeral-test-key', resourcesCommit=commit,
                     sourceCommit=subprocess.check_output(['git','rev-parse','HEAD'], cwd=ROOT, text=True).strip(),
                     nodeVersion=version, nodeChannel=pack['channel'],
@@ -166,7 +168,7 @@ def extract(archive, expected, dest, release=False):
         if ((res / 'runtime-candidate').exists()
                 or (res / 'windows-release').read_text().strip() != WINREV
                 or lock['nodeSigning'] != 'windows-ed25519'
-                or lock['applicationUpdates'] or lock['nodeUpdates']
+                or lock['applicationUpdates'] is not True or lock['nodeUpdates']
                 or (res / 'native/update.pub').read_bytes() != (HERE / 'update.pub').read_bytes()
                 or lock['resourcesCommit'] != CATALOG_COMMIT
                 or any(lock['sha256'][name] != checksum for name, checksum in CATALOG_HASHES.items())):
@@ -281,10 +283,14 @@ def release_build():
         setup = result / (NAME + '-Setup.exe')
         checksum = pack(app, archive)
         installer(archive, checksum, setup, release=True)
+        manifest = result / 'windows-x64.json'
+        subprocess.run(['node', str(HERE / 'sign-nodes.cjs'), str(manifest), '-', 'application'],
+                       input=json.dumps(dict(version=VERSION + '.' + WINREV, size=setup.stat().st_size,
+                                             sha256=digest(setup))).encode(), check=True)
         if clean_commit() != commit:
             raise ValueError('Source changed during build')
         (result / 'SHA256SUMS.txt').write_text(''.join(
-            f'{digest(f)}  {f.name}\n' for f in (setup, archive)))
+            f'{digest(f)}  {f.name}\n' for f in (setup, archive, manifest)))
         result.rename(base / tag)
     print(f'Windows 本地正式包\n{base / tag / setup.name}')
 

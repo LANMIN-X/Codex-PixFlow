@@ -1096,7 +1096,7 @@ input[type=search]::-webkit-search-cancel-button{
 }
 @keyframes flow-wait{from{transform:translateX(0)}to{transform:translateX(194%)}}
 .quota .flow-progress{margin:7px 0}
-.setup-item .flow-progress{grid-column:1/-1;margin-top:10px;height:4px}
+.setup-item .flow-progress{position:absolute;width:1px;height:1px;clip-path:inset(50%)}
 .api-field{display:grid;gap:5px;font-size:12px;font-weight:500;min-width:0}
 .api-field :is(.select,[data-api-pick],.input){min-width:0}
 .api-field .select>button,#historyState>button{min-width:0;gap:5px;padding-inline:9px;border-radius:8px}

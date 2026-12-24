@@ -3831,7 +3831,7 @@ async function refreshAccount(){
 async function check(loadAccount=true){
  try{
   const r=await api('status')
-  appVersion=r.appVersion
+  appVersion=desktopVersion(r)
   cliVersion=r.version
   imageModels=r.imageModels||[]
   if(panel=='models')renderImageModel()
@@ -5477,12 +5477,20 @@ function setupStorage(){
  openFolder.onclick=()=>request('storage/open',{})
  reset.onclick=()=>request('storage',{folder:current.default})
 }
+function desktopVersion(r){
+ if(!windowsDesktop||!r.appVersion||!r.appBuild||r.appVersion.includes('预览版'))return r.appVersion
+ const rev=/-win\.(\d+)$/.exec(r.appBuild)
+ return rev?r.appVersion+'.'+rev[1]:r.appVersion
+}
+function canCheckUpdates(){
+ return !!appVersion&&!!window.mygo?.call&&!(windowsDesktop&&appVersion.includes('预览版'))
+}
 let release={},updateBusy='',updateMessage='',updatePercent=null
 function renderAbout(){
  const badge=$('nav .update-badge')
  const pending=missingLibraries()
  badge.hidden=!release.version&&!pending.length
- badge.textContent=release.ready?'待重启':updatePercent!=null?'更新中':release.version?'有新版本':hasLibraryUpdate()?'热更新':'待更新'
+ badge.textContent=release.ready?(windowsDesktop?'待安装':'待重启'):updatePercent!=null?'更新中':release.version?'有新版本':hasLibraryUpdate()?'热更新':'待更新'
  badge.title=pending.length?pending.join('、')+'待更新':badge.textContent
  const versions=$('.about-versions')
  if(!versions)return
@@ -5507,7 +5515,7 @@ function renderAbout(){
  manage.onclick=()=>showLibraries()
  manage.dataset.variant=pending.length?'primary':'secondary'
  const button=$('#check-update')
- button.hidden=!appVersion||!window.mygo?.call||windowsDesktop
+ button.hidden=!canCheckUpdates()
  button.onclick=changeVersion
  renderUpdateButton()
  $('#update-message').textContent=updateMessage
@@ -5521,7 +5529,7 @@ function renderUpdateButton(){
  button.classList.toggle('downloading',updatePercent!=null)
  button.style.setProperty('--progress',(updatePercent??0)+'%')
  if(updatePercent!=null)button.textContent=updatePercent>=100?'正在校验…':updateBusy+' '+updatePercent+'%'
- else button.textContent=updateBusy||(release.ready?'重启并更新':release.version?'立即更新':'检查更新')
+ else button.textContent=updateBusy||(release.ready?(windowsDesktop?'退出并安装':'重启并更新'):release.version?(windowsDesktop?'下载更新':'立即更新'):'检查更新')
 }
 async function changeVersion(action){
  if(updateBusy)return
@@ -5532,17 +5540,17 @@ async function changeVersion(action){
    updateBusy='正在检查…'
    renderAbout()
    release=await window.mygo.call('Updates.Check')
-   if(!release.version)updateMessage='已是最新版本'
+   if(!release.version)updateMessage=release.message||'已是最新版本'
   }else if(release.ready){
    if(!db||tabs.some(t=>t.failed)){
     updateMessage='工作流尚未保存，请先导出备份。'
     return
    }
-   updateBusy='正在重启…'
+   updateBusy=windowsDesktop?'正在打开安装程序…':'正在重启…'
    renderUpdateButton()
    const pending=await api('jobs')
-   if(runningTab||descriptionRuns.size||assisting||pending.some(j=>['waiting','running'].includes(j.state))){
-    updateMessage='还有任务运行中，请在完成后重启。'
+   if(runningTab||descriptionRuns.size||assisting||(windowsDesktop&&(installingLibrary||$('#library-setup')||(await api('python/status')).phase==='working'))||pending.some(j=>['waiting','running'].includes(j.state))){
+    updateMessage=windowsDesktop?'请先等待任务完成并关闭内置库窗口。':'还有任务运行中，请在完成后重启。'
     return
    }
    await window.mygo.call('Updates.Restart')
@@ -5556,7 +5564,7 @@ async function changeVersion(action){
    })
    await window.mygo.call('Updates.Install',release.version)
    release.ready=true
-   updateMessage='校验通过，重启后生效。'
+   updateMessage=windowsDesktop?'校验通过，退出后将打开安装程序。':'校验通过，重启后生效。'
   }
  }catch(err){
   updateMessage='更新失败，点击重试。'+(err.message||err)
@@ -5612,7 +5620,7 @@ function renderApiHealth(box,profile){
 }
 async function loadApiCapabilities(){
  const r=await api('image-api/status')
- appVersion=r.appVersion
+ appVersion=desktopVersion(r)
  depthAvailable=r.depthRebuild
  localGifAvailable=r.localGif
  if(config.accessMode==='api'){
@@ -6191,7 +6199,7 @@ restoreNodes().then(()=>{
  initLibraries()
 })
 if(config.accessMode==='api')readApiSettings().catch(()=>paintApiAccess())
-;(config.accessMode==='api'?loadApiCapabilities().catch(()=>{}):check()).then(()=>{if(!windowsDesktop&&prefs.updates&&appVersion&&window.mygo?.call&&!updateMessage&&!release.version)changeVersion()})
+;(config.accessMode==='api'?loadApiCapabilities().catch(()=>{}):check()).then(()=>{if(prefs.updates&&canCheckUpdates()&&!updateMessage&&!release.version)changeVersion()})
 refresh().catch(err=>console.error('读取任务失败',err))
 setInterval(()=>{
  if(!runningTab&&jobs.some(inProgress))refresh('active').catch(err=>console.error('同步队列失败',err))

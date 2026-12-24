@@ -41,3 +41,9 @@ Windows 文件版本取 VERSION 和脚本中的 WINREV。正式版使用 Codex P
 `make windows-candidate` 仍生成隔离安装器。仅复封已验收候选时使用 `python3 -B native/windows/build.py --archive 路径 --sha256 完整摘要`。正式构建不会复用候选 ZIP、测试签名或候选安装路径。
 
 安装前检查 64 位系统和 WebView2。覆盖安装检查应用占用，暂存新文件后切换程序目录。卸载按清单清理，保留用户数据和按需下载的依赖。`/S` 静默安装或卸载，遇占用返回 3，缺少 WebView2 返回 5。验收时比对 payload.json 中全部文件，核实快捷方式、启动、覆盖、卸载和用户数据保留。
+
+## Windows 应用更新
+
+正式构建在安装器旁生成 windows-x64.json，包含四段版本号、大小、SHA-256 和 Windows Ed25519 签名。应用清单使用独立于节点的签名消息格式。每次重打正式包递增 WINREV。客户端只读 LANMIN-X/Codex-PixFlow 的 windows-stable 标签下的 windows-x64.json 和配套的 Codex-PixFlow-版本号-windows-x64-Setup.exe。安装器文件名使用三段 VERSION。禁止把该标签设为 Mac 的最新发布。
+
+发布需单独授权。发布时先放入同批 NSIS 安装器，再放入签名清单。没有清单时客户端显示“Windows 更新尚未发布”。应用核对版本、签名、大小与摘要，用户确认后启动安装器并退出。构建不上传文件，不影响 Mac 或节点热更新。

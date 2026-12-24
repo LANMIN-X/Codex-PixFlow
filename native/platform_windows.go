@@ -51,7 +51,13 @@ func platformListener() (net.Listener, error) {
 	return winio.ListenPipe(name, &winio.PipeConfig{SecurityDescriptor: "D:P(A;;GA;;;" + u.Uid + ")"})
 }
 
-func prepareDesktop() bool { return mygo.App.RequestSingleInstanceLock() }
+func prepareDesktop() bool {
+	if !mygo.App.RequestSingleInstanceLock() {
+		return false
+	}
+	mygo.Bind(&Updates{})
+	return true
+}
 
 func setupDesktop(w *mygo.Window, show func()) {
 	w.SetWindowButtonsTheme(mygo.ThemeDark)

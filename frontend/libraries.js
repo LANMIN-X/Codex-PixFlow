@@ -138,7 +138,7 @@ function showLibraries(depth=null){
  let pending=missingLibraries()
  function item(name,label,symbol,desc){
   const row=document.createElement('label')
-  row.className='setup-item'
+  row.className='setup-item download-fill'
   row.innerHTML='<span class="setup-icon">'+icon(symbol)+'</span><span class="setup-info"><strong>'+label+
    '</strong><small></small></span><span class="setup-status"><span></span><small></small></span>'+
    progressMarkup(label+'下载进度')
@@ -263,6 +263,8 @@ function showLibraries(depth=null){
    i.row.classList.toggle('downloading',active&&phase==='running'&&!stopping)
    i.row.classList.toggle('complete',i.complete)
    if(i.name==='catalog'&&active)i.row.querySelector('.setup-info small').textContent=i.count?'缓存预览图 '+i.images+' / '+i.count:i.stage||'正在连接…'
+   i.row.classList.toggle('indeterminate',active&&!i.bytes&&!i.count)
+   i.row.style.setProperty('--progress',(active||i.complete?value:0)+'%')
    i.bar.hidden=!active
    if(active)setProgress(i.bar,i.bytes||i.count?value:null)
    i.row.classList.toggle('failed',!!i.error)

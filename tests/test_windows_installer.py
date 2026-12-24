@@ -53,7 +53,7 @@ class WindowsInstaller(unittest.TestCase):
     def test_release_requires_windows_key_and_separate_identity(self):
         key = (installer.HERE / 'update.pub').read_bytes()
         lock = dict(sourceCommit='a' * 40, preview=False, nodeChannel='pixflow-windows-1',
-                    resourcesCommit=installer.CATALOG_COMMIT, applicationUpdates=False, nodeUpdates=False,
+                    resourcesCommit=installer.CATALOG_COMMIT, applicationUpdates=True, nodeUpdates=False,
                     nodeSigning='windows-ed25519', sha256={**installer.CATALOG_HASHES,
                     'nodes-pixflow-windows-1.json': hashlib.sha256(b'fixture').hexdigest(),
                     'windows.pub': hashlib.sha256(key).hexdigest()})
@@ -66,6 +66,7 @@ class WindowsInstaller(unittest.TestCase):
         for i, change in enumerate([{'Resources/runtime-candidate': b'candidate'},
                                     {'Resources/native/update.pub': b'untrusted'},
                                     {'Resources/resources-lock.json': json.dumps(dict(lock, preview=True))},
+                                    {'Resources/resources-lock.json': json.dumps(dict(lock, applicationUpdates=False))},
                                     {'Resources/resources-lock.json': json.dumps(dict(lock, nodeUpdates=True))}]):
             with self.subTest(i=i), self.assertRaises(ValueError):
                 installer.extract(self.archive, self.fixture({**release, **change}), self.root / str(i), True)
