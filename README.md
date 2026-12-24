@@ -17,7 +17,7 @@
 </p>
 
 <p>
-  <a href="https://github.com/LANMIN-X/Codex-PixFlow/releases/download/v0.6.6/Codex-PixFlow-0.6.6-darwin-arm64.tar.gz"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD_Mac_%E7%89%88-v0.6.6-137F70?style=for-the-badge&logo=apple&logoColor=white&labelColor=181B20" width="254" alt="下载 Mac 版 v0.6.6（Apple 芯片）" /></a>
+  <a href="https://github.com/LANMIN-X/Codex-PixFlow/releases/download/v0.6.6/Codex-PixFlow-0.6.6-darwin-arm64.dmg"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD_Mac_%E7%89%88-v0.6.6-137F70?style=for-the-badge&logo=apple&logoColor=white&labelColor=181B20" width="254" alt="下载 Mac 版 v0.6.6（Apple 芯片）" /></a>
 </p>
 
 [🔍 效果对比](#效果对比) · [🖼️ 示例工作流](#示例工作流) · [🧩 节点介绍](#节点介绍) · [🤖 接入智能体](#接入-ai-智能体) · [📖 使用手册](docs/GUIDE.md) · [💬 问题反馈](https://github.com/LANMIN-X/Codex-PixFlow/issues)
@@ -31,7 +31,7 @@
 <a name="快速开始"></a>
 
 > [!IMPORTANT]
-> Mac 正式版下载后，拖入「应用程序」即可使用。Windows 预览版请完整解压 ZIP，打开 `Codex PixFlow.exe`。
+> Mac 版请双击下载的 DMG，将 Codex PixFlow 拖到「应用程序」，推出磁盘映像后从「应用程序」打开。已安装的用户可在「关于」中检查更新。Windows 预览版请完整解压 ZIP，打开 `Codex PixFlow.exe`。
 >
 > 使用默认的 Codex 接入时，用 `codex login` 登录有生图权限和可用额度的 ChatGPT 账号。此模式不支持只用 API Key 登录。
 >

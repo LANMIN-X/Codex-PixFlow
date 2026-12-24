@@ -1,8 +1,12 @@
-.PHONY: help mac windows windows-setup windows-candidate verify-desktop
+.PHONY: help mac mac-setup mac-dmg windows windows-setup windows-candidate verify-desktop
 help:
-	@echo "make mac | make windows | make windows-setup | make windows-candidate | make verify-desktop | make resources | make nodes | make workflows | make styles"
+	@echo "make mac | make mac-setup | make mac-dmg | make windows | make windows-setup | make windows-candidate | make verify-desktop | make resources | make nodes | make workflows | make styles"
 mac:
 	bash native/build.sh
+mac-setup:
+	bash native/mac-release.sh
+mac-dmg:
+	bash native/mac-dmg.sh
 windows:
 	python3 -B native/windows/build.py
 windows-setup:

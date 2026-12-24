@@ -52,6 +52,11 @@ func run() throws {
         "signature": try key.signature(for: digest).base64EncodedString(),
         "signature2": try key.signature(for: Data(statement.utf8)).base64EncodedString()
     ]
+    guard let legacy = manifest["signature"] as? String, let v2 = manifest["signature2"] as? String,
+          let legacyBytes = Data(base64Encoded: legacy), let v2Bytes = Data(base64Encoded: v2),
+          key.publicKey.isValidSignature(legacyBytes, for: digest),
+          key.publicKey.isValidSignature(v2Bytes, for: Data(statement.utf8))
+    else { throw ReleaseError.wrongKey }
     try JSONSerialization.data(withJSONObject: manifest, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
         .write(to: output.appendingPathComponent("update-\(target).json"), options: .atomic)
     print("\(name) SHA-256 \(hex)")
