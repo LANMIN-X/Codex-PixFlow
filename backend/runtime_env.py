@@ -182,6 +182,8 @@ def local_sites(info, legacy):
     bases = [ROOT]
     if sys.platform == 'darwin':
         bases += [Path('/Applications/Codex PixFlow.app'), Path.home() / 'Applications/Codex PixFlow.app']
+    elif os.name == 'nt':
+        bases.append(Path(os.environ['LOCALAPPDATA']) / 'Programs/Codex PixFlow')
     if legacy:
         path = Path(legacy)
         if not path.is_absolute() or not path.is_dir():
@@ -194,7 +196,15 @@ def local_sites(info, legacy):
     # Reuse unchanged distributions when a newer dependency lock first appears.
     if home().is_dir():
         paths += [p for p in home().glob(f'{PLATFORM}-cp313-*/*') if re.fullmatch('[a-f0-9]{12}', p.name)]
-    return list(dict.fromkeys(p for p in paths if p.is_dir()))
+    available = []
+    for p in dict.fromkeys(paths):
+        try:
+            if p.is_dir() and os.access(p, os.R_OK | os.X_OK):
+                available.append(p)
+        except PermissionError:
+            # An automatic migration source may be protected or belong to another user.
+            continue
+    return available
 
 
 class Manager:

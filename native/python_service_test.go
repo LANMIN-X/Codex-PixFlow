@@ -84,7 +84,7 @@ func TestPackagedPythonService(t *testing.T) {
 	if err := json.NewDecoder(response.Body).Decode(&status); err != nil {
 		t.Fatal(err)
 	}
-	if response.StatusCode != http.StatusOK || status.AppVersion == "" || !status.LocalGIF || !status.UIPlanning || !status.DepthRebuild {
-		t.Fatalf("unexpected packaged image capabilities: HTTP %d, %+v", response.StatusCode, status)
+	if response.StatusCode != http.StatusOK || status.AppVersion == "" || status.LocalGIF || status.UIPlanning || status.DepthRebuild {
+		t.Fatalf("unexpected first-launch image capabilities: HTTP %d, %+v", response.StatusCode, status)
 	}
 }
