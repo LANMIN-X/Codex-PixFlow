@@ -20,7 +20,7 @@
 
 ## 轻量 Python 候选
 
-用 `PIXF_CANDIDATE=1 make mac` 和 `PIXF_CANDIDATE=1 make windows` 构建隔离候选。候选使用单独的桌面标识、端口 17865、MCP 通道和用户数据目录。Mac 候选的节点频道为 pixflow-3，读取同包签名快照。Windows 使用 pixflow-windows-1。两次构建均核对签名、节点源码和风格、模板摘要，资源候选位于 dist/mac-resources 和 dist/windows-resources。正式启用新 Mac 频道之前，须单独验收公开 URL 与同源快照。
+用 `PIXF_CANDIDATE=1 make mac` 和 `PIXF_CANDIDATE=1 make windows` 构建隔离候选。候选使用单独的桌面标识、首选端口 17865、MCP 通道和用户数据目录。Mac 候选的节点频道为 pixflow-3，读取同包签名快照。Windows 使用 pixflow-windows-1。两次构建均核对签名、节点源码和风格、模板摘要，资源候选位于 dist/mac-resources 和 dist/windows-resources。正式启用新 Mac 频道之前，须单独验收公开 URL 与同源快照。
 
 随包提供 CPython 3.13、标准库、证书和许可证。「关于 → 管理内置库 → Python 环境」可选择内置或本机同架构 CPython 3.13。两种解释器都使用隔离启动参数和 PixFlow 专用模块目录。系统解释器自动检测，不支持时回到内置。切换只重启本地服务，保留画布，有任务时延后启用。先校验本机旧包与缓存，缺少的依赖由用户点「下载依赖」后从清华镜像下载，失败再试北外镜像。软件不调用 pip 或编译器。安装记录、已校验的 wheel 和续传文件位于 PixFlow 数据目录下的 python 子目录。Mac 常规桌面的缺省位置为用户的 Library/Application Support/Codex PixFlow/Python。
 
@@ -34,7 +34,7 @@ backend/wheels 的分平台锁包含文件名、精确版本、大小、SHA-256 
 
 在干净的工程目录双击「打包 Windows.command」，或运行 `make windows-setup`。两者调用同一脚本 `native/windows/build.py --release`，完成 Windows x64 宿主编译、Python 本体验证、资源核对、节点签名、ZIP 与 NSIS 安装包生成、文件清单及 SHA-256 校验。每次构建写入独立目录，失败不覆盖旧包。脚本仅在本机生成文件，读取公开目录进行校验，不推送提交、资源或 GitHub Release。
 
-Windows 文件版本取 VERSION 和脚本中的 WINREV。正式版使用 Codex PixFlow、端口 17856 及当前用户的标准路径。应用使用整包更新，节点、风格和模板可独立热更新。Windows 节点使用独立 Ed25519 签名，公钥固定在 `native/windows/update.pub`，本机私钥放在 `~/Library/Application Support/Codex PixFlow Windows Signing/nodes.key`，仅当前用户可读写。私钥应单独安全备份，不能放进仓库或分发包。缺少密钥或公钥不匹配会中止正式构建。该签名只用于节点资源。当前 EXE 没有 Windows Authenticode 发布者签名。
+Windows 文件版本取 VERSION 和脚本中的 WINREV。正式版使用 Codex PixFlow、首选端口 17856 及当前用户的标准路径。应用使用整包更新，节点、风格和模板可独立热更新。Windows 节点使用独立 Ed25519 签名，公钥固定在 `native/windows/update.pub`，本机私钥放在 `~/Library/Application Support/Codex PixFlow Windows Signing/nodes.key`，仅当前用户可读写。私钥应单独安全备份，不能放进仓库或分发包。缺少密钥或公钥不匹配会中止正式构建。该签名只用于节点资源。当前 EXE 没有 Windows Authenticode 发布者签名。
 
 在上方开发工具基础上需要 NSIS 3（含 Examples/Plugin SDK）、ImageMagick、librsvg、Zig，实测 NSIS 3.13 和 Zig 0.14.1。可通过 MAKENSIS、NSISDIR 和 ZIG 指定本机路径，也支持用户目录下的 Codex PixFlow Build Tools。安装器与启动页共用品牌 SVG。构建时将 setup_ui.c 编译成 NSIS x86 Unicode 插件，客户端仍是 x64，不要求用户自行安装编译器。
 
@@ -55,3 +55,8 @@ Windows 文件版本取 VERSION 和脚本中的 WINREV。正式版使用 Codex P
 - 节点修改或新增后同步调整 frontend/nodes/library.json 的分组与版本。两端从同一源码分别签名和验签，发布时两份节点 JSON 一起提交到 resources 分支，保留旧频道。Mac 使用 pixflow-3，Windows 正式版从 win.13 使用 pixflow-windows-1。首次上线前，频道返回 404 时使用随包快照。预览版不拉取 Windows 节点。
 - 工作流修改 frontend/workflows.json 并递增版本。新版风格目录用 `python3 -B native/build_resources.py styles --styles 新目录.json`。可分别只提交对应目录文件。发布后同步 package_resources.py 的目录提交与摘要、归档签名节点快照到 native/resources，再构建客户端。
 - 在「管理内置库」检查并更新。节点按整库替换，兼容修改和新增可即时生效。已有端口、后端接口或宿主能力变动须先发布兼容客户端，必要时开新频道。用户保存的工作流和图片不在发布包内。
+
+
+### 本机端口
+
+桌面宿主只监听 IPv4 回环地址。首次优先沿用旧版端口，冲突时让系统直接分配空闲端口，并在服务启动成功后把端口号写入当前配置目录的 desktop-port。重启优先复用记录。切换 Python 时，宿主保持对外监听，Python 子进程单独绑定临时端口。不要从占用旧端口的其他服务读取内容。WebView 的 IndexedDB 和 localStorage 按来源隔离，旧端口的草稿不会自动出现在另一个来源下。发生过冲突时，可在「关于 → 恢复之前的工作区」设置下次启动使用之前可用的端口，当前草稿保留。

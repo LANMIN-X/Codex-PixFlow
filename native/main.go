@@ -19,7 +19,6 @@ import (
 // Keep the origin stable so the WebView reopens the same IndexedDB drafts.
 var candidate = "0"
 var port = "17856"
-var origin = "http://127.0.0.1:" + port
 
 func desktopProfile() string {
 	if candidate == "1" {
@@ -33,7 +32,6 @@ func init() {
 		return
 	}
 	port = "17865"
-	origin = "http://127.0.0.1:" + port
 	if os.Getenv("FLOW_DATA") == "" {
 		base, err := os.UserConfigDir()
 		if base == "" || err != nil {
@@ -64,13 +62,16 @@ func privatePythonEnv() []string {
 	return env
 }
 
-func startService() (func(), error) {
+func startService(endpoint *desktopEndpoint) (func(), error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return nil, err
 	}
-	resources := resourcesFor(exe)
-	cmd := serviceCommand(resources, port)
+	return launchService(endpoint, resourcesFor(exe))
+}
+
+func launchService(endpoint *desktopEndpoint, resources string) (func(), error) {
+	cmd := serviceCommand(resources, "0")
 	cmd.Stderr = os.Stderr
 	input, err := cmd.StdinPipe()
 	if err != nil {
@@ -90,11 +91,21 @@ func startService() (func(), error) {
 		}
 	}
 	line, err := bufio.NewReader(output).ReadString('\n')
-	if err != nil || strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r") != origin {
+	target, parseErr := serviceURL(line)
+	if err != nil || parseErr != nil {
 		stop()
-		return nil, fmt.Errorf("本地服务无法启动，请检查端口 %s 是否已被占用；仍失败请重新解压应用。%s", port, line)
+		return nil, fmt.Errorf("本地服务启动失败，请检查 Python 运行环境和应用完整性")
 	}
-	return stop, nil
+	endpoint.target.Store(target)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if err := cmd.Wait(); err != nil {
+			log.Print(err)
+		}
+		endpoint.target.CompareAndSwap(target, nil)
+	}()
+	return func() { endpoint.target.CompareAndSwap(target, nil); input.Close(); <-done }, nil
 }
 
 //go:embed startup.html
@@ -107,9 +118,10 @@ var mark string
 var wordmark string
 
 type Storage struct {
-	mu     sync.Mutex
-	stop   func()
-	closed bool
+	endpoint *desktopEndpoint
+	mu       sync.Mutex
+	stop     func()
+	closed   bool
 }
 
 func (s *Storage) close() {
@@ -133,7 +145,7 @@ func (s *Storage) RestartPython() error {
 		s.stop()
 	}
 	var err error
-	s.stop, err = startService()
+	s.stop, err = startService(s.endpoint)
 	return err
 }
 
@@ -283,6 +295,17 @@ func main() {
 	storage := &Storage{}
 	mygo.Bind(storage, alerts, bridge)
 	mygo.App.WhenReady(func() {
+		path := portFile()
+		endpoint, err := bindDesktop(path, port)
+		if err != nil {
+			mygo.Dialog.Error("无法启动本地服务", err.Error())
+			mygo.App.Quit()
+			return
+		}
+		storage.endpoint = endpoint
+		origin := "http://" + endpoint.listener.Addr().String()
+		go endpoint.serve()
+		mygo.App.OnQuit(func() { endpoint.server.Close(); storage.close() })
 		opts := mygo.WindowOptions{
 			Title:    "Codex PixFlow",
 			MinWidth: 920, MinHeight: 620,
@@ -299,7 +322,9 @@ func main() {
 		go func() {
 			err := storage.RestartPython()
 			if err == nil {
-				mygo.App.OnQuit(storage.close)
+				if err := endpoint.remember(path); err != nil {
+					log.Print("无法保存本地端口：", err)
+				}
 				listener, listenErr := bridge.listen(w)
 				if listenErr != nil {
 					mygo.RunOnMain(func() { mygo.Dialog.Error("无法启动本机 MCP", listenErr.Error()) })

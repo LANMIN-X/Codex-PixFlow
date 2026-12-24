@@ -5486,6 +5486,16 @@ function canCheckUpdates(){
  return !!appVersion&&!!window.mygo?.call&&!(windowsDesktop&&appVersion.includes('预览版'))
 }
 let release={},updateBusy='',updateMessage='',updatePercent=null
+let alternateWorkspace=false
+async function checkWorkspaceOrigin(){
+ if(!window.mygo?.call)return
+ try{
+  const state=await window.mygo.call('Storage.WorkspaceState')
+  alternateWorkspace=state.alternate
+  if(state.changed)toast('已自动切换本地连接。找不到原草稿时，可在「关于」恢复之前的工作区。',7000)
+  if(alternateWorkspace)renderAbout()
+ }catch(error){console.warn('工作区状态读取失败',error)}
+}
 function renderAbout(){
  const badge=$('nav .update-badge')
  const pending=missingLibraries()
@@ -5498,6 +5508,15 @@ function renderAbout(){
  versions.innerHTML=(appVersion?'<div><dt>应用版本</dt><dd>'+esc(appVersion)+next+'</dd></div>':'')+
   '<div><dt>Codex CLI</dt><dd>'+esc(cliVersion||'暂不可用')+'</dd></div>'+
   '<div><dt>项目地址</dt><dd><a href="https://github.com/LANMIN-X/Codex-PixFlow" target="_blank" rel="noopener noreferrer" title="在浏览器中打开 GitHub 项目">LANMIN-X/Codex-PixFlow ↗</a></dd></div>'
+ if(alternateWorkspace){
+  versions.insertAdjacentHTML('beforeend','<div><dt>本地草稿</dt><dd><a href="#" id="restore-origin">恢复之前的工作区</a></dd></div>')
+  $('#restore-origin').onclick=async e=>{
+   e.preventDefault()
+   if(!await ask('下次启动时切回之前的工作区？当前草稿会保留。','切换'))return
+   try{await window.mygo.call('Storage.RestoreWorkspace');toast('已设置，下次启动时生效')}
+   catch(error){toast(error.message||String(error))}
+  }
+ }
  function libraryVersion(version,update,note=''){
   if(!version)return '<span class="update-version">待下载</span>'
   return esc(version)+(update?' <span class="update-version">'+(update===version?'可热更新':'→ '+esc(update))+'</span>':note)
@@ -6196,6 +6215,7 @@ document.body.inert=true
 loadPreferences()
 restoreNodes().then(()=>{
  loadWorkspace()
+ checkWorkspaceOrigin()
  initLibraries()
 })
 if(config.accessMode==='api')readApiSettings().catch(()=>paintApiAccess())

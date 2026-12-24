@@ -74,8 +74,12 @@ func platformListener() (net.Listener, error) {
 		return nil, errors.New("MCP 通信目录需要仅当前用户可访问")
 	}
 	path := filepath.Join(dir, "app.sock")
-	// The desktop service already owns the single-instance port. A leftover socket is stale.
+	// Only remove a stale socket. A busy HTTP port alone no longer identifies another instance.
 	if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSocket != 0 {
+		if conn, dialErr := net.DialTimeout("unix", path, time.Second); dialErr == nil {
+			conn.Close()
+			return nil, errors.New("已有 PixFlow 实例正在使用 MCP")
+		}
 		if err = os.Remove(path); err != nil {
 			return nil, err
 		}
