@@ -11,6 +11,12 @@ enum Control { PRIMARY = 3101, SECONDARY, MINIMIZE_APP, CLOSE_APP };
 #define MINT RGB(116,228,198)
 #define MUTED RGB(172,172,172)
 
+#ifdef RELEASE
+#define APP_FOLDER L"Codex PixFlow"
+#else
+#define APP_FOLDER L"Codex PixFlow Candidate"
+#endif
+
 static HMODULE module;
 static HWND frame, progress;
 static exec_flags_t *flags;
@@ -189,13 +195,13 @@ static void layout(enum Page next) {
 static void browse(void) {
     BROWSEINFOW bi = {0};
     bi.hwndOwner = frame;
-    bi.lpszTitle = L"选择安装位置，程序将自动创建 Codex PixFlow Candidate 文件夹";
+    bi.lpszTitle = L"选择安装位置，程序将自动创建 " APP_FOLDER L" 文件夹";
     bi.ulFlags = BIF_RETURNONLYFSDIRS|BIF_NEWDIALOGSTYLE;
     PIDLIST_ABSOLUTE folder = SHBrowseForFolderW(&bi);
     if (!folder) return;
     WCHAR path[MAX_PATH];
     if (SHGetPathFromIDListW(folder,path)) {
-        LPCWSTR suffix = L"Codex PixFlow Candidate";
+        LPCWSTR suffix = APP_FOLDER;
         int n = lstrlenW(path);
         if (n && n+1+lstrlenW(suffix) < min(145,capacity)) {
             lstrcpyW(directory,path);

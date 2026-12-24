@@ -6,7 +6,7 @@ import tempfile
 import unittest
 import zipfile
 
-from native.windows import installer
+from native.windows import build as installer
 
 
 class WindowsInstaller(unittest.TestCase):
@@ -49,6 +49,26 @@ class WindowsInstaller(unittest.TestCase):
         self.assertNotIn('*', cleanup)
         self.assertLess(cleanup.index('Delete "${BASE}\\Resources\\runtime\\python.exe"'),
                         cleanup.index('RMDir "${BASE}\\Resources\\runtime"'))
+
+    def test_release_requires_windows_key_and_separate_identity(self):
+        key = (installer.HERE / 'update.pub').read_bytes()
+        lock = dict(sourceCommit='a' * 40, preview=False, nodeChannel='pixflow-windows-1',
+                    resourcesCommit=installer.CATALOG_COMMIT, applicationUpdates=False, nodeUpdates=False,
+                    nodeSigning='windows-ed25519', sha256={**installer.CATALOG_HASHES,
+                    'nodes-pixflow-windows-1.json': hashlib.sha256(b'fixture').hexdigest(),
+                    'windows.pub': hashlib.sha256(key).hexdigest()})
+        release = {'Resources/runtime-candidate': None, 'Resources/windows-release': installer.WINREV,
+                   'Resources/native/update.pub': key, 'Resources/resources-lock.json': json.dumps(lock)}
+        checksum = self.fixture(release)
+        installer.extract(self.archive, checksum, self.root / 'release', release=True)
+        with self.assertRaises(ValueError):
+            installer.extract(self.archive, checksum, self.root / 'repack')
+        for i, change in enumerate([{'Resources/runtime-candidate': b'candidate'},
+                                    {'Resources/native/update.pub': b'untrusted'},
+                                    {'Resources/resources-lock.json': json.dumps(dict(lock, preview=True))},
+                                    {'Resources/resources-lock.json': json.dumps(dict(lock, nodeUpdates=True))}]):
+            with self.subTest(i=i), self.assertRaises(ValueError):
+                installer.extract(self.archive, self.fixture({**release, **change}), self.root / str(i), True)
 
     def test_changed_archive_is_refused_before_extracting(self):
         self.fixture()

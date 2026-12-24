@@ -42,7 +42,7 @@ const preferenceTips={
 if(windowsDesktop){
  preferenceTips.notify=preferenceTips.notify.replace('macOS','Windows')
  preferenceTips.snap=preferenceTips.snap.replace('Option','Alt')
- preferenceTips.updates='启动时检查风格预设与工作流模板。Windows 预览版的应用和节点随安装包更新。'
+ preferenceTips.updates='启动时检查风格预设与工作流模板。Windows 版的应用和节点随安装包更新。'
 }
 
 function readPreferences(saved={}){

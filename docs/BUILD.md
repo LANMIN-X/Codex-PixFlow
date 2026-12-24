@@ -6,6 +6,7 @@
 | --- | --- | --- |
 | `make mac` | `dist/Codex PixFlow.app` | Apple Silicon、WebKit、Core ML |
 | `make windows` | `dist/Codex-PixFlow-<版本>-windows-x64-preview.zip` | Windows x64、WebView2、ONNX Runtime |
+| `make windows-setup` | `dist/windows-release/<版本>-<提交>-<时间>/` | 本地正式版安装程序、ZIP、签名资源与摘要 |
 | `make verify-desktop` | 只读检查现有两份成品 | 对照当前提交和源码，检查共享文件、签名公钥、更新频道及 Mac 代码签名 |
 
 在 Apple Silicon Mac 上准备 Git、Go、Python 3.11+、Node.js、curl、Xcode 命令行工具和 make。完整构建前先提交并确认工作树干净。两条命令可单独运行，Windows 交叉构建无需虚拟机，实际运行验收需要 Windows。默认命令仅显示帮助。构建不会安装应用、上传资源或创建 Release。
@@ -27,12 +28,14 @@ backend/wheels 的分平台锁包含文件名、精确版本、大小、SHA-256 
 
 用构建机的 Python 和 packaging 运行 `python3 native/verify_wheels.py dist/wheel-audit`，可重新从清华索引核对并下载两端全部 wheel，验证摘要、RECORD 和当前平台依赖闭包。
 
-## Windows 候选安装程序
+## 一键打包 Windows
 
-在 Apple Silicon Mac 上安装 NSIS 3（含 Examples/Plugin SDK）、ImageMagick、librsvg 和 Zig（实测 0.14.1）。Homebrew 包名为 `makensis`、`imagemagick`、`librsvg`、`zig`。可用 `ZIG` 指定编译器的绝对路径。`make windows-setup` 先构建隔离 Windows ZIP，再生成中文单用户安装程序和 SHA-256 文件。原有 `make windows` 保留 ZIP 构建方式。构建无须在 Windows 上安装编译器。
+在干净的工程目录双击「打包 Windows.command」，或运行 `make windows-setup`。两者调用同一脚本 `native/windows/build.py --release`，完成 Windows x64 宿主编译、Python 本体验证、资源核对、节点签名、ZIP 与 NSIS 安装包生成、文件清单及 SHA-256 校验。每次构建写入独立目录，失败不覆盖旧包。脚本仅在本机生成文件，读取公开目录进行校验，不推送提交、资源或 GitHub Release。
 
-如需封装已经验收的 ZIP，运行 `python3 -B native/windows/installer.py --archive 路径 --sha256 已验收的完整摘要`。不传参数时使用 dist 下的 Windows ZIP 及同名 .sha256 文件。只接受带候选标记和独立资源锁的包。安装器的应用版本和源码提交来自实际输入包。单独封装不会修改应用或重新生成节点签名。使用本地 NSIS 时可以设置 MAKENSIS 为编译器的绝对路径，NSISDIR 指向 share/nsis。
+Windows 文件版本取 VERSION 和脚本中的 WINREV。正式版使用 Codex PixFlow、端口 17856 及当前用户的标准路径。应用与节点使用整包更新，风格和模板维持现有只读渠道。Windows 节点使用独立 Ed25519 签名，公钥固定在 `native/windows/update.pub`，本机私钥放在 `~/Library/Application Support/Codex PixFlow Windows Signing/nodes.key`，仅当前用户可读写。私钥应单独安全备份，不能放进仓库或分发包。缺少密钥或公钥不匹配会中止正式构建。该签名只用于节点资源。当前 EXE 没有 Windows Authenticode 发布者签名。
 
-安装界面与启动页共用 `native/brand` 的两个 SVG。构建时将其栅格化，用 Zig 编译 `setup_ui.c` 为 NSIS 的 x86 Unicode 插件，随安装器及卸载器一起封装。客户端仍为 x64。界面直接读取 NSIS 文件进度，静默模式跳过界面。
+在上方开发工具基础上需要 NSIS 3（含 Examples/Plugin SDK）、ImageMagick、librsvg、Zig，实测 NSIS 3.13 和 Zig 0.14.1。可通过 MAKENSIS、NSISDIR 和 ZIG 指定本机路径，也支持用户目录下的 Codex PixFlow Build Tools。安装器与启动页共用品牌 SVG。构建时将 setup_ui.c 编译成 NSIS x86 Unicode 插件，客户端仍是 x64，不要求用户自行安装编译器。
 
-安装器使用当前用户的本地应用目录，桌面、开始菜单和卸载项均带「候选版」。安装前检查 64 位系统和 WebView2，缺少 WebView2 时仅经确认打开微软官方页面。覆盖安装会检查正在运行的应用、暂存新文件并切换程序目录。卸载按打包文件清单清理，保留用户数据和按需安装的依赖。使用 `/S` 可静默安装或卸载，遇到占用时返回 3，缺少 WebView2 时返回 5。验证时确认安装目录的所有文件与输入 ZIP 一致，使用隔离数据目录检验快捷方式、首次启动、覆盖、卸载及用户文件保留。候选构建不签署 Windows 发布者证书，不发布到线上。
+`make windows-candidate` 仍生成隔离安装器。仅复封已验收候选时使用 `python3 -B native/windows/build.py --archive 路径 --sha256 完整摘要`。正式构建不会复用候选 ZIP、测试签名或候选安装路径。
+
+安装前检查 64 位系统和 WebView2。覆盖安装检查应用占用，暂存新文件后切换程序目录。卸载按清单清理，保留用户数据和按需下载的依赖。`/S` 静默安装或卸载，遇占用返回 3，缺少 WebView2 返回 5。验收时比对 payload.json 中全部文件，核实快捷方式、启动、覆盖、卸载和用户数据保留。

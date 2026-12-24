@@ -1,13 +1,14 @@
-.PHONY: help mac windows windows-setup verify-desktop
+.PHONY: help mac windows windows-setup windows-candidate verify-desktop
 help:
-	@echo "make mac | make windows | make windows-setup | make verify-desktop"
+	@echo "make mac | make windows | make windows-setup | make windows-candidate | make verify-desktop"
 mac:
 	bash native/build.sh
 windows:
 	python3 -B native/windows/build.py
 windows-setup:
-	PIXF_CANDIDATE=1 python3 -B native/windows/build.py
-	python3 -B native/windows/installer.py
+	python3 -B native/windows/build.py --release
+windows-candidate:
+	python3 -B native/windows/build.py --candidate-setup
 verify-desktop:
 	python3 -B native/package_resources.py verify
 	codesign --verify --deep --strict "dist/Codex PixFlow.app"

@@ -41,7 +41,7 @@ def builtin_script():
 
 def remote():
     if sys.platform == 'win32':
-        raise ValueError('Windows 预览版仅使用内置节点库')
+        raise ValueError('Windows 版仅使用内置节点库')
     if (ROOT / 'runtime-candidate').is_file():
         return json.loads((ROOT / REMOTE_FILE).read_bytes())
     return json.loads(download(REMOTE_FILE, 1024 * 1024))
@@ -49,7 +49,7 @@ def remote():
 
 def release():
     if sys.platform == 'win32':
-        raise ValueError('Windows 预览版使用独立的构建与校验流程')
+        raise ValueError('Windows 版使用独立的构建与校验流程')
     version, source = bundle()
     source = 'export default ' + source
     subprocess.run(['node', '--input-type=module', '--check'], input=source.encode(), check=True)

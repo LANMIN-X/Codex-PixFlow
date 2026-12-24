@@ -11,9 +11,19 @@ CRCCheck force
 !include "x64.nsh"
 !include "remove.nsh"
 
-!define PRODUCT "Codex PixFlow 候选版"
+!ifdef RELEASE
+  !define PRODUCT "Codex PixFlow"
+  !define FOLDER "Codex PixFlow"
+  !define KEY "CodexPixFlow"
+  !define MARKER "windows-release"
+!else
+  !define PRODUCT "Codex PixFlow 候选版"
+  !define FOLDER "Codex PixFlow Candidate"
+  !define KEY "PixFlowRuntimeCandidate"
+  !define MARKER "runtime-candidate"
+!endif
 !define APP "Codex PixFlow.exe"
-!define ID "Software\Microsoft\Windows\CurrentVersion\Uninstall\PixFlowRuntimeCandidate"
+!define ID "Software\Microsoft\Windows\CurrentVersion\Uninstall\${KEY}"
 !define WV "Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
 !addplugindir /x86-unicode "."
 
@@ -22,16 +32,16 @@ Caption "安装 Codex PixFlow"
 OutFile "PixFlowInstaller.exe"
 Icon "pixflow.ico"
 UninstallIcon "pixflow.ico"
-InstallDir "$LOCALAPPDATA\Programs\Codex PixFlow Candidate"
+InstallDir "$LOCALAPPDATA\Programs\${FOLDER}"
 BrandingText " "
 ShowInstDetails nevershow
 ShowUninstDetails nevershow
 XPStyle on
 SetFont "Microsoft YaHei UI" 9
-VIProductVersion "${VERSION}.2"
+VIProductVersion "${VERSION}.${WINREV}"
 VIAddVersionKey "ProductName" "${PRODUCT}"
 VIAddVersionKey "ProductVersion" "${VERSION}"
-VIAddVersionKey "FileVersion" "${VERSION}.2"
+VIAddVersionKey "FileVersion" "${VERSION}.${WINREV}"
 VIAddVersionKey "FileDescription" "Codex PixFlow 安装程序 · ${REV}"
 VIAddVersionKey "LegalCopyright" "Codex PixFlow"
 Page custom Welcome
@@ -48,7 +58,7 @@ Var Previous
 
 !macro LockSetup PREFIX
 Function ${PREFIX}LockSetup
-  System::Call 'kernel32::CreateMutexW(p 0, i 0, w "Local\PixFlowRuntimeCandidateSetup")p.r0 ?e'
+  System::Call 'kernel32::CreateMutexW(p 0, i 0, w "Local\${KEY}Setup")p.r0 ?e'
   Pop $1
   ${If} $0 == 0
   ${OrIf} $1 == 183
@@ -65,7 +75,7 @@ Function ${PREFIX}CheckClosed
   retry:
   System::Call 'kernel32::CreateFileW(w "$INSTDIR\app\${APP}", i 0x10000, i 0, p 0, i 3, i 0, p 0)p.r0'
   ${If} $0 == -1
-    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "请先从系统托盘退出 Codex PixFlow 候选版，再点击重试。" /SD IDCANCEL IDRETRY retry
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "请先从系统托盘退出 ${PRODUCT}，再点击重试。" /SD IDCANCEL IDRETRY retry
     SetErrorLevel 3
     Abort
   ${EndIf}
@@ -191,7 +201,7 @@ Section "PixFlow"
   IntCmp $0 145 invalid 0 invalid
   IfFileExists "$INSTDIR\app" 0 new
   StrCmp $Existing "$INSTDIR" 0 invalid
-  IfFileExists "$INSTDIR\app\Resources\runtime-candidate" 0 invalid
+  IfFileExists "$INSTDIR\app\Resources\${MARKER}" 0 invalid
   !insertmacro CheckTree "$INSTDIR\app"
   Call CheckClosed
   new:
@@ -281,7 +291,7 @@ Function un.onInit
   SetAutoClose true
   ReadRegStr $Existing HKCU "${ID}" "InstallLocation"
   StrCmp "$Existing\app" "$INSTDIR" 0 invalid
-  IfFileExists "$INSTDIR\Resources\runtime-candidate" 0 invalid
+  IfFileExists "$INSTDIR\Resources\${MARKER}" 0 invalid
   StrCpy $INSTDIR $Existing
   !insertmacro CheckFolder "$INSTDIR"
   !insertmacro CheckTree "$INSTDIR\app"

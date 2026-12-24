@@ -1,13 +1,13 @@
-# Codex PixFlow · Windows x64 预览版
+# Codex PixFlow · Windows x64
 
-将 ZIP 完整解压到本机短路径，例如 C:\PixFlow。打开「Codex PixFlow.exe」，保留旁边的 Resources 文件夹。程序自带 Python 3.13。打开「关于 → 管理内置库 → Python 环境」，默认使用内置 Python，自动复用已有组件，缺少时点击「下载依赖」。选择系统 Python 后若不支持，将自动使用内置 Python。系统需有 Microsoft Edge WebView2 运行时。当前文件没有 Windows 发布者签名。
+双击安装程序，点击「立即安装」。如使用免安装版，将 ZIP 完整解压到本机短路径，例如 C:\PixFlow。打开「Codex PixFlow.exe」，保留旁边的 Resources 文件夹。程序自带 Python 3.13。打开「关于 → 管理内置库 → Python 环境」，默认使用内置 Python，自动复用已有组件，缺少时点击「下载依赖」。选择系统 Python 后若不支持，将自动使用内置 Python。系统需有 Microsoft Edge WebView2 运行时。当前文件没有 Windows 发布者签名。
 
-- 支持在 Windows 11 上预览，已测环境为 Windows 11 ARM 的 x64 模拟。Intel 和 AMD 实机仍待验证。
+- 支持 Windows 11，已测环境为 Windows 11 ARM 的 x64 模拟。Intel 和 AMD 实机仍待验证。
 - 使用 Codex 时，先在 Windows 的 Codex 应用或 CLI 登录 ChatGPT。支持商店版自带的 CLI、PATH 中的 codex.exe 和默认 npm 全局安装。也可用环境变量 FLOW_CODEX 指定 codex.exe 的完整路径。用自己的 API 时，在「模型」中配置。
 - 单击左上角应用图标打开 Windows 系统菜单。双击图标或点击右上角关闭按钮会收进系统托盘。再次打开程序可恢复窗口，完全退出请在托盘菜单选「退出 Codex PixFlow」。
-- 隔离候选的图片默认保存在 %LOCALAPPDATA%\Codex PixFlow Candidate\Data，可在「设置」切换目录。工作流草稿由 WebView2 在当前 Windows 用户下保存。迁移电脑前先导出工作流，另行备份图片和历史。
+- 图片默认保存在 %LOCALAPPDATA%\Codex PixFlow\Data，隔离候选使用单独的 Codex PixFlow Candidate 目录，可在「设置」切换目录。工作流草稿由 WebView2 在当前 Windows 用户下保存。迁移电脑前先导出工作流，另行备份图片和历史。
 - 风格封面与深度模型按需下载。画质重建使用 Depth Anything V2 Small 的 ONNX Community FP16 版本，由 ONNX Runtime 在 CPU 上运行。模型来自 https://huggingface.co/onnx-community/depth-anything-v2-small ，许可见 Resources\native\Depth-LICENSE.txt。
-- 预览版应用与节点随整包更新，未接入 Mac 更新服务。风格和工作流读取现有公开目录。MCP 在「设置」内复制配置，Windows 版暂不自动安装 CLI 和技能链接。
+- 应用与节点随整包更新，未接入 Mac 更新服务。风格和工作流读取现有公开目录。MCP 在「设置」内复制配置，Windows 版暂不自动安装 CLI 和技能链接。
 
 ## 开发与测试
 
