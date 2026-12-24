@@ -12,13 +12,14 @@ unset PIXF_CANDIDATE PIXF_RUNTIME_SEED_APP
 base="$PWD/dist/mac-release"
 cache="$PWD/dist/.python-downloads"
 mkdir -p "$base" "$cache"
-work=$(mktemp -d "$base/.build-XXXXXX")
+# Run Xcode asset compilation outside privacy-protected Desktop folders.
+work=$(mktemp -d "${TMPDIR:-/tmp}/PixFlowBuild.XXXXXX")
 src="$work/source"
-result="$work/result"
+result=$(mktemp -d "$base/.result-XXXXXX")
 commit=$(git rev-parse HEAD)
 cleanup() {
     if [[ -f "$src/.git" ]]; then git worktree remove --force "$src" || return; fi
-    rm -rf "$work"
+    rm -rf "$work" "$result"
 }
 trap cleanup EXIT
 echo "1/4  准备独立构建目录"
