@@ -334,8 +334,18 @@ class Manager:
         self.update(interpreter=info, mode=mode)
         if not info['compatible']:
             raise ValueError(f'检测到 Python {info["version"]} / {info["arch"]} / {info["abi"]}，需要 {PLATFORM} 的常规 CPython 3.13')
-        records = Records(load_lock())
         row = dict(mode=mode, path=str(exe) if mode == 'system' else '', version=info['version'], arch=info['arch'])
+        # With no compatible system Python there is nothing to activate if
+        # the selected bundled interpreter is already serving this window.
+        # No files are loaded. Explicit integrity checks and repairs still run.
+        if self.state.get('fallback') and request['action'] == 'check' and rows and mode == 'builtin':
+            active = entry.CONTEXT or {}
+            if active.get('site') and rows[0] == dict(row, generation=active.get('generation')):
+                site = site_for(rows[0])
+                if context(rows[0], site) == active:
+                    self.update(phase='ready', detail='继续使用内置 Python')
+                    return
+        records = Records(load_lock())
         candidates = rows[1:2] if rollback else rows
         for cached in candidates:
             self.stop()
