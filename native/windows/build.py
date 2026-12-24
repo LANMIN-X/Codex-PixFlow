@@ -19,7 +19,7 @@ from package_resources import ROOT, CATALOG_COMMIT, CATALOG_HASHES, stage, catal
 DIST = ROOT / 'dist'
 CACHE = DIST / 'cache'
 APP = DIST / 'windows' / 'Codex PixFlow'
-WINREV = '11'
+WINREV = '12'
 TOOLS = Path.home() / 'Library/Application Support/Codex PixFlow Build Tools'
 VERSION = (ROOT / 'VERSION').read_text().strip()
 NAME = f'Codex-PixFlow-{VERSION}-windows-x64'
