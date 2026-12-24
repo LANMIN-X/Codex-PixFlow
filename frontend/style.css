@@ -950,7 +950,7 @@ dialog.ask{width:min(90vw,360px);padding:20px;box-shadow:var(--shadow)}
 .setup-stats strong{font-weight:550;color:var(--foreground)}
 .setup-actions{display:flex;justify-content:flex-end;gap:10px;align-items:center;margin-top:18px}
 .setup-actions button{min-height:36px;padding:0 15px;border-radius:8px}
-.setup-actions .primary{min-width:108px}
+:is(.setup-actions,.runtime-buttons) .primary{min-width:108px}
 .setup-actions .later{color:var(--muted-foreground)}
 @media(max-width:410px){
  #library-setup{padding:18px 16px}

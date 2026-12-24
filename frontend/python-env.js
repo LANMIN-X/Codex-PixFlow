@@ -55,8 +55,9 @@ function mountPythonEnvironment(dialog){
   lock(busy)
   cancel.hidden=!busy
   cancel.disabled=!busy
-  main.hidden=busy||ready
-  main.textContent=failed?'重试':s.restart?'立即启用':'下载依赖'
+  main.hidden=busy
+  main.onclick=ready?()=>dialog.close():submit
+  main.textContent=ready?'完成':failed?'重试':s.restart?'立即启用':'下载依赖'
   head.textContent=busy?(s.unpacking?'正在安装依赖…':s.total?'正在下载依赖 · '+Math.floor(s.done*100/s.total)+'%':
      s.downloading?'正在连接下载源…':s.testing?'正在初始化图像组件…':'正在检查环境…'):
     failed?(s.phase==='cancelled'?'下载已取消':s.downloading?'下载失败，请检查网络后重试':'检查未通过，请重试'):
@@ -103,11 +104,11 @@ function mountPythonEnvironment(dialog){
    get('.flow-progress').hidden=true;cancel.hidden=true
    lock(false);head.textContent='暂时无法启用，请重试';note('若问题持续，请重新打开应用。')
    console.warn('Python 环境',e.message)
-   main.hidden=false;main.textContent='重试'
+   main.hidden=false;main.textContent='重试';main.onclick=submit
   }finally{pending=false}
  }
  for(const input of panel.querySelectorAll('input'))input.onchange=()=>{fallback=false;refresh('check')}
- main.onclick=()=>refresh(state?.restart?'':'install')
+ function submit(){refresh(state?.restart?'':'install')}
  cancel.onclick=async()=>{
   cancel.disabled=true
   try{await api('python/cancel',{})}catch(e){note('取消失败，请重试。');cancel.disabled=false}
