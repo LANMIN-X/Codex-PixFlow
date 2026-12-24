@@ -165,6 +165,36 @@ class ImagesTests(unittest.TestCase):
                 egress.shutdown()
                 egress.server_close()
 
+    def test_check_draft_only_lists_models_and_preserves_saved_key(self):
+        with ThreadingHTTPServer(('127.0.0.1', 0), Fixture) as service, tempfile.TemporaryDirectory() as folder:
+            threading.Thread(target=service.serve_forever, daemon=True).start()
+            env = dict(os.environ, PORT='0', FLOW_DATA=folder, NO_BROWSER='1',
+                       FLOW_CODEX='/nonexistent', CODEX_HOME=folder+'/codex')
+            with subprocess.Popen([sys.executable, '-B', 'server.py', '--desktop'], cwd=ROOT,
+                                  env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL, text=True) as proc:
+                try:
+                    local = proc.stdout.readline().strip()
+                    def call(path, data=None):
+                        request = Request(local+'/image-api/'+path, headers={'Origin':local,'Content-Type':'application/json'},
+                                          data=json.dumps(data).encode() if data else None)
+                        with urlopen(request, timeout=5) as response:
+                            return json.load(response)
+                    base = f'http://127.0.0.1:{service.server_port}/v1'
+                    saved = call('settings', dict(baseUrl=base, key=API_KEY, model='my-image-model'))
+                    before = len(Fixture.calls)
+                    result = call('check', dict(baseUrl=base, key='fixture-draft', model='my-image-model'))
+                    self.assertTrue(result['listed'])
+                    self.assertEqual(call('settings'), saved)
+                    self.assertNotIn(API_KEY, json.dumps(saved))
+                    call('check', dict(revision=saved['profiles'][base]['revision']))
+                    self.assertEqual(Fixture.calls[before:], [
+                        ('/v1/models', 'Bearer fixture-draft', b''), ('/v1/models', 'Bearer '+API_KEY, b'')])
+                finally:
+                    proc.stdin.close()
+                    service.shutdown()
+                    proc.wait(timeout=8)
+
     def test_generate_and_edit_through_existing_queue(self):
         egress = ThreadingHTTPServer(('127.0.0.1', 0), Fixture)
         threading.Thread(target=egress.serve_forever, daemon=True).start()

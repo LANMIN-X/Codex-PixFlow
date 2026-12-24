@@ -1,5 +1,7 @@
 const $=s=>document.querySelector(s), all=s=>[...document.querySelectorAll(s)], main=$('main'), world=$('#world'), menu=$('#menu'), side=$('aside')
 const paths={
+eye:'M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z',
+eyeOff:'M3 3l18 18M9.8 5.2A11 11 0 0 1 12 5c6.4 0 10 7 10 7a19 19 0 0 1-3 3.9M6.3 6.4A19 19 0 0 0 2 12s3.6 7 10 7c1.8 0 3.4-.5 4.8-1.3M10 10a3 3 0 0 0 4 4',
 layers:'M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5',
 resize:'M5 19 19 5M12 19l7-7',
 stitch:'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z',
@@ -5616,26 +5618,25 @@ function writeModels(changes,models){
  return modelValues()
 }
 function apiHealth(profile){
- if(!profile?.configured)return {state:'idle',label:'待配置',detail:'保存 Key 后测试连接。'}
+ if(!profile?.configured)return {state:'idle',label:'待配置',detail:'填写并保存 API Key 后即可验证。'}
  const {connection,generation}=profile.health||{}
- if(connection?.ok&&!profile.model)return {state:'connected',label:'已连接，待选模型',detail:'请选择生图模型。',time:connection.time}
- if(connection&&!connection.ok&&(!generation||connection.time>=generation.time)){
-  return {state:'error',label:'连接失败',detail:connection.error,time:connection.time}
+ if(connection&&(!generation||connection.time>=generation.time)){
+  const {time,error}=connection
+  if(!connection.ok)return {state:'error',label:/返回 401/.test(error)?'Key 无效':/返回 403/.test(error)?'无权读取模型':'验证失败',detail:error,time}
+  if(!profile.model)return {state:'connected',label:'已连接',detail:'请选择生图模型。',time}
+  if(!connection.listed)return {state:'warning',label:'已连接',detail:'列表中未找到当前生图模型。',time}
+  return {state:'connected',label:'API 已连接',detail:'',time}
  }
- if(generation?.ok)return {state:'verified',label:'已验证可生图',detail:'已实际出图。',time:generation.time}
+ if(generation?.ok)return {state:'verified',label:'生图已验证',detail:'',time:generation.time}
  if(generation)return {state:'error',label:'最近生图失败',detail:'在生成历史查看错误。',time:generation.time}
- if(connection?.ok){
-  return {state:connection.listed?'connected':'warning',label:connection.listed?'已连接，生图待验证':'已连接，模型未列出',
-   detail:connection.listed?'模型已列出，尚未实际出图。':'请核对模型 ID。',time:connection.time}
- }
- return {state:'idle',label:'已保存，未测试',detail:'先测试连接。'}
+ return {state:'idle',label:'已保存，待验证',detail:''}
 }
 function renderApiHealth(box,profile){
  if(!box)return
  const health=apiHealth(profile)
  box.dataset.state=health.state
  const date=health.time?new Date(health.time).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}):''
- box.innerHTML='<div><strong>'+esc(health.label)+'</strong>'+(date?'<time>'+esc(date)+'</time>':'')+'</div><p>'+esc(health.detail||'')+'</p>'
+ box.innerHTML='<div><strong>'+esc(health.label)+'</strong>'+(date?'<time>'+esc(date)+'</time>':'')+'</div>'+(health.detail?'<p>'+esc(health.detail)+'</p>':'')
 }
 async function loadApiCapabilities(){
  const r=await api('image-api/status')
@@ -5658,7 +5659,7 @@ function paintApiAccess(){
  const profile=apiConfig?.profiles[apiConfig.baseUrl]
  const health=apiHealth(profile)
  status.dataset.apiHealth=health.state
- const label='API '+health.label
+ const label=health.label.startsWith('API ')?health.label:'API '+health.label
  $('#account').textContent=label
  status.title=profile?.configured?(apiConfig.baseUrl||'OpenAI 官方')+' · '+profile.model+'\n'+health.detail:health.detail
  status.setAttribute('aria-label',label+'，打开模型面板')
@@ -5670,30 +5671,6 @@ async function readApiSettings(){
  paintApiAccess()
  renderGlobalModelName()
  return apiConfig
-}
-let apiTrial=false
-async function tryApiImage(profile,onProgress){
- if(apiTrial)throw Error('已有 API 试生图在进行')
- if(runningTab)throw Error('请等当前工作流结束后再试生图')
- apiTrial=true
- try{
-  const job=await api('run',{provider:'api',apiRevision:profile.revision,refs:[],alpha:false,
-   prompt:'API 试生图：白底中央一个纯蓝色方块，无文字。',requestId:crypto.randomUUID()})
-  for(let i=0;i<240;i++){
-   const {items}=await api('jobs/'+job.id)
-   const item=items.find(j=>j.id===job.id)
-   if(!item)throw Error('未找到试生图任务，请检查队列')
-   if(item.state==='done'&&item.image)return item
-   if(!inProgress(item))throw Error(jobError(item)||item.msg||'试生图未完成，请查看生成历史')
-   onProgress(item.state==='waiting'?'试生图排队中…':'正在试生成一张图…')
-   await new Promise(resolve=>setTimeout(resolve,1000))
-  }
-  throw Error('试生图仍未完成，请在队列查看；不会自动重试')
- }finally{
-  apiTrial=false
-  readApiSettings().catch(()=>{})
-  refresh().catch(()=>{})
- }
 }
 function normalizeApiField(value){
  value=value.trim().replace(/\/+$/,'')
@@ -5720,17 +5697,58 @@ async function renderApiForm(box){
  box.innerHTML='<div id="api-health" class="api-health" role="status"></div><form class="image-api-form"><label>Base URL'+
   '<input class="input" name="baseUrl" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://api.openai.com/v1"></label>'+
   '<div class="api-key-row"><div class="api-key-title"><label for="image-api-key">API Key</label>'+
-  '<button class="btn" type="button" data-variant="ghost" data-clear-key>移除 Key</button></div>'+
-  '<input class="input" id="image-api-key" name="key" type="password" autocomplete="off" spellcheck="false"></div>'+
+  '<button class="btn" type="button" data-variant="ghost" data-clear-key>移除</button></div>'+
+  '<div class="api-secret"><input class="input" id="image-api-key" name="key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false">'+
+  '<button type="button" data-reveal-key aria-label="显示 API Key" aria-pressed="false">'+icon('eye')+'</button></div></div>'+
+  '<div class="api-section-heading"><strong>模型设置</strong><button class="btn" type="button" data-variant="ghost" data-test-api>'+icon('refresh')+'刷新模型</button></div>'+
   picker('调度模型','textModel')+picker('生图模型','model')+
   '<div class="api-model-options">'+setting('推理强度','effort')+setting('画质','quality')+'</div>'+
-  '<div class="image-api-controls"><button class="btn" type="button" data-variant="secondary" data-test-api>刷新模型</button>'+
-  '<button class="btn" type="submit">保存</button></div>'+
-  '<div class="image-api-controls api-trial"><button class="btn" type="button" data-variant="ghost" data-trial-api>试生成 1 张（计费）</button></div><p role="status" class="api-form-status"></p></form>'
+  '<div class="image-api-controls"><button class="btn" type="button" data-variant="secondary" data-verify-key title="请求模型列表，不生成图片">验证 Key</button>'+
+  '<button class="btn" type="submit">保存配置</button></div><p role="status" class="api-form-status"></p></form>'
  const form=box.querySelector('form'),{baseUrl,key,model,quality,textModel,effort}=form.elements
  const status=form.querySelector('[role=status]'),test=form.querySelector('[data-test-api]'),clear=form.querySelector('[data-clear-key]')
- const card=box.querySelector('#api-health'),trial=form.querySelector('[data-trial-api]')
- const lockControls=busy=>form.querySelectorAll('button').forEach(button=>button.disabled=busy)
+ const card=box.querySelector('#api-health'),verify=form.querySelector('[data-verify-key]'),eye=form.querySelector('[data-reveal-key]')
+ let revealedSaved=false,hideTimer,revealId=0
+ function reveal(visible){
+  clearTimeout(hideTimer)
+  if(!visible){
+   revealId++
+   if(revealedSaved)key.value=''
+   revealedSaved=key.readOnly=false
+  }else hideTimer=setTimeout(()=>reveal(false),15000)
+  key.type=visible?'text':'password'
+  eye.innerHTML=icon(visible?'eyeOff':'eye')
+  eye.setAttribute('aria-pressed',String(visible))
+  eye.title=visible?'隐藏 API Key':'显示 API Key'
+  eye.setAttribute('aria-label',eye.title)
+ }
+ eye.onclick=async()=>{
+  if(key.type==='text')return reveal(false)
+  if(key.value)return reveal(true)
+  const profile=settings.profiles[selected]
+  if(!profile?.configured){key.focus();return}
+  if(!window.mygo?.call||selected!==settings.baseUrl){status.textContent='请在桌面应用中查看当前已启用的 Key。';return}
+  const id=++revealId
+  try{
+   const value=await window.mygo.call('Storage.RevealAPIKey',profile.revision)
+   if(id!==revealId||!box.isConnected||!form.isConnected||key.value||document.hidden)return
+   key.value=value
+   revealedSaved=key.readOnly=true
+   reveal(true)
+  }catch{if(id===revealId)status.textContent='无法查看 Key，请重新打开模型面板。'}
+ }
+ key.oninput=()=>{revealId++;if(!key.value)reveal(false)}
+ const hideKey=()=>reveal(false)
+ const observer=new MutationObserver(()=>{
+  if(form.isConnected)return
+  hideKey()
+  window.removeEventListener('blur',hideKey)
+  observer.disconnect()
+ })
+ observer.observe(document.body,{subtree:true,childList:true})
+ window.addEventListener('blur',hideKey)
+ baseUrl.addEventListener('input',hideKey)
+ const lockControls=busy=>form.querySelectorAll('button,input').forEach(control=>control.disabled=busy)
  const imageLike=id=>/(image|dall.?e|flux|seedream|stable.diffusion|sdxl|ideogram|imagen|recraft)/i.test(id)
  function choose(input,label,items,value,onChange){
   const slot=form.querySelector('[data-api-pick="'+input.name+'"]')
@@ -5763,7 +5781,9 @@ async function renderApiForm(box){
   card.dataset.profile=next
   renderApiHealth(card,saved)
   key.value=''
-  key.placeholder=saved?.configured?'已保存，留空保持不变':'输入此地址对应的 API Key'
+  reveal(false)
+  key.placeholder=saved?.configured?'********************':'输入 API Key'
+  clear.hidden=!saved?.configured
   model.value=saved?.model??(next?'':fallback)
   textModel.value=saved?.textModel||''
   effort.value=saved?.effort||''
@@ -5777,22 +5797,24 @@ async function renderApiForm(box){
  baseUrl.value=settings.baseUrl
  update(true)
  baseUrl.addEventListener('change',()=>update())
- const savedProfile=()=>{
-  const profile=settings.profiles[settings.baseUrl]
-  if(!profile?.configured||settings.baseUrl!==selected||model.value.trim()!==profile.model||
-     quality.value!==profile.quality||textModel.value.trim()!==(profile.textModel||'')||
-     effort.value!==(profile.effort||'')||key.value.trim())throw Error('先保存当前配置。')
-  return profile
- }
  const action=async kind=>{
   if(normalizeApiField(baseUrl.value)!==selected)update()
+  reveal(false)
+  const draftKey=key.value.trim()
   lockControls(true)
-  status.textContent=kind==='test'?'正在刷新模型…':'正在保存…'
+  const checking=kind==='test'||kind==='verify'
+  status.textContent=kind==='verify'?'正在验证 Key…':kind==='test'?'正在刷新模型…':'正在保存…'
   try{
-   if(kind==='test'){
-    const profile=savedProfile()
-    const result=await api('image-api/check',{revision:profile.revision})
-    status.textContent='已刷新 '+result.models.length+' 个模型。'
+   if(checking){
+    const profile=settings.profiles[selected]
+    if(!draftKey&&(!profile?.configured||selected!==settings.baseUrl))throw Error('请先输入 API Key 或保存当前配置。')
+    const result=await api('image-api/check',draftKey?{baseUrl:selected,key:draftKey,model:model.value.trim()}:{revision:profile.revision})
+    if(draftKey){
+     const draft={configured:true,model:model.value.trim(),health:{connection:{...result,time:Date.now()}}}
+     renderApiHealth(card,draft)
+     fillPickers(draft)
+    }
+    status.textContent=(kind==='verify'?'连接成功，已获取 ':'已刷新 ')+result.models.length+' 个模型。'
    }else{
     settings=apiConfig=await api('image-api/settings',{baseUrl:baseUrl.value,model:model.value.trim(),quality:quality.value,
      key:key.value.trim(),textModel:textModel.value.trim(),effort:effort.value,clearKey:kind==='clear'})
@@ -5801,37 +5823,17 @@ async function renderApiForm(box){
     update(true)
     status.textContent=kind==='clear'?'已移除此地址的 Key。':'已保存到本机。'
    }
-  }catch(err){status.textContent=err.message}
+  }catch(err){
+   status.textContent=err.message
+   if(checking&&draftKey)renderApiHealth(card,{configured:true,health:{connection:{ok:false,error:err.message}}})
+  }
   finally{
-   if(kind==='test')try{settings=await readApiSettings();fillPickers(settings.profiles[selected])}catch{}
+   if(checking&&!draftKey)try{settings=await readApiSettings();fillPickers(settings.profiles[selected])}catch{}
    lockControls(false)
    clear.disabled=!settings.profiles[selected]?.configured
   }
  }
- trial.onclick=async()=>{
-  try{
-   const profile=savedProfile()
-   if(!profile.model)throw Error('先选择生图模型。')
-   const provider=settings.baseUrl?new URL(settings.baseUrl).host:'OpenAI 官方'
-   if(!await ask('用 '+provider+' 的 '+profile.model+' 生成一张测试图。会产生一次实际 API 调用并按服务商计费。','确认试生成'))return
-   lockControls(true)
-   status.textContent='正在提交试生图…'
-   const item=await tryApiImage(profile,message=>{status.textContent=message})
-   status.textContent='试生图成功，图片已保存到生成历史。'
-   const link=document.createElement('button')
-   link.type='button'
-   link.className='btn'
-   link.dataset.variant='ghost'
-   link.textContent='查看测试图'
-   link.onclick=()=>openImg(item.image)
-   status.append(' ',link)
-  }catch(err){status.textContent=err.message}
-  finally{
-   try{settings=await readApiSettings()}catch{}
-   lockControls(false)
-   clear.disabled=!settings.profiles[selected]?.configured
-  }
- }
+ verify.onclick=()=>{if(form.checkValidity())action('verify')}
  form.onsubmit=e=>{e.preventDefault();action('save')}
  test.onclick=()=>{if(form.checkValidity())action('test')}
  clear.onclick=async()=>{

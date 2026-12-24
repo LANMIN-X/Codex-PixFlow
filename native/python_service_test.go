@@ -88,3 +88,23 @@ func TestPackagedPythonService(t *testing.T) {
 		t.Fatalf("unexpected first-launch image capabilities: HTTP %d, %+v", response.StatusCode, status)
 	}
 }
+
+func TestRevealActiveAPIKey(t *testing.T) {
+	resources := os.Getenv("PIXFLOW_TEST_RESOURCES")
+	if resources == "" || runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
+		t.Skip("requires Mac bundle")
+	}
+	home := t.TempDir()
+	t.Setenv("FLOW_DATA", home)
+	revision := strings.Repeat("a", 32)
+	fixture := `{"active":"","profiles":{"":{"key":"fixture-local-only","revision":"` + revision + `","model":"example","quality":"auto"}}}`
+	if err := os.WriteFile(filepath.Join(home, "images-api.json"), []byte(fixture), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if value, err := readAPIKey(resources, revision); err != nil || value != "fixture-local-only" {
+		t.Fatal("cannot reveal fixture key", err)
+	}
+	if value, err := readAPIKey(resources, strings.Repeat("b", 32)); err == nil || value != "" {
+		t.Fatal("stale revision accepted")
+	}
+}

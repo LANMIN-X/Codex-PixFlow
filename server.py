@@ -234,6 +234,12 @@ class Handler(BaseHTTPRequestHandler):
             if self.path=='/depth-preview':return self.reply(depth_preview(r))
             if self.path=='/image-api/settings':return self.reply(generation.IMAGE_API.save(r))
             if self.path=='/image-api/check':
+                if set(r)=={'baseUrl','key','model'}:
+                    # Check a newly entered key without changing the saved profile.
+                    if not isinstance(r['key'],str) or not re.fullmatch(r'[!-~]{1,512}',r['key']):
+                        raise ValueError('请填写有效的 API Key')
+                    base=image_api.normalize(r['baseUrl']) or image_api.OFFICIAL
+                    return self.reply(image_api.check(dict(base=base,key=r['key'],model=r['model'])))
                 if set(r)!={'revision'} or not isinstance(r['revision'],str):raise ValueError('请先保存 API 配置')
                 profile=generation.IMAGE_API.resolve(r['revision'])
                 try:

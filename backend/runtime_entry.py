@@ -126,6 +126,15 @@ def main():
     if task == 'info':
         print(json.dumps(info()))
         return
+    if task == 'reveal-key':
+        # Private child pipe only. The HTTP settings API never returns credentials.
+        isolate(None)
+        from backend.image_api import Settings
+        data = Settings(os.getenv('FLOW_DATA', Path.home() / 'ImageFlow'))
+        revision = sys.stdin.readline().strip()
+        profile = data.resolve(revision)
+        sys.stdout.write(profile['key'])
+        return
     if task == 'launch':
         isolate(None)
         from backend.runtime_env import launch

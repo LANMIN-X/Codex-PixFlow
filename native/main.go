@@ -149,6 +149,31 @@ func (s *Storage) RestartPython() error {
 	return err
 }
 
+// Reveal only the active revision to the trusted desktop WebView. Never put
+// the credential in process arguments, HTTP responses or diagnostic output.
+func (*Storage) RevealAPIKey(revision string) (string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	return readAPIKey(resourcesFor(exe), revision)
+}
+
+func readAPIKey(resources, revision string) (string, error) {
+	cmd := platformCommand(resources)
+	if len(revision) != 32 || strings.ContainsAny(revision, "\r\n") || cmd.Args[len(cmd.Args)-1] != "launch" {
+		return "", fmt.Errorf("当前配置不可查看")
+	}
+	cmd.Args[len(cmd.Args)-1] = "reveal-key"
+	cmd.Dir = resources
+	cmd.Stdin = strings.NewReader(revision + "\n")
+	out, err := cmd.Output()
+	if err != nil || len(out) == 0 || len(out) > 512 {
+		return "", fmt.Errorf("无法查看 Key，请重新打开模型面板")
+	}
+	return string(out), nil
+}
+
 func (*Storage) ChooseFolder() (string, error) {
 	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 		Title: "选择图片保存位置", ButtonLabel: "选择文件夹", Directory: true, CreateDirectories: true,
