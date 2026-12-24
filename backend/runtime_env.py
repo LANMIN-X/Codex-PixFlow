@@ -410,39 +410,47 @@ class Manager:
             if missing:
                 self.update(phase='missing', detail='待安装或修复 · ' + '、'.join(missing))
                 return
-            total = sum(p['size'] for p in downloads)
-            file_count = sum(len(records.files[p['name']]) for p in downloads)
-            installed = 0
+            # One byte counter covers acquiring the archives and writing their
+            # reviewed contents. Cache-only checks have no transfer phase.
+            checking = request['action'] == 'check'
+            transfer_size = 0 if checking else sum(p['size'] for p in downloads)
+            total = transfer_size + sum(size for pkg in downloads
+                                        for _, size in records.files[pkg['name']].values())
             completed = 0
+            high_water = 0
+            self.update(done=0, total=total, testing=False)
 
             def progress(**values):
-                self.update(detail=values['detail'], done=completed + values['done'], total=total)
+                nonlocal high_water
+                # Retries may start at zero on another mirror. Never count a
+                # repeated byte twice or move the displayed progress backwards.
+                high_water = max(high_water, completed + values['done'])
+                self.update(detail=values['detail'], done=high_water)
 
-            def unpacked():
-                nonlocal installed
-                self.stop()
-                installed += 1
-                if installed % 32 == 0:
-                    self.update(unpacked=installed)
+            def written(size):
+                nonlocal completed
+                completed += size
+                self.update(done=completed)
 
             # Finish the whole transfer before unpacking. A per-wheel switch
             # makes the UI bounce between download and installation.
             wheels = []
             for pkg in downloads:
                 self.stop()
-                self.update(downloading=request['action'] != 'check')
+                self.update(downloading=not checking)
                 # A check must never initiate a download, even if the cache
                 # disappears after inspection. install() checks each member.
-                wheel = (cache / pkg['file'] if request['action'] == 'check' else
+                wheel = (cache / pkg['file'] if checking else
                          fetch(pkg, cache, request.get('official', False), progress, self.stop))
                 wheels.append((pkg, wheel))
-                completed += pkg['size']
-            self.update(downloading=False, unpacking=True, unpacked=0, fileCount=file_count,
-                        detail='正在安装依赖', done=0, total=0)
+                if not checking:
+                    completed += pkg['size']
+                    self.update(done=completed)
+            self.update(downloading=False, unpacking=True, detail='正在安装依赖')
             for pkg, wheel in wheels:
-                records.install(pkg, stage, wheel, unpacked, wheel=True)
+                records.install(pkg, stage, wheel, self.stop, wheel=True, on_write=written)
                 self.package(pkg['name'], 'wheel 已校验')
-            self.update(detail='正在校验本机已安装环境', done=0, total=0, unpacking=False)
+            self.update(detail='正在校验本机已安装环境')
             records.verify(stage, self.stop)
             row['generation'] = uuid.uuid4().hex[:12]
             # Windows can keep mapped DLLs locked after a probe exits. Move files to their
@@ -461,7 +469,7 @@ class Manager:
 
     def test_environment(self, exe, ctx):
         detail = '正在测试系统 Python 与 V7 拼接' if ctx['mode'] == 'system' else '正在加载图像组件'
-        self.update(detail=detail, testing=True)
+        self.update(detail=detail, testing=True, unpacking=False)
         probe(exe, ctx, self.stop)
 
     def commit(self, row, rows):

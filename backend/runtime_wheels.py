@@ -136,7 +136,7 @@ class Records:
         possible = (self.legacy.get(name), expected)
         return any(pair and len(data) == pair[1] and self.digest(data) == pair[0] for pair in possible)
 
-    def install(self, pkg, dest, source, stop, wheel=False, data_dir=None):
+    def install(self, pkg, dest, source, stop, wheel=False, data_dir=None, on_write=None):
         # Read only reviewed members. Global pip RECORDs and launch scripts are never run.
         from contextlib import nullcontext
         project = pkg['name']
@@ -163,6 +163,8 @@ class Records:
                     path.parent.mkdir(parents=True, exist_ok=True)
                     created.add(path.parent)
                 path.write_bytes(data)
+                if on_write:
+                    on_write(len(data))
 
     def verify(self, site, stop=lambda: None):
         expected = {name: pair for files in self.files.values() for name, pair in files.items()}

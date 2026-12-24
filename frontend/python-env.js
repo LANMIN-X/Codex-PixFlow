@@ -50,16 +50,17 @@ function mountPythonEnvironment(dialog){
   const info=s.interpreter||s.selected||s.bundled
   const arch=info?.arch==='win-amd64'?'x64':'ARM64'
   get('small').textContent=info?.version?'Python '+info.version+' · '+arch:''
-  progress.hidden=!busy
+  const percent=s.total?Math.min(100,Math.floor(s.done*100/s.total)):0
+  if(busy)setProgress(progress,s.testing?null:percent)
+  progress.hidden=!busy||(!s.total&&!s.testing)
   lock(busy)
   cancel.hidden=!busy
   cancel.disabled=!busy
   main.hidden=busy
   main.onclick=ready?()=>dialog.close():submit
   main.textContent=ready?'完成':failed?'重试':s.restart?'立即启用':'下载依赖'
-  const percent=(done,total)=>total?' · '+Math.floor(done*100/total)+'%':'…'
-  head.textContent=busy?(s.unpacking?'正在安装依赖'+percent(s.unpacked,s.fileCount):
-     s.downloading?'正在下载依赖'+percent(s.done,s.total):s.testing?'正在初始化图像组件…':'正在检查环境…'):
+  head.textContent=busy?(s.testing?'正在应用图像组件…':s.total?
+     (s.unpacking?'正在安装依赖':'正在下载依赖')+' · '+percent+'%':'正在检查环境…'):
     failed?(s.phase==='cancelled'?'下载已取消':s.downloading?'下载失败，请检查网络后重试':'检查未通过，请重试'):
     s.restart?'依赖已就绪':ready?'图像功能已就绪':'下载依赖后即可使用图像功能'
   const hints=[]
@@ -73,7 +74,7 @@ function mountPythonEnvironment(dialog){
   state=s
   applying=true
   lock(true);main.hidden=true;cancel.hidden=false;cancel.style.visibility='hidden'
-  progress.hidden=false
+  setProgress(progress,null);progress.hidden=false
   head.textContent='正在启用图像功能…'
   try{
    const jobs=await api('jobs/active')
