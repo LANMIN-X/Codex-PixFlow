@@ -15,10 +15,7 @@ CRCCheck force
 !define APP "Codex PixFlow.exe"
 !define ID "Software\Microsoft\Windows\CurrentVersion\Uninstall\PixFlowRuntimeCandidate"
 !define WV "Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
-!define BG "191A1C"
-!define INK "F6F4EF"
-!define MUTE "B2B7BA"
-!define MINT "7FE7CF"
+!addplugindir /x86-unicode "."
 
 Name "${PRODUCT}"
 Caption "安装 Codex PixFlow"
@@ -38,20 +35,16 @@ VIAddVersionKey "FileVersion" "${VERSION}.2"
 VIAddVersionKey "FileDescription" "Codex PixFlow 安装程序 · ${REV}"
 VIAddVersionKey "LegalCopyright" "Codex PixFlow"
 Page custom Welcome
-Page instfiles
+Page instfiles "" Progress
 Page custom Finish OpenApp
-UninstPage uninstConfirm
-UninstPage instfiles
+UninstPage custom un.Confirm
+UninstPage instfiles "" un.Progress
+UninstPage custom un.Finish
 LoadLanguageFile "${NSISDIR}/Contrib/Language files/SimpChinese.nlf"
-UninstallText "将移除 Codex PixFlow 候选版和快捷方式。工作流、图片和已下载的依赖将保留。"
 Var Panel
-Var PathLabel
 Var Existing
 Var Stage
 Var Previous
-Var Logo
-Var Heading
-Var Button
 
 !macro LockSetup PREFIX
 Function ${PREFIX}LockSetup
@@ -124,77 +117,65 @@ Function .onInit
   ${EndIf}
 FunctionEnd
 
-Function Browse
-  Pop $0
-  nsDialogs::SelectFolderDialog "选择安装位置" "$LOCALAPPDATA\Programs"
-  Pop $0
-  ${If} $0 != "error"
-    StrCpy $INSTDIR "$0\Codex PixFlow Candidate"
-    ${NSD_SetText} $PathLabel "$INSTDIR"
-  ${EndIf}
-FunctionEnd
+!macro Surface PAGE
+  StrCpy $0 "${PAGE}"
+  StrCpy $1 $Panel
+  StrCpy $2 "${VERSION}   ·   Windows x64"
+  StrCpy $3 "$PLUGINSDIR\brand.bmp"
+  PixFlowUI::Show /NOUNLOAD
+!macroend
 
-Function Header
-  nsDialogs::Create 1018
-  Pop $Panel
-  SetCtlColors $Panel ${INK} ${BG}
-  GetDlgItem $Button $HWNDPARENT 1
-  ${NSD_CreateIcon} 12u 13u 28u 28u ""
-  Pop $0
-  SetCtlColors $0 ${INK} ${BG}
-  ${NSD_SetIconFromInstaller} $0 $Logo
-  ${NSD_CreateLabel} 42u 10u 235u 20u "Codex PixFlow"
-  Pop $0
-  CreateFont $1 "Segoe UI" 16 650
-  SendMessage $0 ${WM_SETFONT} $1 1
-  SetCtlColors $0 ${INK} ${BG}
-  ${NSD_CreateLabel} 43u 31u 240u 13u "${VERSION}   ·   Windows x64   ·   候选版"
-  Pop $0
-  SetCtlColors $0 ${MINT} ${BG}
-  ${NSD_CreateLabel} 12u 55u 195u 18u ""
-  Pop $Heading
-  CreateFont $1 "Microsoft YaHei UI" 11 600
-  SendMessage $Heading ${WM_SETFONT} $1 1
-  SetCtlColors $Heading ${INK} ${BG}
+!macro InitSurface PREFIX
+Function ${PREFIX}.onGUIInit
+  InitPluginsDir
+  File /oname=$PLUGINSDIR\brand.bmp "brand.bmp"
 FunctionEnd
+!macroend
+!insertmacro InitSurface ""
+!insertmacro InitSurface "un"
 
 Function Welcome
-  Call Header
+  nsDialogs::Create 1018
+  Pop $Panel
   ${If} $Existing == ""
-    ${NSD_SetText} $Button "立即安装"
-    ${NSD_SetText} $Heading "安装到当前用户"
-    ${NSD_CreateLink} 219u 56u 62u 15u "更改位置"
-    Pop $0
-    SetCtlColors $0 ${MINT} ${BG}
-    ${NSD_OnClick} $0 Browse
+    !insertmacro Surface 0
   ${Else}
-    ${NSD_SetText} $Button "更新安装"
-    ${NSD_SetText} $Heading "更新并保留已有数据"
+    !insertmacro Surface 1
   ${EndIf}
-  ${NSD_CreateLabel} 12u 76u 271u 24u "$INSTDIR"
-  Pop $PathLabel
-  SetCtlColors $PathLabel ${MUTE} ${BG}
-  ${NSD_CreateLabel} 12u 110u 271u 23u "自带 Python。图像功能所需的依赖可在应用内按需下载。"
-  Pop $0
-  SetCtlColors $0 ${MUTE} ${BG}
   nsDialogs::Show
-  ${NSD_FreeIcon} $Logo
+FunctionEnd
+
+Function Progress
+  FindWindow $Panel "#32770" "" $HWNDPARENT
+  !insertmacro Surface 2
 FunctionEnd
 
 Function Finish
-  Call Header
-  ${NSD_SetText} $Button "启动应用"
-  ${NSD_SetText} $Heading "安装完成"
-  ${NSD_CreateLabel} 12u 78u 268u 34u "可从桌面或开始菜单打开 PixFlow。$\r$\n需要图像功能时，前往「管理内置库」下载依赖。"
-  Pop $0
-  SetCtlColors $0 ${MUTE} ${BG}
+  nsDialogs::Create 1018
+  Pop $Panel
   GetDlgItem $0 $HWNDPARENT 2
   EnableWindow $0 1
-  ${NSD_SetText} $0 "关闭"
-  GetDlgItem $0 $HWNDPARENT 3
-  ShowWindow $0 0
+  !insertmacro Surface 3
   nsDialogs::Show
-  ${NSD_FreeIcon} $Logo
+FunctionEnd
+
+Function un.Confirm
+  nsDialogs::Create 1018
+  Pop $Panel
+  !insertmacro Surface 4
+  nsDialogs::Show
+FunctionEnd
+
+Function un.Progress
+  FindWindow $Panel "#32770" "" $HWNDPARENT
+  !insertmacro Surface 5
+FunctionEnd
+
+Function un.Finish
+  nsDialogs::Create 1018
+  Pop $Panel
+  !insertmacro Surface 6
+  nsDialogs::Show
 FunctionEnd
 
 Function OpenApp
@@ -297,6 +278,7 @@ SectionEnd
 
 Function un.onInit
   Call un.LockSetup
+  SetAutoClose true
   ReadRegStr $Existing HKCU "${ID}" "InstallLocation"
   StrCmp "$Existing\app" "$INSTDIR" 0 invalid
   IfFileExists "$INSTDIR\Resources\runtime-candidate" 0 invalid

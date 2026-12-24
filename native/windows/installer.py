@@ -75,12 +75,35 @@ def removal_script(files):
     return '\n'.join(commands) + '\n'
 
 
+def build_ui(work):
+    # NSIS uses a 32-bit Unicode host. The plugin is local, built from source.
+    compiler = os.environ.get('MAKENSIS', 'makensis')
+    nsis = Path(os.environ['NSISDIR']) if 'NSISDIR' in os.environ else (
+        Path(shutil.which(compiler)).resolve().parents[1] / 'share/nsis')
+    sdk = nsis / 'Examples/Plugin'
+    if not (sdk / 'nsis/pluginapi.h').is_file():
+        raise FileNotFoundError('NSIS plugin SDK not found. Set NSISDIR to share/nsis.')
+    subprocess.run([os.environ.get('ZIG', 'zig'), 'cc', '-target', 'x86-windows-gnu',
+                    '-shared', '-Os', '-s', '-DUNICODE', '-D_UNICODE', '-isystem', str(sdk),
+                    str(HERE / 'setup_ui.c'), '-luser32', '-lgdi32', '-lcomctl32', '-lshell32',
+                    '-lole32', '-o', 'PixFlowUI.dll'], cwd=work, check=True)
+    # Render the same two vector assets as the startup screen at 3x.
+    for name, width in [('mark', 42), ('wordmark', 218)]:
+        subprocess.run(['rsvg-convert', '-w', str(width * 3), '-o', name + '.png',
+                        str(HERE.parent / 'brand' / (name + '.svg'))], cwd=work, check=True)
+    subprocess.run(['magick', '-size', '807x93', 'xc:#171717',
+                    'mark.png', '-geometry', '+0+1', '-composite',
+                    'wordmark.png', '-geometry', '+153+11', '-composite',
+                    '-alpha', 'off', '-depth', '8', 'BMP3:brand.bmp'], cwd=work, check=True)
+
+
 def build(archive, expected):
     output = DIST / f'Codex-PixFlow-{VERSION}-windows-x64-candidate-Setup.exe'
     with tempfile.TemporaryDirectory(dir=DIST, prefix='.nsis-') as tmp:
         work = Path(tmp)
         payload = work / 'payload'
         files, commit = extract(archive, expected, payload)
+        build_ui(work)
         size = sum((payload / p).stat().st_size for p in files)
         (work / 'remove.nsh').write_text(removal_script(files), encoding='utf-8-sig')
         shutil.copyfile(HERE / 'setup.nsi', work / 'setup.nsi')
