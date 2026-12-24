@@ -16,3 +16,11 @@
 - 两端都带 `shared-resources.json`，记录应用提交、资源提交、风格和模板摘要及共享文件摘要。两份构建须来自同一提交。应用版本和基础构建号来自根目录的 `VERSION` 和 `BUILD`，Windows 预览另有构建后缀。
 - Mac 沿用已发布的更新公钥和节点频道。Windows 预览只随整包更新，使用独立节点频道和一次性测试密钥。共享节点定义不代表签名包可互换。构建检查不会修改公开资源，也不替代正式发版的线上签名与兼容验收。
 - 基础回归可运行 `python3 -B -m unittest tests.test_desktop_packages`、`node tests/test_graph.cjs`、`node tests/test_node_channel.cjs`。Windows 成品离线回归见 [Windows 说明](WINDOWS.md)。版本发布前还需分别在对应系统实际验收。
+
+## 轻量 Python 候选
+
+用 `PIXF_CANDIDATE=1 make mac` 和 `PIXF_CANDIDATE=1 make windows` 构建隔离候选。候选使用单独的桌面标识、端口 17865、MCP 通道和用户数据目录。Mac 候选的节点频道为 pixflow-3，读取同包签名快照。Windows 使用 pixflow-windows-1。两次构建均核对签名、节点源码和风格、模板摘要，资源候选位于 dist/mac-resources 和 dist/windows-resources。正式启用新 Mac 频道之前，须单独验收公开 URL 与同源快照。
+
+随包提供 CPython 3.13、标准库、证书和许可证。「关于 → 管理内置库 → Python 环境」可选择内置或本机同架构 CPython 3.13。两种解释器都使用隔离启动参数和 PixFlow 专用模块目录。解释器与图像任务在重开应用时一起切换。软件不调用 pip 或编译器。安装记录、已校验的 wheel 和续传文件位于 PixFlow 数据目录下的 python 子目录。Mac 常规桌面的缺省位置为用户的 Library/Application Support/Codex PixFlow/Python。
+
+backend/wheels 的分平台锁包含文件名、精确版本、大小、SHA-256 和公开下载路径。对应的压缩 RECORD 来自同一批已验 wheel。legacy.json 只补充正式 Mac 包重签名后的二进制摘要。增加依赖或升级时必须重新审核相应平台的完整传递依赖和二进制，确认清华 simple 索引实际列出相同摘要，并复测真实导入和离线 V7。

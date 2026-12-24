@@ -1,6 +1,6 @@
 # Codex PixFlow · Windows x64 预览版
 
-将 ZIP 完整解压到本机短路径，例如 C:\PixFlow。打开「Codex PixFlow.exe」，保留旁边的 Resources 文件夹。程序已包含 Python 和图像处理组件。系统需有 Microsoft Edge WebView2 运行时。当前文件没有 Windows 发布者签名。
+将 ZIP 完整解压到本机短路径，例如 C:\PixFlow。打开「Codex PixFlow.exe」，保留旁边的 Resources 文件夹。程序自带 Python 3.13。打开「关于 → 管理内置库 → Python 环境」，可检测并复用旧版组件，或从清华镜像安装。配置通过后重新打开应用。系统需有 Microsoft Edge WebView2 运行时。当前文件没有 Windows 发布者签名。
 
 - 支持在 Windows 11 上预览，已测环境为 Windows 11 ARM 的 x64 模拟。Intel 和 AMD 实机仍待验证。
 - 使用 Codex 时，先在 Windows 的 Codex 应用或 CLI 登录 ChatGPT。支持商店版自带的 CLI、PATH 中的 codex.exe 和默认 npm 全局安装。也可用环境变量 FLOW_CODEX 指定 codex.exe 的完整路径。用自己的 API 时，在「模型」中配置。

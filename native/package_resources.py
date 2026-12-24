@@ -1,6 +1,7 @@
 """One allowlist for both desktop packages. Never copy a whole working directory."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -8,7 +9,7 @@ import sys
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-COMMON = ('VERSION', 'BUILD', 'server.py', 'backend/*.py', 'frontend', 'skills',
+COMMON = ('VERSION', 'BUILD', 'server.py', 'backend/*.py', 'backend/wheels', 'frontend', 'skills',
           'licenses', 'native/brand/*.svg', 'docs/GUIDE.md', 'docs/V7.md')
 CATALOG_COMMIT = '41811a429b64dfb21891b26bcbbe3e3d957ff796'
 CATALOG_HASHES = {
@@ -50,9 +51,52 @@ def stage(target, destination):
         dest = destination / name
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(src, dest)
+    if os.environ.get('PIXF_CANDIDATE') == '1':
+        (destination / 'runtime-candidate').write_text('Python runtime candidate\n')
     license_path = 'Depth-LICENSE.txt' if target == 'mac' else 'native/Depth-LICENSE.txt'
     shutil.copyfile(ROOT / 'native/Depth-LICENSE.txt', destination / license_path)
     (destination / LOCK).write_text(json.dumps(manifest(files), sort_keys=True, indent=2) + '\n')
+
+
+def catalog_snapshot(resources, snapshot):
+    snapshot.mkdir(parents=True, exist_ok=True)
+    for name, expected in CATALOG_HASHES.items():
+        for ref in (CATALOG_COMMIT, 'resources'):
+            url = f'https://raw.githubusercontent.com/LANMIN-X/Codex-PixFlow/{ref}/{name}'
+            data = subprocess.check_output(['curl', '--proto', '=https', '--proto-redir', '=https',
+                                           '--max-time', '45', '--retry', '2', '-fsSL', url])
+            if hashlib.sha256(data).hexdigest() != expected:
+                raise ValueError(f'Public catalog differs from package lock: {ref}/{name}')
+        if name.startswith('workflows-') and data != (resources / 'frontend/workflows.json').read_bytes():
+            raise ValueError('Bundled workflow catalog differs')
+        (snapshot / name).write_bytes(data)
+
+
+def verify_nodes(resources, nodes, channel, version, source):
+    subprocess.run(['node', str(ROOT / 'native/verify-nodes.cjs'), str(nodes),
+                    str(resources / 'native/update.pub'), channel, version],
+                   input=('export default ' + source).encode(), check=True)
+
+
+def mac_snapshot(resources):
+    import tempfile
+    snapshot = ROOT / 'dist/mac-resources'
+    catalog_snapshot(resources, snapshot)
+    with tempfile.TemporaryDirectory() as tmp:
+        os.environ['FLOW_DATA'] = tmp
+        sys.path.insert(0, str(resources.resolve()))
+        from backend import node_library
+        channel = 'pixflow-3'
+        nodes = ROOT / 'native/resources' / f'nodes-{channel}.json'
+        version, source = node_library.bundle(channel)
+        verify_nodes(resources, nodes, channel, version, source)
+        shutil.copyfile(nodes, snapshot / nodes.name)
+        shutil.copyfile(nodes, resources / nodes.name)
+        metadata = dict(sourceCommit=git('rev-parse','HEAD'), resourcesCommit=CATALOG_COMMIT,
+                        nodeChannel=channel, nodeVersion=version, sha256={**CATALOG_HASHES,
+                        nodes.name: hashlib.sha256(nodes.read_bytes()).hexdigest()})
+        (resources / 'resources-lock.json').write_text(json.dumps(metadata, indent=2) + '\n')
+        shutil.copyfile(resources / 'resources-lock.json', snapshot / 'resources-lock.json')
 
 
 def verify(mac, archive):
@@ -96,3 +140,5 @@ if __name__ == '__main__':
                dist / f'Codex-PixFlow-{version}-windows-x64-preview.zip')
     else:
         stage(sys.argv[1], Path(sys.argv[2]))
+        if sys.argv[1] == 'mac':
+            mac_snapshot(Path(sys.argv[2]))

@@ -3,6 +3,7 @@ import hashlib, json, math, os, shutil, subprocess, sys, tempfile, threading, ti
 from pathlib import Path
 
 _SLOT=threading.Semaphore(1)
+from . import runtime_entry
 from . import v7_budget as budget
 ENGINE=budget.VERSION
 class Unsupported(Exception): pass
@@ -18,11 +19,11 @@ def runtime_reason():
         if _PROBE_OK:return None
         try:
             env={**os.environ,'OPENBLAS_NUM_THREADS':'1','OMP_NUM_THREADS':'1','VECLIB_MAXIMUM_THREADS':'1'}
-            test=subprocess.run([sys.executable,'-I','-X','utf8','-B','-c','from PIL import Image; import cv2, numpy; import scipy.ndimage; from scipy.sparse.linalg import spsolve'],env=env,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=15)
+            test=subprocess.run(runtime_entry.child_args('imports'),env=env,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=15)
             if test.returncode==0:
                 _PROBE_OK=True;return None
         except (OSError,subprocess.TimeoutExpired):pass
-        return '当前内置运行时不能加载 V7 的图像与矩阵组件'
+        return 'V7 图像组件未就绪，请打开「管理内置库 → Python 环境」'
 
 def preflight(size,count):
     from . import resolution
@@ -87,11 +88,10 @@ def assemble(archive, protection, cancelled=lambda:False):
             if cancelled():raise Cancelled()
             stage(archive,inp,protection)
             # The package root is supplied by this installed module, never by a job or user file.
-            boot='import sys;sys.path.insert(0,sys.argv.pop(1));from backend.v7.runner import main;sys.exit(main())'
             env={**os.environ,'OPENBLAS_NUM_THREADS':'1','OMP_NUM_THREADS':'1','VECLIB_MAXIMUM_THREADS':'1','MKL_NUM_THREADS':'1','TMPDIR':str(root)}
             log=root/'worker.log'
             with log.open('wb') as output:
-                p=subprocess.Popen([sys.executable,'-I','-X','utf8','-B','-c',boot,str(Path(__file__).resolve().parents[1]),str(inp),str(out)],
+                p=subprocess.Popen(runtime_entry.child_args('v7', str(inp), str(out)),
                                    cwd=root,env=env,stdout=output,stderr=output,stdin=subprocess.DEVNULL)
                 try:
                     while p.poll() is None:

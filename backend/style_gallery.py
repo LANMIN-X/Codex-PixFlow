@@ -216,7 +216,7 @@ def prepare(digest, asset, group):
     try:
         from PIL import Image, ImageOps, ImageSequence
     except ModuleNotFoundError as exc:
-        raise ValueError('下载原图封面需要 Pillow，请先按启动说明安装') from exc
+        raise ValueError('下载原图封面需要图像组件，请到「管理内置库 → Python 环境」配置') from exc
     data = download(asset,digest)
     fmt=FORMATS['.'+asset['path'].rsplit('.',1)[1].lower()]
     if fmt=='SVG':

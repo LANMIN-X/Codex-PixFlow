@@ -13,7 +13,7 @@ import zipfile
 sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
-from package_resources import ROOT, CATALOG_COMMIT, CATALOG_HASHES, stage
+from package_resources import ROOT, CATALOG_COMMIT, CATALOG_HASHES, stage, catalog_snapshot, verify_nodes
 DIST = ROOT / 'dist'
 CACHE = DIST / 'cache'
 APP = DIST / 'windows' / 'Codex PixFlow'
@@ -45,9 +45,9 @@ def runtime(target):
             for name in archive.namelist():
                 if name.startswith('/') or '..' in name.split('/') or ':' in name or '\\' in name:
                     raise ValueError('Unexpected wheel entry: ' + name)
-            archive.extractall(target if path.suffix == '.zip' else target / 'packages')
+            archive.extractall(target)
     # Embeddable CPython ignores user site, PYTHONPATH and the working directory.
-    (target / 'python313._pth').write_text('python313.zip\n.\npackages\n..\n', encoding='ascii')
+    (target / 'python313._pth').write_text('python313.zip\n.\n..\n', encoding='ascii')
 
 
 def desktop():
@@ -55,6 +55,8 @@ def desktop():
     pkg = 'github.com/egoist/mygo'
     flags = (f'-H=windowsgui -s -w -X {pkg}.production=1 '
              f'-X {pkg}.packageIdentifier=local.pixflow.windows.preview -X {pkg}.packageVersion={VERSION}')
+    if os.environ.get('PIXF_CANDIDATE') == '1':
+        flags = flags.replace('local.pixflow.windows.preview', 'local.pixflow.windows.runtime-candidate') + ' -X main.candidate=1'
     native = ROOT / 'native'
     icon = native / 'pixflow_windows_amd64.syso'
     if icon.exists():
@@ -89,19 +91,9 @@ def resources():
         sys.path.insert(0, str(RES))
         from backend import catalog, node_library
         version, definitions = node_library.bundle('pixflow-windows-1')
-        for name, sha in expected.items():
-            for ref in (commit, 'resources'):
-                url = f'https://raw.githubusercontent.com/LANMIN-X/Codex-PixFlow/{ref}/{name}'
-                data = subprocess.check_output(['curl', '--proto', '=https', '--retry', '2', '-fsS', url])
-                if hashlib.sha256(data).hexdigest() != sha:
-                    raise ValueError(f'Unexpected public resource: {ref}/{name}')
-            if name == catalog.WORKFLOW_REMOTE:
-                catalog.parse_workflows(data)
-                if data != (RES / 'frontend/workflows.json').read_bytes():
-                    raise ValueError('Bundled templates differ from public resource')
-            else:
-                catalog.parse_style_gallery(data)
-            (snapshot / name).write_bytes(data)
+        catalog_snapshot(RES, snapshot)
+        catalog.parse_workflows((snapshot / catalog.WORKFLOW_REMOTE).read_bytes())
+        catalog.parse_style_gallery((snapshot / catalog.style_gallery.FILENAME).read_bytes())
     pack = dict(channel='pixflow-windows-1', api=node_library.API, version=version,
                 source='export default ' + definitions)
     subprocess.run(['node', '--input-type=module', '--check'], input=pack['source'].encode(), check=True)
@@ -109,6 +101,8 @@ def resources():
     pub = RES / 'native/update.pub'
     subprocess.run(['node', str(HERE / 'preview-nodes.cjs'), str(nodes), str(pub)],
                    input=json.dumps(pack).encode(), check=True)
+    verify_nodes(RES, nodes, pack['channel'], version, definitions)
+    shutil.copyfile(nodes, RES / nodes.name)
     shutil.copyfile(pub, snapshot / 'preview.pub')
     metadata = dict(platform='windows-x64', preview=True, applicationUpdates=False,
                     nodeUpdates=False, nodeSigning='ephemeral-test-key', resourcesCommit=commit,

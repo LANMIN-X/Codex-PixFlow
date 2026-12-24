@@ -1,0 +1,400 @@
+"""Manage PixFlow's per-user Python environments without pip or global site changes."""
+from contextlib import contextmanager
+from functools import lru_cache
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import uuid
+
+from . import runtime_entry as entry
+from .runtime_wheels import Cancelled, DIRECTORY, Records, fetch
+
+ROOT = entry.ROOT
+PLATFORM = 'windows-x64' if os.name == 'nt' else 'darwin-arm64'
+ENTRY = Path(entry.__file__)
+BUNDLED = ROOT / ('runtime/python.exe' if os.name == 'nt' else 'runtime/bin/python3')
+NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+MISSING = '请在「管理内置库 → Python 环境」安装或修复图像组件'
+
+
+@lru_cache(maxsize=1)
+def load_lock():
+    return json.loads((DIRECTORY / (PLATFORM + '.json')).read_bytes())
+
+
+def lock_id():
+    return hashlib.sha256((DIRECTORY / (PLATFORM + '.json')).read_bytes()).hexdigest()[:16]
+
+
+def home():
+    if data := os.getenv('FLOW_DATA'):
+        return Path(data).resolve() / 'python'
+    return Path.home() / 'Library/Application Support/Codex PixFlow/Python'
+
+
+def pool():
+    return home() / (PLATFORM + '-cp313-' + lock_id())
+
+
+def selections():
+    try:
+        value = json.loads((pool() / 'selection.json').read_bytes())
+    except FileNotFoundError:
+        return []
+    if not isinstance(value, list) or len(value) > 2:
+        raise ValueError('Python 环境选择记录无效')
+    return value
+
+
+def save_selections(value):
+    target = pool() / 'selection.json'
+    with tempfile.NamedTemporaryFile(dir=target.parent, prefix='.selection-', delete=False) as f:
+        try:
+            f.write(json.dumps(value, ensure_ascii=True).encode())
+            f.flush()
+            os.fsync(f.fileno())
+        except BaseException:
+            Path(f.name).unlink(missing_ok=True)
+            raise
+    os.replace(f.name, target)
+
+
+def site_for(row):
+    key = row['generation']
+    if not isinstance(key, str) or not re.fullmatch('[0-9a-f]{12}', key):
+        raise ValueError('无效的环境版本')
+    site = pool() / key
+    if site.resolve() != site or not site.is_dir():
+        raise ValueError('环境目录已被移动或损坏')
+    return site
+
+
+def interpreter(mode, path):
+    if mode == 'builtin':
+        return BUNDLED
+    if mode != 'system' or not isinstance(path, str) or not path:
+        raise ValueError('请选择 Python 解释器')
+    candidate = Path(path)
+    if (not candidate.is_absolute() or not candidate.is_file() or
+            not re.fullmatch(r'python(?:3(?:\.\d+)?)?(?:\.exe)?', candidate.name, re.I) or
+            candidate.drive.startswith('\\\\') or 'windowsapps' in [s.lower() for s in candidate.parts]):
+        raise ValueError('请选择本机 Python 可执行文件的完整路径')
+    return candidate
+
+
+def child_env():
+    return dict(os.environ, OPENBLAS_NUM_THREADS='1', OMP_NUM_THREADS='1',
+                VECLIB_MAXIMUM_THREADS='1', MKL_NUM_THREADS='1')
+
+
+def inspect(exe):
+    result = subprocess.run([str(exe), *entry.FLAGS, str(ENTRY), 'info'], cwd=ROOT,
+                            env=child_env(), creationflags=NO_WINDOW, timeout=8, stdin=subprocess.DEVNULL,
+                            capture_output=True, encoding='utf-8', errors='replace')
+    if result.returncode:
+        raise ValueError(f'解释器检测失败 · {exe.name} · {result.stderr.strip()[-200:]}')
+    return json.loads(result.stdout)
+
+
+def discover():
+    candidates = [shutil.which(s) for s in ('python3.13', 'python3', 'python')]
+    if os.name == 'nt':
+        import winreg
+        for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+            for tag in ('3.13', '3.13-64', '3.13-32'):
+                try:
+                    with winreg.OpenKey(hive, rf'SOFTWARE\Python\PythonCore\{tag}\InstallPath') as key:
+                        candidates.append(Path(winreg.QueryValue(key, '')) / 'python.exe')
+                except OSError:
+                    pass
+        candidates += list((Path(os.environ['LOCALAPPDATA']) / 'Programs/Python').glob('Python*/python.exe'))
+    else:
+        candidates += [Path(p) for p in ('/opt/homebrew/opt/python@3.13/bin/python3.13',
+                                          '/usr/local/bin/python3.13', '/usr/bin/python3')]
+        candidates += list(Path('/Library/Frameworks/Python.framework/Versions').glob('*/bin/python3'))
+        candidates += list((Path.home() / '.local/share/uv/python').glob('cpython-3.13*/bin/python3.13'))
+    seen, result = set(), []
+    for path in filter(None, candidates):
+        try:
+            exe = interpreter('system', str(path))
+            if exe.resolve() in seen or exe.resolve() == BUNDLED.resolve():
+                continue
+            seen.add(exe.resolve())
+            result.append(dict(inspect(exe), path=str(exe)))
+        except (OSError, ValueError, subprocess.SubprocessError):
+            continue
+    return sorted(result, key=lambda item: not item['compatible'])
+
+
+@contextmanager
+def exclusive():
+    home().mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (home() / 'install.lock').open('a+b') as f:
+        try:
+            if os.name == 'nt':
+                import msvcrt
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise ValueError('另一个 PixFlow 正在配置环境') from exc
+        yield
+
+
+def context(row, site):
+    return dict(row, site=str(site), lock=lock_id())
+
+
+def probe(exe, ctx, stop):
+    with tempfile.TemporaryFile() as errors:
+        cmd = [str(exe), *entry.FLAGS, str(ENTRY), 'probe', json.dumps(ctx)]
+        proc = subprocess.Popen(cmd, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=errors, env=child_env(), creationflags=NO_WINDOW)
+        try:
+            deadline = time.monotonic() + 120
+            while proc.poll() is None:
+                stop()
+                if time.monotonic() >= deadline:
+                    raise ValueError('Python 组件实测超时')
+                time.sleep(.15)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+        if proc.returncode:
+            errors.seek(0)
+            last = errors.read().decode('utf8', 'replace').strip().splitlines()
+            raise ValueError('组件导入或 V7 离线拼接失败 · ' + (last[-1][:280] if last else str(proc.returncode)))
+
+
+def local_sites(info, legacy):
+    paths = [Path(p) for p in info['sites']]
+    bases = [ROOT]
+    if sys.platform == 'darwin':
+        bases += [Path('/Applications/Codex PixFlow.app'), Path.home() / 'Applications/Codex PixFlow.app']
+    if legacy:
+        path = Path(legacy)
+        if not path.is_absolute() or not path.is_dir():
+            raise ValueError('请选择旧版应用或其解压目录')
+        bases.insert(0, path)
+    for base in bases:
+        for suffix in ('', 'Contents/Resources', 'Resources', 'Codex PixFlow/Resources'):
+            res = base / suffix
+            paths += [res / 'runtime/packages', res / 'runtime/lib/python3.13/site-packages']
+    # Reuse unchanged distributions when a newer dependency lock first appears.
+    if home().is_dir():
+        paths += [p for p in home().glob(f'{PLATFORM}-cp313-*/*') if re.fullmatch('[a-f0-9]{12}', p.name)]
+    return list(dict.fromkeys(p for p in paths if p.is_dir()))
+
+
+class Manager:
+    def __init__(self):
+        self.guard = threading.RLock()
+        self.cancelled = threading.Event()
+        self.state = dict(phase='idle', detail='', packages={})
+
+    def update(self, **fields):
+        with self.guard:
+            self.state.update(fields)
+
+    def stop(self):
+        if self.cancelled.is_set():
+            raise Cancelled('已取消，可从已校验文件和下载断点重试')
+
+    def status(self):
+        with self.guard:
+            result = dict(self.state, packages=dict(self.state['packages']))
+        try:
+            rows = selections()
+        except (OSError, ValueError) as exc:
+            rows = []
+            result['warning'] = str(exc)
+        running = entry.CONTEXT or {}
+        result.update(running=running, selected=rows[0] if rows else None,
+                      previous=rows[1] if len(rows) > 1 else None,
+                      restart=bool(rows and any(running.get(k) != rows[0].get(k)
+                                                for k in ('mode', 'path', 'generation'))),
+                      startupError=os.environ.get('PIXF_STARTUP_ERROR', ''),
+                      lock=lock_id(), platform=PLATFORM, bundled=entry.info() if not running.get('site') else None,
+                      supported=BUNDLED.is_file(), required=load_lock()['packages'])
+        return result
+
+    def package(self, name, state):
+        with self.guard:
+            self.state['packages'][name] = state
+
+    def cancel(self):
+        with self.guard:
+            if self.state['phase'] == 'working':
+                self.cancelled.set()
+        return self.status()
+
+    def start(self, request):
+        if (not isinstance(request, dict) or request.keys() - {'action','mode','path','legacy','official'}
+                or request.get('action') not in ('check','install','rollback')
+                or request.get('mode') not in ('builtin','system')
+                or type(request.get('official', False)) is not bool):
+            raise ValueError('Python 环境请求参数无效')
+        if not BUNDLED.is_file():
+            raise ValueError('请在桌面安装包中配置 Python 环境')
+        with self.guard:
+            if self.state['phase'] == 'working':
+                raise ValueError('已有 Python 环境任务正在进行')
+            self.cancelled.clear()
+            self.state = dict(phase='working', detail='正在检测解释器', packages={}, done=0, total=0)
+            threading.Thread(target=self.run, args=(dict(request),), daemon=True).start()
+        return self.status()
+
+    def run(self, request):
+        started = time.monotonic()
+        try:
+            with exclusive():
+                self.prepare(request)
+        except Cancelled as exc:
+            self.update(phase='cancelled', detail=str(exc))
+        except Exception as exc:
+            self.update(phase='error', detail=str(exc) or type(exc).__name__)
+        finally:
+            self.update(seconds=round(time.monotonic() - started, 2))
+
+    def prepare(self, request):
+        pool().mkdir(parents=True, exist_ok=True)
+        for interrupted in pool().glob('.stage-*'):
+            shutil.rmtree(interrupted)
+        try:
+            rows = selections()
+        except (ValueError, OSError):
+            rows = []
+        mode, path = request['mode'], request.get('path', '')
+        rollback = request['action'] == 'rollback'
+        if rollback:
+            if len(rows) < 2:
+                raise ValueError('没有上一可用环境')
+            mode, path = rows[1]['mode'], rows[1]['path']
+        exe = interpreter(mode, path)
+        info = inspect(exe)
+        self.update(interpreter=info)
+        if not info['compatible']:
+            raise ValueError(f'检测到 Python {info["version"]} / {info["arch"]} / {info["abi"]}，需要 {PLATFORM} 的常规 CPython 3.13')
+        records = Records(load_lock())
+        row = dict(mode=mode, path=str(exe) if mode == 'system' else '', version=info['version'], arch=info['arch'])
+        candidates = rows[1:2] if rollback else rows
+        for cached in candidates:
+            self.stop()
+            try:
+                site = site_for(cached)
+                self.update(detail='正在校验本机已安装环境')
+                records.verify(site, self.stop)
+                row['generation'] = site.name
+                self.update(detail='正在验证真实导入与 V7 双块拼接')
+                probe(exe, context(row, site), self.stop)
+            except (OSError, ValueError) as exc:
+                self.update(detail=str(exc))
+                if rollback:
+                    raise
+                continue
+            for pkg in load_lock()['packages']:
+                self.package(pkg['name'], '已校验 · 使用现有环境')
+            return self.commit(row, rows)
+        sources = local_sites(info, request.get('legacy'))
+        cache = home() / 'wheels'
+        cache.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=pool(), prefix='.stage-') as tmp:
+            stage = Path(tmp)
+            missing = []
+            for pkg in load_lock()['packages']:
+                self.stop()
+                name = pkg['name']
+                self.update(detail='检查 ' + name, done=0, total=0)
+                note = '缺失'
+                record_name = records.records[name][0]
+                for src in sources:
+                    if not (src / record_name).parent.is_dir():
+                        versions = [v.name for v in src.glob(name.replace('-', '_') + '-*.dist-info')]
+                        if versions:
+                            note = '版本冲突 · ' + ', '.join(versions)
+                        continue
+                    try:
+                        records.install(pkg, stage, src, self.stop)
+                    except (ValueError, OSError) as exc:
+                        note = '文件冲突 · ' + str(exc)
+                        continue
+                    self.package(name, '已复用本机文件')
+                    break
+                else:
+                    self.package(name, note)
+                    cached = cache / pkg['file']
+                    if request['action'] == 'check' and not cached.is_file():
+                        missing.append(name)
+                        continue
+                    if request['action'] == 'check':
+                        from .runtime_wheels import sha
+                        if sha(cached) != pkg['sha256']:
+                            self.package(name, 'wheel 缓存校验失败')
+                            missing.append(name)
+                            continue
+                    wheel = fetch(pkg, cache, request.get('official', False), self.update, self.stop)
+                    records.install(pkg, stage, wheel, self.stop, wheel=True)
+                    self.package(name, 'wheel 已校验')
+            if missing:
+                self.update(phase='missing', detail='待安装或修复 · ' + '、'.join(missing))
+                return
+            self.update(detail='正在校验文件、导入组件并运行 V7 双块拼接', done=0, total=0)
+            records.verify(stage, self.stop)
+            row['generation'] = uuid.uuid4().hex[:12]
+            probe(exe, context(row, stage), self.stop)
+            self.stop()
+            # Publish into a fresh immutable directory. Readers may still use the previous one.
+            stage.rename(pool() / row['generation'])
+            self.commit(row, rows)
+
+    def commit(self, row, rows):
+        with self.guard:
+            self.stop()
+            save_selections([row, *(old for old in rows if old != row)][:2])
+            self.update(phase='ready', detail='文件、版本、真实导入与 V7 双块拼接均已通过')
+
+
+manager = Manager()
+
+
+def launch():
+    """Relay only a ready service's address. A rejected environment leaves the canvas usable."""
+    failures = []
+    try:
+        rows = selections()
+    except (OSError, ValueError) as exc:
+        failures.append(str(exc))
+        rows = []
+    for row in [*rows, None]:
+        try:
+            if row is None:
+                exe, ctx = BUNDLED, dict(mode='builtin', path='', site='', generation='')
+            else:
+                exe = interpreter(row['mode'], row['path'])
+                site = site_for(row)
+                Records(load_lock()).verify(site)
+                ctx = context(row, site)
+            env = dict(os.environ, PIXF_STARTUP_ERROR='。'.join(failures))
+            cmd = [str(exe), *entry.FLAGS, str(ENTRY), 'server', json.dumps(ctx)]
+            with subprocess.Popen(cmd, cwd=ROOT, stdout=subprocess.PIPE, env=env, creationflags=NO_WINDOW) as proc:
+                line = proc.stdout.readline()
+                if not re.fullmatch(rb'http://127\.0\.0\.1:[0-9]+\r?\n', line):
+                    raise ValueError(f'Python 服务启动失败（{proc.wait()}）')
+                sys.stdout.buffer.write(line)
+                sys.stdout.buffer.flush()
+                return proc.wait()
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            failures.append(str(exc))
+            print(f'PixFlow: {exc}', file=sys.stderr, flush=True)
+    return 1

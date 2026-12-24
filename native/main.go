@@ -15,8 +15,34 @@ import (
 )
 
 // Keep the origin stable so the WebView reopens the same IndexedDB drafts.
-const port = "17856"
-const origin = "http://127.0.0.1:" + port
+var candidate = "0"
+var port = "17856"
+var origin = "http://127.0.0.1:" + port
+
+func desktopProfile() string {
+	if candidate == "1" {
+		return "Codex PixFlow Candidate"
+	}
+	return "Codex PixFlow"
+}
+
+func init() {
+	if candidate != "1" {
+		return
+	}
+	port = "17865"
+	origin = "http://127.0.0.1:" + port
+	if os.Getenv("FLOW_DATA") == "" {
+		base, err := os.UserConfigDir()
+		if base == "" || err != nil {
+			panic("无法确定候选数据目录")
+		}
+		if local := os.Getenv("LOCALAPPDATA"); local != "" {
+			base = local
+		}
+		os.Setenv("FLOW_DATA", filepath.Join(base, desktopProfile(), "Data"))
+	}
+}
 
 // Both WebViews launch the same server and keep its origin stable across restarts.
 func serviceCommand(resources, port string) *exec.Cmd {
@@ -89,6 +115,16 @@ func (Storage) ChooseFolder() (string, error) {
 	}
 	return paths[0], nil
 }
+
+func (Storage) ChoosePython() (string, error) {
+	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Title: "选择 Python 解释器", ButtonLabel: "选择"})
+	if err != nil || len(paths) == 0 {
+		return "", err
+	}
+	return paths[0], nil
+}
+
+func (Storage) RestartPython() { mygo.App.Relaunch() }
 
 type saveResult struct {
 	URL   string `json:"url"`

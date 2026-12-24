@@ -17,28 +17,16 @@ version=$(cat ../VERSION)
 build=$(cat ../BUILD 2>/dev/null || printf %s "$version")
 [[ $build =~ ^[0-9]+(\.[0-9]+){0,2}$ ]] || { echo 'Invalid BUILD' >&2; exit 1; }
 identifier=local.imageflow.native
+if [[ ${PIXF_CANDIDATE:-0} == 1 ]]; then identifier+=.runtime-candidate; fi
 mygo=github.com/egoist/mygo
 flags="-s -w -X $mygo.production=1 -X $mygo.packageIdentifier=$identifier -X $mygo.packageVersion=$version"
+if [[ ${PIXF_CANDIDATE:-0} == 1 ]]; then flags+=" -X main.candidate=1"; fi
 if [ "$(go env GOARCH)" = arm64 ]; then
-    if [[ -n "${PIXF_RUNTIME_SEED_APP:-}" ]]; then
-        # Local offline rebuild: only a previously verified, pinned 0.6.3 private runtime.
-        seed="$PIXF_RUNTIME_SEED_APP"
-        codesign --verify --deep --strict "$seed"
-        codesign -dv "$seed" 2>&1 | grep -q 'Identifier=local.imageflow.native'
-        [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$seed/Contents/Info.plist")" == 0.6.3 ]]
-        printf '%s  %s\n' f68fe9be6743e095ef5ebf9dcb95bf5392c6f56b71ee0603bdcad91e9212351a "$seed/Contents/Resources/runtime/bin/python3.13" | shasum -a 256 -c --status
-        [[ ! -e "$res/runtime" ]] || { echo 'Choose a fresh dist bundle for an offline seed' >&2; exit 1; }
-        ditto "$seed/Contents/Resources/runtime" "$res/runtime"
-    else
-        bash package-python.sh "$res/runtime" "../dist/.python-downloads"
-    fi
-    /usr/bin/python3 package-v7.py "$res/runtime" "../dist/.python-downloads"
-    site="$res/runtime/lib/python3.13/site-packages"
-    find "$site" -type f \( -name '*.dylib' -o -name '*.so' \) -print0 |
-        while IFS= read -r -d '' binary; do codesign --force --sign - --timestamp=none "$binary"; done
-    "$res/runtime/bin/python3" -IB -c 'import numpy,scipy,cv2;from scipy.sparse.linalg import spsolve;assert (numpy.__version__,scipy.__version__,cv2.__version__)==("2.3.5","1.17.0","4.10.0")'
+    bash package-python.sh "$res/runtime" "../dist/.python-downloads"
     feed=https://github.com/LANMIN-X/Codex-PixFlow/releases/latest/download/update-darwin-arm64.json
-    flags+=" -X $mygo.packageUpdateFeed=$feed -X $mygo.packageUpdateKey=$(cat update.pub)"
+    if [[ ${PIXF_CANDIDATE:-0} != 1 ]]; then
+        flags+=" -X $mygo.packageUpdateFeed=$feed -X $mygo.packageUpdateKey=$(cat update.pub)"
+    fi
 fi
 go build -tags mygo_updates -ldflags "$flags" -trimpath -o "$out/MacOS/ImageFlow" .
 python3 -B package_resources.py mac "$res"

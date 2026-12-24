@@ -114,7 +114,8 @@ async function installLibrary(name,id,progress){
 
 async function ensureDepthModel(){
  const info=await api('libraries/size',{name:'depth'})
- if(!info.available)throw Error(windowsDesktop?'画质重建需要可用的桌面版深度组件':'画质重建需要最新版 Mac 应用和 Pillow')
+ if(!info.available)await requireImageEnvironment()
+ if(!info.available)throw Error(windowsDesktop?'画质重建需要可用的桌面版深度组件':'画质重建需要图像组件，请到「管理内置库 → Python 环境」配置')
  if(info.cached)return true
  return showLibraries(info)
 }
@@ -351,6 +352,7 @@ function showLibraries(depth=null){
  d.oncancel=e=>{if(transfer)e.preventDefault()}
  render()
  d.showModal()
+ if(!depth)mountPythonEnvironment(d)
  return new Promise(resolve=>{
   d.onclose=()=>{
    d.remove()

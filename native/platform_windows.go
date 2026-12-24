@@ -22,11 +22,11 @@ import (
 func resourcesFor(exe string) string { return filepath.Join(filepath.Dir(exe), "Resources") }
 
 func platformCommand(resources string) *exec.Cmd {
-	cmd := exec.Command(filepath.Join(resources, "runtime", "python.exe"), "-I", "-X", "utf8", "-B", "server.py", "--desktop")
+	cmd := exec.Command(filepath.Join(resources, "runtime", "python.exe"), "-I", "-S", "-B", "-X", "utf8", "backend/runtime_entry.py", "launch")
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW, HideWindow: true}
 	cmd.Env = privatePythonEnv()
 	if os.Getenv("SSL_CERT_FILE") == "" {
-		cmd.Env = append(cmd.Env, "SSL_CERT_FILE="+filepath.Join(resources, "runtime", "packages", "certifi", "cacert.pem"))
+		cmd.Env = append(cmd.Env, "SSL_CERT_FILE="+filepath.Join(resources, "backend", "wheels", "roots.pem"))
 	}
 	if os.Getenv("FLOW_DATA") == "" {
 		cmd.Env = append(cmd.Env, "FLOW_DATA="+filepath.Join(os.Getenv("LOCALAPPDATA"), "Codex PixFlow", "Data"))
@@ -44,6 +44,9 @@ func platformListener() (net.Listener, error) {
 		return nil, err
 	}
 	// Match the adapter's stable per-profile name. Only this SID can open the local pipe.
+	if candidate == "1" {
+		home += "-runtime-candidate"
+	}
 	name := fmt.Sprintf(`\\.\pipe\PixFlow-%x`, sha256.Sum256([]byte(home)))
 	return winio.ListenPipe(name, &winio.PipeConfig{SecurityDescriptor: "D:P(A;;GA;;;" + u.Uid + ")"})
 }

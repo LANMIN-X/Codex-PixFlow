@@ -12,7 +12,8 @@ DIRECTORY = ROOT / 'frontend' / 'nodes'
 API = 1
 # This channel requires the 17-kind host (including resolution) and signs its own envelope.
 # Older clients continue to use resources/nodes.json with the earlier signature format.
-CHANNEL = 'pixflow-windows-1' if sys.platform == 'win32' else 'pixflow-2'
+CHANNEL = 'pixflow-windows-1' if sys.platform == 'win32' else (
+    'pixflow-3' if (ROOT / 'nodes-pixflow-3.json').is_file() else 'pixflow-2')
 REMOTE_FILE = f'nodes-{CHANNEL}.json'
 
 
@@ -41,6 +42,8 @@ def builtin_script():
 def remote():
     if sys.platform == 'win32':
         raise ValueError('Windows 预览版仅使用内置节点库')
+    if (ROOT / 'runtime-candidate').is_file():
+        return json.loads((ROOT / REMOTE_FILE).read_bytes())
     return json.loads(download(REMOTE_FILE, 1024 * 1024))
 
 

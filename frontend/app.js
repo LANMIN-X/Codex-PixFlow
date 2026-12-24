@@ -868,7 +868,7 @@ function syncGifControls(){
   el.dataset.placeholder='GIF 动图'
   option.textContent=available?'GIF 动图':'GIF 动图（不可用）'
   const tip=el.closest('.body').querySelector('.gif-tip')
-  if(tip)tip.textContent=get(el).gifMethod=='Codex 直出'?'实验功能 · 需服务端支持 GIF 直出':localGifAvailable?'一次生成分帧图，本地合成循环动图。':'本地合成需要 Pillow，请安装后重启应用。'
+  if(tip)tip.textContent=get(el).gifMethod=='Codex 直出'?'实验功能 · 需服务端支持 GIF 直出':localGifAvailable?'一次生成分帧图，本地合成循环动图。':'本地合成需要图像组件，请到「管理内置库 → Python 环境」配置。'
  }
 }
 function syncPreviewImages(graph,changed){
@@ -4400,6 +4400,7 @@ async function run({target,resume=false,recovery=null,owner=active,prepared=null
   }
   if(!recovery&&pending.length){
    update('检查连接')
+   if(pending.some(t=>t.resolution||t.rebuild||t.uiExact||t.uiPlan||t.uiLayout||t.localGif||t.targetRatio||t.outputSize))await requireImageEnvironment()
    const detail=pending.find(task=>task.resolution)
    if(useApi&&detail)throw Object.assign(Error('「重构分辨率」仅支持 Codex 接入。未提交任务。'),{nodeId:detail.id})
    const connected=pending.filter(task=>!task.uiPlan)
@@ -4423,12 +4424,12 @@ async function run({target,resume=false,recovery=null,owner=active,prepared=null
     }
    }
    const readings=pending.filter(t=>t.rebuild==='depthImage').length
-   if(readings&&!depthAvailable)throw Error(windowsDesktop?'画质重建需要可用的桌面版深度组件，请检查安装包是否完整':'画质重建需要最新版 Mac 应用和 Pillow，请完全退出后重新打开')
+   if(readings&&!depthAvailable)throw Error(windowsDesktop?'画质重建需要可用的桌面版深度组件，请检查安装包是否完整':'画质重建需要图像组件，请到「管理内置库 → Python 环境」配置')
    const reviews=pending.filter(t=>t.contentReview).length
    if(reviews&&!contentReviewAvailable)throw Error('当前服务不支持内容检查，请完全退出后打开最新版 PixFlow')
    if(!useApi&&!uiLayoutAvailable&&pending.some(t=>t.uiSource))throw Error('当前服务不支持 UI 规划，请完全退出后打开最新版 PixFlow')
    const unavailable=pending.find(task=>task.gif&&!(useApi||task.localGif?localGifAvailable:gifAvailable))
-   if(unavailable)throw Object.assign(Error(unavailable.localGif?'本地合成需要 Pillow，请安装后重启应用':'当前 CLI 不支持 GIF 直出，请选择本地合成'),{nodeId:unavailable.id})
+   if(unavailable)throw Object.assign(Error(unavailable.localGif?'本地合成需要图像组件，请到「管理内置库 → Python 环境」配置':'当前 CLI 不支持 GIF 直出，请选择本地合成'),{nodeId:unavailable.id})
    if(stop)return
    if(overwrite&&!await ask('重新生成会覆盖已编辑的预览。只想使用编辑数据时，请在下游 ImageGen 点击生成。','覆盖预览'))return
    if(useApi&&connected.length){

@@ -1025,3 +1025,25 @@ main[data-background="网格"]::before{background-image:linear-gradient(var(--si
 .api-model-options{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .image-api-controls:not(.api-trial){display:grid;grid-template-columns:1fr 1fr}
 .image-api-form .image-api-controls:not(.api-trial)>.btn{width:100%}
+
+.runtime-tabs,.runtime-buttons{display:flex;flex-wrap:wrap;gap:7px}
+.runtime-tabs{margin:16px 0 12px;border-bottom:1px solid var(--border);gap:14px}
+.runtime-tabs button{border:0;border-radius:0;background:transparent;padding:6px 2px 9px;color:var(--muted-foreground)}
+.runtime-tabs button[aria-pressed=true]{color:var(--foreground);box-shadow:inset 0 -2px var(--update-accent)}
+#library-setup.python-open :is(.setup-sub,.setup-list,.setup-stats,.setup-actions){display:none}
+.runtime-panel:not([hidden]){display:grid;gap:12px;font-size:13px}
+.runtime-panel [hidden]{display:none!important}
+.runtime-modes{border:0;display:grid;gap:7px;margin:0;padding:0}
+.runtime-modes legend,.runtime-system label,.runtime-options label{font-weight:500;margin-bottom:6px}
+.runtime-panel input[type=radio],.runtime-panel input[type=checkbox]{accent-color:var(--update-accent);vertical-align:middle;margin-right:7px}
+.runtime-panel input[type=text],.runtime-panel select{width:100%;min-width:0;margin:4px 0 6px;padding:7px 9px;background:var(--background);color:var(--foreground);border:1px solid var(--border);border-radius:6px}
+.runtime-card{background:var(--background);border:1px solid var(--border);border-radius:8px;padding:10px 12px;overflow-wrap:anywhere}
+.runtime-card p,.runtime-options p{color:var(--muted-foreground);white-space:pre-line;margin:5px 0;line-height:1.5}
+.runtime-card progress{width:100%;height:5px;accent-color:var(--update-accent)}
+.runtime-panel summary{cursor:pointer}
+.runtime-deps ul{margin:8px 0;padding:0;list-style:none}
+.runtime-deps li{display:flex;align-items:baseline;justify-content:space-between;gap:8px;padding:3px 0;overflow-wrap:anywhere}
+.runtime-deps small,.runtime-bytes{color:var(--muted-foreground)}
+.runtime-options label{display:block}
+.runtime-buttons button,.runtime-old-folder{padding:6px 9px;border:1px solid var(--border);border-radius:6px}
+.runtime-buttons .runtime-install:enabled,.runtime-buttons .runtime-restart:enabled{background:var(--update-accent);color:var(--primary-foreground)}

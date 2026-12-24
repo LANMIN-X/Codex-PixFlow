@@ -5,7 +5,7 @@ from contextlib import ExitStack,contextmanager
 from pathlib import Path
 from queue import Queue
 from collections import Counter
-from . import codex_tile, depth_model, ui_layout, image_api, resolution, resolution_archive, resolution_checkpoint, resolution_native, resolution_partial, resolution_v7
+from . import runtime_entry, codex_tile, depth_model, ui_layout, image_api, resolution, resolution_archive, resolution_checkpoint, resolution_native, resolution_partial, resolution_v7
 from .codex_tile import TileCallError
 
 DATA=Path(os.getenv('FLOW_DATA',Path.home()/'ImageFlow')).resolve()
@@ -764,7 +764,7 @@ def depth_filter(image,kind):
     return lambda level:contrast.point(lambda v:255-(2.5+level/2)*max(0,v-(35-3*level)))
 
 def depth_preview(request):
-    if Image is None:raise ValueError('预览需要 Pillow')
+    if Image is None:raise ValueError('预览需要图像组件，请到「管理内置库 → Python 环境」配置')
     data=base64.b64decode(request['src'].split(',',1)[1],validate=True)
     image,_=depth_image(data)
     render=depth_filter(image,request['kind'])
@@ -803,7 +803,7 @@ def depth_guides(data,root,j,levels,preserve_detail=False):
     j['msg']='正在估计相对深度'
     try:
         args=[DEPTH_TOOL,model_input,model]
-        if os.name=='nt':args=[sys.executable,'-I','-X','utf8','-B',*args]
+        if os.name=='nt':args=runtime_entry.child_args('windows_depth', str(model_input), str(model))
         result=subprocess.run(args,stdin=subprocess.DEVNULL,capture_output=True,timeout=90)
     except subprocess.TimeoutExpired as ex:
         raise ValueError('本地深度估计超时') from ex
@@ -846,7 +846,7 @@ def image_data(data,ext):
 
 
 def api_job(j,payload):
-    with job_process(j,[sys.executable,'-X','utf8','-B','-m','backend.image_api'],Path(__file__).resolve().parents[1],stdin_arg=False) as proc:
+    with job_process(j,runtime_entry.child_args('image_api'),Path(__file__).resolve().parents[1],stdin_arg=False) as proc:
         try:out,_=proc.communicate(json.dumps(payload).encode(),timeout=210)
         except subprocess.TimeoutExpired:raise ValueError('API 请求超时，未自动重试') from None
     if j['state']=='cancel':raise ValueError('已取消')
@@ -1864,7 +1864,7 @@ def enqueue(r):
         if (not isinstance(refs,list) or len(refs)!=1 or not isinstance(refs[0],str)
                 or not re.match(r'^data:image/(?:png|jpeg|webp);base64,',refs[0])):
             raise ValueError('重构分辨率仅支持一张 PNG、JPEG 或 WebP 原图')
-        if Image is None:raise ValueError('重构分辨率需要 Pillow，请安装后重启应用')
+        if Image is None:raise ValueError('重构分辨率需要图像组件，请到「管理内置库 → Python 环境」配置')
         if provider=='api':raise ValueError('「重构分辨率」仅支持 Codex 接入，未提交 API 或 Codex 请求')
         # Clients with a saved legacy checkbox can start a new ordinary job.
         # Only an authenticated checkpoint can still enter the native path.
@@ -1910,7 +1910,7 @@ def enqueue(r):
     if 'uiExact' in r or 'uiPlan' in r:
         if r.get('uiExact') is not True or not ui_task or r['refs'] or r['alpha'] or r.get('contentReview'):
             raise ValueError('精准文字仅支持不带参考图的不透明平面 UI，不能叠加内容检查')
-        if Image is None:raise ValueError('精准文字需要 Pillow')
+        if Image is None:raise ValueError('精准文字需要图像组件，请到「管理内置库 → Python 环境」配置')
         if ui_task['kind']=='recreate':
             plan=r.get('uiPlan')
             if not isinstance(plan,dict) or plan.keys()!={'sourceSize','plan'} or ui_task['spec']!='original':
@@ -1936,7 +1936,7 @@ def enqueue(r):
         if ('gif' in r or 'rebuild' in r or not isinstance(size,list) or len(size)!=2
                 or any(type(v)!=int or not 1<=v<=12000 for v in size) or size[0]*size[1]>32000000):
             raise ValueError('静态图输出宽高须为 1–12000 的整数，总计不超过 3200 万像素')
-        if Image is None:raise ValueError('核对模型输出尺寸需要 Pillow')
+        if Image is None:raise ValueError('核对模型输出尺寸需要图像组件，请到「管理内置库 → Python 环境」配置')
     if 'uiPreserve' in r and (type(r['uiPreserve'])!=bool or 'uiSource' not in r):
         raise ValueError('原文保留参数无效')
     if 'uiSource' in r:
@@ -1948,19 +1948,19 @@ def enqueue(r):
         if r.get('uiPreserve') and any(r['uiLayout'][k] is not None for k in ('limit','labels')):
             raise ValueError('原文保留不能同时限制文案数量或指定文字')
         if len(r['refs'])>=5:raise ValueError('智能 UI 规划仅支持静态图和最多 4 张参考图')
-        if Image is None:raise ValueError('智能 UI 规划需要 Pillow')
+        if Image is None:raise ValueError('智能 UI 规划需要图像组件，请到「管理内置库 → Python 环境」配置')
     if 'targetRatio' in r:
         ratio=r['targetRatio']
         if (any(k in r for k in ('gif','outputSize')) or not isinstance(ratio,list) or len(ratio)!=2
                 or any(type(v)!=int or not 1<=v<=12000 for v in ratio)):
             raise ValueError('静态图构图比例无效')
-        if Image is None:raise ValueError('核对构图比例需要 Pillow')
+        if Image is None:raise ValueError('核对构图比例需要图像组件，请到「管理内置库 → Python 环境」配置')
         if 'uiLayout' in r:
             ui_layout.apply_ratio(r['uiLayout'],ratio)
     local=r.get('localGif',False)
     if type(local)!=bool or (local and 'gif' not in r):raise ValueError('GIF 合成参数无效')
     if 'gif' in r:
-        if local and Image is None:raise ValueError('本地合成需要 Pillow，请安装后重启应用')
+        if local and Image is None:raise ValueError('本地合成需要图像组件，请到「管理内置库 → Python 环境」配置')
         if not local and not codex()[1]:raise ValueError('当前 Codex CLI 不支持 GIF，请升级后重启服务')
         gif=r['gif']
         if not isinstance(gif,dict) or set(gif)!={'frame_count','frame_duration_ms'}:raise ValueError('GIF 参数无效')

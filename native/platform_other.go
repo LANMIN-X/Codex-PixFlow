@@ -48,7 +48,7 @@ func servicePython() string {
 func platformCommand(resources string) *exec.Cmd {
 	var cmd *exec.Cmd
 	if runtime.GOARCH == "arm64" {
-		cmd = exec.Command(filepath.Join(resources, "runtime/bin/python3"), "-EsB", "server.py", "--desktop")
+		cmd = exec.Command(filepath.Join(resources, "runtime/bin/python3"), "-I", "-S", "-B", "-X", "utf8", "backend/runtime_entry.py", "launch")
 		cmd.Env = append(privatePythonEnv(), "PYTHONNOUSERSITE=1", "PYTHONDONTWRITEBYTECODE=1")
 	} else {
 		cmd = exec.Command(servicePython(), "-B", "server.py", "--desktop")
@@ -62,7 +62,7 @@ func platformListener() (net.Listener, error) {
 	if err != nil {
 		return nil, err
 	}
-	dir := filepath.Join(home, "Library", "Application Support", "Codex PixFlow", "ipc")
+	dir := filepath.Join(home, "Library", "Application Support", desktopProfile(), "ipc")
 	if err = os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}

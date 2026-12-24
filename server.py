@@ -1,4 +1,5 @@
 """Local WebView and browser service for ImageFlow."""
+from backend import runtime_env
 from backend import studio, pricing, catalog, generation, depth_model, library_update, node_library, pixflow_mcp, image_api
 import json,os,plistlib,re,subprocess,sys,threading,time,webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -100,6 +101,7 @@ class Handler(BaseHTTPRequestHandler):
         if path=='agent/status':
             try:return self.reply(dict(installed=pixflow_mcp.installed()))
             except (OSError,RuntimeError) as exc:return self.reply(dict(error=str(exc)),code=500)
+        if path=='python/status':return self.reply(runtime_env.manager.status())
         if path=='image-api/status':
             return self.reply(dict(appVersion=APP_VERSION,appBuild=APP_BUILD,strictResolutionEngine=generation.resolution_v7.ENGINE,localGif=generation.Image is not None,
                                    depthRebuild=generation.depth_available(),uiPlanning=generation.Image is not None))
@@ -149,7 +151,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self.allowed():return self.send_error(403)
         self.serve_file(urlparse(self.path).path[1:] or 'index.html')
     def serve_file(self,path):
-        if path in ('index.html','platform.js','app.js','actions.js','settings.js','style.css','catalog.js','templates.js','libraries.js','node-library.js','studio.js','studio.css','psd.js','sample.png',
+        if path in ('index.html','platform.js','app.js','actions.js','settings.js','style.css','catalog.js','templates.js','libraries.js','python-env.js','node-library.js','studio.js','studio.css','psd.js','sample.png',
                     'vendor/basecoat.min.css','vendor/basecoat.min.js','vendor/basecoat-select.min.js','vendor/psd-writer.js'):
             f=ROOT/'frontend'/path
         elif re.fullmatch(r'example-inputs/[a-z-]+\.(jpg|png|gif)',path):
@@ -206,6 +208,9 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(studio.reference_webp(source,limit),'image/webp')
             if not 0<size<=64000000:raise ValueError('请求过大，请减少参考图')
             r=json.loads(self.rfile.read(size))
+            if self.path=='/python/discover':return self.reply(runtime_env.discover())
+            if self.path=='/python/start':return self.reply(runtime_env.manager.start(r))
+            if self.path=='/python/cancel':return self.reply(runtime_env.manager.cancel())
             if self.path=='/nodes/check':return self.reply(node_library.remote())
             if self.path in ('/workflows/check','/catalog/check'):return self.reply(catalog.check_update(self.path.split('/')[1]))
             if self.path=='/libraries/update':return self.update_library(r)
