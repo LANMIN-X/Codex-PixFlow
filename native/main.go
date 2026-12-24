@@ -2,15 +2,13 @@ package main
 
 import (
 	"bufio"
-	"context"
 	_ "embed"
 	"fmt"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
-	"time"
 
 	"github.com/egoist/mygo"
 	_ "github.com/egoist/mygo/locales/zh-Hans"
@@ -19,6 +17,24 @@ import (
 // Keep the origin stable so the WebView reopens the same IndexedDB drafts.
 const port = "17856"
 const origin = "http://127.0.0.1:" + port
+
+// Both WebViews launch the same server and keep its origin stable across restarts.
+func serviceCommand(resources, port string) *exec.Cmd {
+	cmd := platformCommand(resources)
+	cmd.Dir = resources
+	cmd.Env = append(cmd.Env, "PORT="+port)
+	return cmd
+}
+
+func privatePythonEnv() []string {
+	var env []string
+	for _, item := range os.Environ() {
+		if !strings.HasPrefix(strings.ToUpper(item), "PYTHON") {
+			env = append(env, item)
+		}
+	}
+	return env
+}
 
 func startService() (func(), error) {
 	exe, err := os.Executable()
@@ -162,9 +178,7 @@ func setupTray(w *mygo.Window, alerts *TaskAlerts) {
 		w.Show()
 		w.Focus()
 	}
-	if runtime.GOOS == "windows" {
-		mygo.App.OnSecondInstance(func([]string, string) { show() })
-	}
+	setupDesktop(w, show)
 	w.OnFocus(func() { alerts.setCount(0) })
 	mygo.App.OnNotificationClick(func(string) { show() })
 	tray, err := mygo.NewTray(mygo.TrayOptions{
@@ -197,73 +211,24 @@ func setupTray(w *mygo.Window, alerts *TaskAlerts) {
 	})
 }
 
-func setupMenu(w *mygo.Window) {
-	checking := false
-	closeActive := func(*mygo.MenuItem, *mygo.Window) {
-		if checking || w.IsDestroyed() || !w.IsVisible() {
-			return
-		}
-		checking = true
-		// The command asks the page first. The titlebar's red button keeps its native behavior.
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			defer cancel()
-			result, err := w.Page().EvalContext(ctx,
-				"typeof window.requestFlowClose === 'function' ? window.requestFlowClose() : location.href === 'about:blank'")
-			mygo.RunOnMain(func() {
-				checking = false
-				if canClose, _ := result.(bool); canClose && err == nil && !w.IsDestroyed() && w.IsVisible() {
-					w.Close()
-				}
-			})
-		}()
-	}
-	mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
-		{Role: mygo.RoleAppMenu},
-		{Role: mygo.RoleFileMenu, Submenu: []*mygo.MenuItem{
-			{Label: "关闭", Accelerator: "CmdOrCtrl+W", Click: closeActive},
-		}},
-		{Role: mygo.RoleEditMenu},
-		{Role: mygo.RoleViewMenu, Submenu: []*mygo.MenuItem{
-			{Role: mygo.RoleReload},
-			{Role: mygo.RoleForceReload},
-			{Role: mygo.RoleToggleDevTools},
-			mygo.Separator(),
-			{Role: mygo.RoleToggleFullScreen},
-		}},
-		{Role: mygo.RoleWindowMenu},
-	}))
-}
-
 func main() {
 	mygo.App.SetLanguages("zh-Hans")
 	alerts := &TaskAlerts{}
 	bridge := &Bridge{}
-	if runtime.GOOS == "windows" {
-		if !mygo.App.RequestSingleInstanceLock() {
-			return
-		}
-		mygo.Bind(Storage{}, alerts, bridge)
-	} else {
-		mygo.Bind(Storage{}, &Updates{}, alerts, bridge)
-		os.Setenv("PATH", "/opt/homebrew/bin:/usr/local/bin:"+os.Getenv("PATH"))
+	if !prepareDesktop() {
+		return
 	}
+	mygo.Bind(Storage{}, alerts, bridge)
 	mygo.App.WhenReady(func() {
 		opts := mygo.WindowOptions{
-			Title: "Codex PixFlow",
-			Width: 1390, Height: 890, MinWidth: 920, MinHeight: 620,
-			TitleBarStyle:        mygo.TitleBarHidden,
-			TrafficLightPosition: &mygo.Point{X: 14, Y: 13},
-			BackgroundColor:      "#171717",
-			Page:                 mygo.PageOptions{TrustedOrigins: []string{origin}, BackgroundThrottling: mygo.ThrottlingOff},
+			Title:    "Codex PixFlow",
+			MinWidth: 920, MinHeight: 620,
+			TitleBarStyle:   mygo.TitleBarHidden,
+			BackgroundColor: "#171717",
+			Page:            mygo.PageOptions{TrustedOrigins: []string{origin}, BackgroundThrottling: mygo.ThrottlingOff},
 		}
 		configureDesktop(&opts)
 		w := mygo.NewWindow(opts)
-		if runtime.GOOS == "windows" {
-			w.SetWindowButtonsTheme(mygo.ThemeDark)
-		} else {
-			setupMenu(w)
-		}
 		setupDownloads(w)
 		setupScrollSource(w)
 		setupTray(w, alerts)

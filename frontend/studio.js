@@ -506,7 +506,7 @@ async function editor(src,nodeToEdit,library,saved=nodeToEdit?.edit){
  let paintFrame
  signal.addEventListener('abort',()=>{observer.disconnect();cancelAnimationFrame(paintFrame)})
  const dimensions=q('.dimensions'),sizeError=q('.sizeError'),undoButton=q('[data-do=undo]')
- undoButton.title=/^Win/.test(navigator.platform)?'撤销 Ctrl+Z':'撤销 ⌘Z'
+ undoButton.title=windowsDesktop?'撤销 Ctrl+Z':'撤销 ⌘Z'
  undoButton.setAttribute('aria-keyshortcuts','Meta+Z Control+Z')
  function render(){
   if(paintFrame!=null){cancelAnimationFrame(paintFrame);paintFrame=null}

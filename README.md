@@ -4,7 +4,7 @@
 
 # Codex PixFlow
 
-### 在 Mac 上用 Codex 搭建图像工作流
+### 用 Codex 搭建图像工作流
 
 把提示词、参考图和风格连成工作流，可批量生图、局部重绘，或用「重构分辨率」将分块重绘的细节智能拼成大图。也支持 GIF 和分层 PSD 导出。
 
@@ -26,10 +26,12 @@
 
 </div>
 
+[Mac 与 Windows 构建说明](docs/BUILD.md) · [Windows x64 预览版使用说明](docs/WINDOWS.md)
+
 <a name="快速开始"></a>
 
 > [!IMPORTANT]
-> 将应用拖入「应用程序」，打开即可使用。
+> Mac 正式版下载后，拖入「应用程序」即可使用。Windows 预览版请完整解压 ZIP，打开 `Codex PixFlow.exe`。
 >
 > 使用默认的 Codex 接入时，用 `codex login` 登录有生图权限和可用额度的 ChatGPT 账号。此模式不支持只用 API Key 登录。
 >

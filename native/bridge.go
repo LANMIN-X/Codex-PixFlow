@@ -5,13 +5,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"sync"
 	"time"
 
@@ -89,26 +86,4 @@ func (b *Bridge) Command() (string, error) {
 		return "", err
 	}
 	return filepath.Join(resourcesFor(exe), "backend/pixflow_mcp.py"), nil
-}
-
-func (b *Bridge) Install() error {
-	return b.runAgent("install-agent")
-}
-
-func (b *Bridge) Uninstall() error {
-	return b.runAgent("uninstall-agent")
-}
-
-func (b *Bridge) runAgent(action string) error {
-	if runtime.GOOS == "windows" {
-		return errors.New("Windows 预览版请使用 MCP 配置")
-	}
-	path, err := b.Command()
-	if err != nil {
-		return err
-	}
-	if out, err := exec.Command(path, action).CombinedOutput(); err != nil {
-		return fmt.Errorf("%w %s", err, out)
-	}
-	return nil
 }

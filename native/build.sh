@@ -1,14 +1,16 @@
 #!/bin/bash
 set -eu
 cd "$(dirname "$0")"
-app="../dist/Codex PixFlow.app"
+mkdir -p ../dist
+work=$(mktemp -d ../dist/.mac-build.XXXXXX)
+trap 'rm -rf "$work"' EXIT
+app="$work/Codex PixFlow.app"
 out="$app/Contents"
 res="$out/Resources"
 mkdir -p "$res" "$out/MacOS"
 swiftc -O depth/main.swift -o "$out/MacOS/PixDepth"
 codesign --force --sign - "$out/MacOS/PixDepth"
 rm -rf "$res/Depth.mlmodelc"
-cp Depth-LICENSE.txt "$res/"
 export GOTOOLCHAIN=go1.27.5 GOSUMDB=sum.golang.org
 version=$(cat ../VERSION)
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Invalid VERSION' >&2; exit 1; }
@@ -39,16 +41,15 @@ if [ "$(go env GOARCH)" = arm64 ]; then
     flags+=" -X $mygo.packageUpdateFeed=$feed -X $mygo.packageUpdateKey=$(cat update.pub)"
 fi
 go build -tags mygo_updates -ldflags "$flags" -trimpath -o "$out/MacOS/ImageFlow" .
-mkdir -p "$res/backend" "$res/native/brand" "$res/docs"
-cp ../server.py ../README.md "$res/"
+python3 -B package_resources.py mac "$res"
 # Use the system mask on recent macOS. Command Line Tools alone lack Icon Composer.
 actool="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}/usr/bin/actool"
 if [[ -n "${PIXF_RUNTIME_SEED_APP:-}" && -f "$PIXF_RUNTIME_SEED_APP/Contents/Resources/Assets.car" ]]; then
     # The icon has not changed in this local build. Preserve its audited compiled asset.
     cp "$PIXF_RUNTIME_SEED_APP/Contents/Resources/"{Assets.car,ImageFlow.icns} "$res/"
 elif [[ -x "$actool" ]]; then
-    icons=$(mktemp -d)
-    trap 'rm -rf "$icons"' EXIT
+    icons="$work/icons"
+    mkdir -p "$icons"
     mkdir -p "$icons/ImageFlow.icon/Assets"
     cp brand/icon.json "$icons/ImageFlow.icon/"
     cp brand/mark.svg "$icons/ImageFlow.icon/Assets/"
@@ -59,15 +60,9 @@ else
     rm -f "$res/Assets.car"
     cp ImageFlow.icns "$res/"
 fi
-cp ../backend/*.py "$res/backend/"
-mkdir -p "$res/backend/v7"; cp ../backend/v7/*.py "$res/backend/v7/"
 clang -std=c11 -O3 -Wall -Wextra -Werror -fvisibility=hidden -mmacosx-version-min=13.0 \
     -dynamiclib overlap/resolution-overlap.c -o "$res/backend/pixflow_resolution_overlap.dylib"
 codesign --force --sign - --timestamp=none "$res/backend/pixflow_resolution_overlap.dylib"
-cp -R ../frontend ../skills ../licenses "$res/"
-cp brand/*.svg "$res/native/brand/"
-cp update.pub "$res/native/"
-cp ../docs/GUIDE.md ../docs/V7.md "$res/docs/"
 cp -f "$(go env GOPATH)/pkg/mod/github.com/egoist/mygo@v1.0.0-beta.12/LICENSE" "$res/MyGo-LICENSE"
 cat > "$out/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -89,3 +84,17 @@ if [[ -f "$res/Assets.car" ]]; then
     plutil -insert CFBundleIconName -string ImageFlow "$out/Info.plist"
 fi
 codesign --force --sign - "$app"
+
+codesign --verify --deep --strict "$app"
+target="../dist/Codex PixFlow.app"
+if [[ -e "$target" ]]; then
+    previous=$(mktemp -d ../dist/.mac-previous.XXXXXX)
+    mv "$target" "$previous/"
+    if ! mv "$app" "$target"; then
+        mv "$previous/Codex PixFlow.app" "$target"
+        exit 1
+    fi
+    echo "Previous build retained in $previous"
+else
+    mv "$app" "$target"
+fi

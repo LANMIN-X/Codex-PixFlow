@@ -12,7 +12,6 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
-	"strings"
 	"syscall"
 
 	"github.com/Microsoft/go-winio"
@@ -22,22 +21,16 @@ import (
 
 func resourcesFor(exe string) string { return filepath.Join(filepath.Dir(exe), "Resources") }
 
-func serviceCommand(resources, port string) *exec.Cmd {
+func platformCommand(resources string) *exec.Cmd {
 	cmd := exec.Command(filepath.Join(resources, "runtime", "python.exe"), "-I", "-X", "utf8", "-B", "server.py", "--desktop")
-	cmd.Dir = resources
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW, HideWindow: true}
-	for _, item := range os.Environ() {
-		if !strings.HasPrefix(strings.ToUpper(item), "PYTHON") {
-			cmd.Env = append(cmd.Env, item)
-		}
-	}
+	cmd.Env = privatePythonEnv()
 	if os.Getenv("SSL_CERT_FILE") == "" {
 		cmd.Env = append(cmd.Env, "SSL_CERT_FILE="+filepath.Join(resources, "runtime", "packages", "certifi", "cacert.pem"))
 	}
 	if os.Getenv("FLOW_DATA") == "" {
 		cmd.Env = append(cmd.Env, "FLOW_DATA="+filepath.Join(os.Getenv("LOCALAPPDATA"), "Codex PixFlow", "Data"))
 	}
-	cmd.Env = append(cmd.Env, "PORT="+port)
 	return cmd
 }
 
@@ -55,12 +48,17 @@ func platformListener() (net.Listener, error) {
 	return winio.ListenPipe(name, &winio.PipeConfig{SecurityDescriptor: "D:P(A;;GA;;;" + u.Uid + ")"})
 }
 
+func prepareDesktop() bool { return mygo.App.RequestSingleInstanceLock() }
+
+func setupDesktop(w *mygo.Window, show func()) {
+	w.SetWindowButtonsTheme(mygo.ThemeDark)
+	mygo.App.OnSecondInstance(func([]string, string) { show() })
+}
+
 func configureDesktop(opts *mygo.WindowOptions) {
-	opts.TitleBarStyle = mygo.TitleBarHidden
 	opts.TitleBarHeight = 40
 	opts.CornerRadius = 8
 	opts.Width, opts.Height = 1140, 760
-	opts.TrafficLightPosition = nil
 	opts.Maximized = true
 }
 

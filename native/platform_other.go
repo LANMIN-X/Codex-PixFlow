@@ -3,19 +3,30 @@
 package main
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
 )
 
-func resourcesFor(exe string) string       { return filepath.Join(filepath.Dir(exe), "../Resources") }
-func configureDesktop(*mygo.WindowOptions) {}
+func resourcesFor(exe string) string { return filepath.Join(filepath.Dir(exe), "../Resources") }
+func configureDesktop(opts *mygo.WindowOptions) {
+	opts.Width, opts.Height = 1390, 890
+	opts.TrafficLightPosition = &mygo.Point{X: 14, Y: 13}
+}
+
+func prepareDesktop() bool {
+	os.Setenv("PATH", "/opt/homebrew/bin:/usr/local/bin:"+os.Getenv("PATH"))
+	mygo.Bind(&Updates{})
+	return true
+}
 
 // Non-release Intel builds still use the developer’s Python.
 func servicePython() string {
@@ -34,23 +45,15 @@ func servicePython() string {
 	return "python3"
 }
 
-func serviceCommand(resources, port string) *exec.Cmd {
+func platformCommand(resources string) *exec.Cmd {
 	var cmd *exec.Cmd
 	if runtime.GOARCH == "arm64" {
 		cmd = exec.Command(filepath.Join(resources, "runtime/bin/python3"), "-EsB", "server.py", "--desktop")
-		// Main and worker subprocesses must not use Python packages or configuration from the host.
-		for _, item := range os.Environ() {
-			if !strings.HasPrefix(item, "PYTHON") {
-				cmd.Env = append(cmd.Env, item)
-			}
-		}
-		cmd.Env = append(cmd.Env, "PYTHONNOUSERSITE=1", "PYTHONDONTWRITEBYTECODE=1")
+		cmd.Env = append(privatePythonEnv(), "PYTHONNOUSERSITE=1", "PYTHONDONTWRITEBYTECODE=1")
 	} else {
 		cmd = exec.Command(servicePython(), "-B", "server.py", "--desktop")
 		cmd.Env = os.Environ()
 	}
-	cmd.Dir = resources
-	cmd.Env = append(cmd.Env, "PORT="+port)
 	return cmd
 }
 
@@ -82,4 +85,61 @@ func platformListener() (net.Listener, error) {
 		return nil, err
 	}
 	return l, nil
+}
+
+func setupDesktop(w *mygo.Window, _ func()) {
+	checking := false
+	closeActive := func(*mygo.MenuItem, *mygo.Window) {
+		if checking || w.IsDestroyed() || !w.IsVisible() {
+			return
+		}
+		checking = true
+		// The command asks the page first. The titlebar's red button keeps its native behavior.
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			result, err := w.Page().EvalContext(ctx,
+				"typeof window.requestFlowClose === 'function' ? window.requestFlowClose() : location.href === 'about:blank'")
+			mygo.RunOnMain(func() {
+				checking = false
+				if canClose, _ := result.(bool); canClose && err == nil && !w.IsDestroyed() && w.IsVisible() {
+					w.Close()
+				}
+			})
+		}()
+	}
+	mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
+		{Role: mygo.RoleAppMenu},
+		{Role: mygo.RoleFileMenu, Submenu: []*mygo.MenuItem{
+			{Label: "关闭", Accelerator: "CmdOrCtrl+W", Click: closeActive},
+		}},
+		{Role: mygo.RoleEditMenu},
+		{Role: mygo.RoleViewMenu, Submenu: []*mygo.MenuItem{
+			{Role: mygo.RoleReload},
+			{Role: mygo.RoleForceReload},
+			{Role: mygo.RoleToggleDevTools},
+			mygo.Separator(),
+			{Role: mygo.RoleToggleFullScreen},
+		}},
+		{Role: mygo.RoleWindowMenu},
+	}))
+}
+
+func (b *Bridge) Install() error {
+	return b.runAgent("install-agent")
+}
+
+func (b *Bridge) Uninstall() error {
+	return b.runAgent("uninstall-agent")
+}
+
+func (b *Bridge) runAgent(action string) error {
+	path, err := b.Command()
+	if err != nil {
+		return err
+	}
+	if out, err := exec.Command(path, action).CombinedOutput(); err != nil {
+		return fmt.Errorf("%w %s", err, out)
+	}
+	return nil
 }

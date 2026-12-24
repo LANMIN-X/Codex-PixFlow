@@ -77,7 +77,7 @@ const analysisRules=JSON.parse(require('node:child_process').execFileSync('pytho
  ['-B','-c','import json,os,tempfile;d=tempfile.TemporaryDirectory();os.environ["FLOW_DATA"]=d.name;import server;print(json.dumps(server.ANALYSIS_RULES))'],
  {cwd:root}))
 const settings=fs.readFileSync(frontend+'/settings.js','utf8')
-const {prefs,readPreferences,preferenceTips}=eval('"use strict";'+settings+'\n;({prefs,readPreferences,preferenceTips})')
+const {prefs,readPreferences,preferenceTips,windowsDesktop}=eval('"use strict";'+settings+'\n;({prefs,readPreferences,preferenceTips,windowsDesktop})')
 assert.deepEqual(Object.keys(preferenceTips).sort(),Object.keys(prefs).sort())
 assert.ok(Object.values(preferenceTips).every(text=>text.trim()))
 assert.equal(prefs.limit,2000)

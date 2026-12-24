@@ -12,7 +12,8 @@ import zipfile
 
 sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parents[1]
+sys.path.insert(0, str(HERE.parent))
+from package_resources import ROOT, CATALOG_COMMIT, CATALOG_HASHES, stage
 DIST = ROOT / 'dist'
 CACHE = DIST / 'cache'
 APP = DIST / 'windows' / 'Codex PixFlow'
@@ -72,17 +73,7 @@ def desktop():
     for mod, filename in [(pkg,'MyGo-LICENSE'), ('github.com/Microsoft/go-winio','go-winio-LICENSE')]:
         dep = subprocess.check_output(['go', 'list', '-m', '-f', '{{.Dir}}', mod], env=GO, cwd=native, text=True).strip()
         shutil.copyfile(Path(dep) / 'LICENSE', RES / filename)
-    files = subprocess.check_output(['git','ls-files','-z','--','backend/*.py','frontend','licenses',
-                                     'native/brand/*.svg','native/Depth-LICENSE.txt',
-                                     'docs/WINDOWS.md','docs/GUIDE.md','docs/V7.md','skills','VERSION','BUILD','server.py'],
-                                    cwd=ROOT).decode().split('\0')
-    for name in filter(None, files):
-        src = ROOT / name
-        if src.is_symlink() or not src.is_file():
-            raise ValueError('Unexpected source file ' + name)
-        dest = RES / name
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(src, dest)
+    stage('windows', RES)
     (APP / 'Windows 使用说明.txt').write_text((ROOT / 'docs/WINDOWS.md').read_text(encoding='utf8'), encoding='utf-8-sig')
     resources()
 
@@ -91,11 +82,7 @@ def resources():
     """Check both the immutable resource commit and the client's public URL."""
     snapshot = DIST / 'windows-resources'
     snapshot.mkdir(exist_ok=True)
-    commit = '41811a429b64dfb21891b26bcbbe3e3d957ff796'
-    expected = {
-        'style-catalog-pixflow-3.json': '99c82e6f9bca0ab18a32361aba01a14bd87b3281f2dd236dc22f73cb47b9d1a8',
-        'workflows-pixflow-general-2.json': 'f58b2460c3d10b01ff926dc35251a922a1da521dab91bae5da1d0ceda6436dc1',
-    }
+    commit, expected = CATALOG_COMMIT, CATALOG_HASHES
     # Use the actual packaged modules and definitions, in an isolated data directory.
     with tempfile.TemporaryDirectory() as work:
         os.environ['FLOW_DATA'] = work

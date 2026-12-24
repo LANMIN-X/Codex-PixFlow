@@ -1,5 +1,4 @@
 const $=s=>document.querySelector(s), all=s=>[...document.querySelectorAll(s)], main=$('main'), world=$('#world'), menu=$('#menu'), side=$('aside')
-const windowsDesktop=/^Win/.test(navigator.platform)
 if(windowsDesktop){
  document.documentElement.classList.add('windows')
  $('#undo').title='撤销 Ctrl+Z'
