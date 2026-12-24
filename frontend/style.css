@@ -1018,7 +1018,7 @@ main[data-background="网格"]::before{background-image:linear-gradient(var(--si
 .api-secret{position:relative;min-width:0}
 .api-secret .input{padding-right:38px}
 .api-secret input[type=password]::placeholder{letter-spacing:1px}
-.api-secret button{position:absolute;top:50%;right:3px;transform:translateY(-50%);width:30px;height:29px;padding:0;color:var(--muted-foreground);border-radius:6px}
+.api-secret button{display:grid;place-items:center;justify-content:center;position:absolute;top:50%;right:3px;transform:translateY(-50%);width:30px;height:29px;padding:0;color:var(--muted-foreground);border-radius:6px}
 .api-secret button:hover,.api-secret button[aria-pressed=true]{color:var(--foreground)}
 
 .runtime-tabs,.runtime-buttons{display:flex;flex-wrap:wrap;gap:7px}
