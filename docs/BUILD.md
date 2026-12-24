@@ -26,3 +26,11 @@
 backend/wheels 的分平台锁包含文件名、精确版本、大小、SHA-256 和公开下载路径。对应的压缩 RECORD 来自同一批已验 wheel。legacy.json 只补充正式 Mac 包重签名后的二进制摘要。增加依赖或升级时必须重新审核相应平台的完整传递依赖和二进制，确认清华 simple 索引实际列出相同摘要，并复测真实导入和离线 V7。
 
 用构建机的 Python 和 packaging 运行 `python3 native/verify_wheels.py dist/wheel-audit`，可重新从清华索引核对并下载两端全部 wheel，验证摘要、RECORD 和当前平台依赖闭包。
+
+## Windows 候选安装程序
+
+在 Apple Silicon Mac 上安装 NSIS 3 和 ImageMagick（Homebrew 名为 `makensis` 和 `imagemagick`）。`make windows-setup` 先构建隔离 Windows ZIP，再生成中文单用户安装程序和 SHA-256 文件。原有 `make windows` 保留 ZIP 构建方式。构建无须在 Windows 上安装编译器。
+
+如需封装已经验收的 ZIP，运行 `python3 -B native/windows/installer.py --archive 路径 --sha256 已验收的完整摘要`。不传参数时使用 dist 下的 Windows ZIP 及同名 .sha256 文件。只接受带候选标记和独立资源锁的包。安装器的应用版本和源码提交来自实际输入包。单独封装不会修改应用或重新生成节点签名。使用本地 NSIS 时可以设置 MAKENSIS 为编译器的绝对路径，NSISDIR 指向 share/nsis。
+
+安装器使用当前用户的本地应用目录，桌面、开始菜单和卸载项均带「候选版」。安装前检查 64 位系统和 WebView2，缺少 WebView2 时仅经确认打开微软官方页面。覆盖安装会检查正在运行的应用、暂存新文件并切换程序目录。卸载按打包文件清单清理，保留用户数据和按需安装的依赖。使用 `/S` 可静默安装或卸载，遇到占用时返回 3，缺少 WebView2 时返回 5。验证时确认安装目录的所有文件与输入 ZIP 一致，使用隔离数据目录检验快捷方式、首次启动、覆盖、卸载及用户文件保留。候选构建不签署 Windows 发布者证书，不发布到线上。
