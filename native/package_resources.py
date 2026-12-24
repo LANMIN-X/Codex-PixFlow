@@ -78,6 +78,28 @@ def verify_nodes(resources, nodes, channel, version, source):
                    input=('export default ' + source).encode(), check=True)
 
 
+def mac_nodes(node_library, snapshot, resources):
+    channel = 'pixflow-3'
+    version, definitions = node_library.bundle(channel)
+    source = 'export default ' + definitions
+    nodes = snapshot / f'nodes-{channel}.json'
+    baseline = ROOT / 'native/resources' / nodes.name
+    old = json.loads(baseline.read_bytes())
+    if version == old['version']:
+        shutil.copyfile(baseline, nodes)
+    else:
+        if tuple(map(int, version.split('.'))) <= tuple(map(int, old['version'].split('.'))):
+            raise ValueError('节点库版本回退')
+        subprocess.run(['node', '--input-type=module', '--check'], input=source.encode(), check=True)
+        message = f'Codex PixFlow nodes\n{channel}\n{node_library.API}\n{version}\n{source}'
+        signature = subprocess.check_output(['swift', 'release.swift', 'nodes'], cwd=ROOT/'native',
+                                            input=message.encode()).decode().strip()
+        pack = dict(version=version, api=node_library.API, channel=channel, source=source, signature=signature)
+        nodes.write_text(json.dumps(pack, ensure_ascii=False) + '\n', encoding='utf-8')
+    verify_nodes(resources, nodes, channel, version, definitions)
+    return nodes, version
+
+
 def mac_snapshot(resources):
     import tempfile
     snapshot = ROOT / 'dist/mac-resources'
@@ -87,10 +109,7 @@ def mac_snapshot(resources):
         sys.path.insert(0, str(resources.resolve()))
         from backend import node_library
         channel = 'pixflow-3'
-        nodes = ROOT / 'native/resources' / f'nodes-{channel}.json'
-        version, source = node_library.bundle(channel)
-        verify_nodes(resources, nodes, channel, version, source)
-        shutil.copyfile(nodes, snapshot / nodes.name)
+        nodes, version = mac_nodes(node_library, snapshot, resources)
         shutil.copyfile(nodes, resources / nodes.name)
         metadata = dict(sourceCommit=git('rev-parse','HEAD'), resourcesCommit=CATALOG_COMMIT,
                         nodeChannel=channel, nodeVersion=version, sha256={**CATALOG_HASHES,

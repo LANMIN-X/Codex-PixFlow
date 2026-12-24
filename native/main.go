@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 
@@ -237,13 +238,18 @@ func setupTray(w *mygo.Window, alerts *TaskAlerts) {
 	setupDesktop(w, show)
 	w.OnFocus(func() { alerts.setCount(0) })
 	mygo.App.OnNotificationClick(func(string) { show() })
+	items := []*mygo.MenuItem{
+		{Label: "打开 Codex PixFlow", Click: func(*mygo.MenuItem, *mygo.Window) { show() }},
+		mygo.Separator(),
+		{Label: "退出 Codex PixFlow", Click: func(*mygo.MenuItem, *mygo.Window) { mygo.App.Quit() }},
+	}
+	if runtime.GOOS == "windows" {
+		items[0].Label, items[2].Label = "打开", "退出"
+		items = []*mygo.MenuItem{items[0], items[2]}
+	}
 	tray, err := mygo.NewTray(mygo.TrayOptions{
 		Icon: trayIcon, IconIsTemplate: true, ToolTip: "Codex PixFlow",
-		Menu: mygo.NewMenu([]*mygo.MenuItem{
-			{Label: "打开 Codex PixFlow", Click: func(*mygo.MenuItem, *mygo.Window) { show() }},
-			mygo.Separator(),
-			{Label: "退出 Codex PixFlow", Click: func(*mygo.MenuItem, *mygo.Window) { mygo.App.Quit() }},
-		}),
+		Menu: mygo.NewMenu(items),
 	})
 	if err != nil {
 		mygo.Dialog.Error("无法创建状态栏图标", err.Error()+"。关闭窗口将退出应用。")

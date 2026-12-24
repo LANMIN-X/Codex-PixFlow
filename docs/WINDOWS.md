@@ -7,7 +7,7 @@
 - 单击左上角应用图标打开 Windows 系统菜单。双击图标或点击右上角关闭按钮会收进系统托盘。再次打开程序可恢复窗口，完全退出请在托盘菜单选「退出 Codex PixFlow」。
 - 图片默认保存在 %LOCALAPPDATA%\Codex PixFlow\Data，隔离候选使用单独的 Codex PixFlow Candidate 目录，可在「设置」切换目录。工作流草稿由 WebView2 在当前 Windows 用户下保存。迁移电脑前先导出工作流，另行备份图片和历史。
 - 风格封面按需下载。深度模型随 Python 依赖一并下载，支持断点续传。若模型下载中断，可在「Python 环境」中点击「补齐依赖」。画质重建使用 Depth Anything V2 Small 的 ONNX Community FP16 版本，由 ONNX Runtime 在 CPU 上运行。模型来自 https://huggingface.co/onnx-community/depth-anything-v2-small ，连接失败时尝试 hf-mirror.com 的同一版本，按固定 SHA-256 校验。许可见 Resources\native\Depth-LICENSE.txt。
-- 正式版在「关于 → 检查更新」查询 Windows 独立渠道，节点随整包更新。发现新版后点击「下载更新」，签名及文件校验通过后点击「退出并安装」，在安装窗口确认。预览版关闭应用更新。风格和工作流读取现有公开目录。MCP 在「设置」内复制配置，Windows 版暂不自动安装 CLI 和技能链接。
+- 正式版在「关于 → 检查更新」查询 Windows 独立渠道，节点库通过「管理内置库」独立更新。发现新版后点击「下载更新」，签名及文件校验通过后点击「退出并安装」，在安装窗口确认。预览版关闭应用更新。风格和工作流读取现有公开目录。MCP 在「设置」内复制配置，Windows 版暂不自动安装 CLI 和技能链接。
 
 ## 开发与测试
 

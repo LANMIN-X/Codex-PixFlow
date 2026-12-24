@@ -1,6 +1,6 @@
 .PHONY: help mac windows windows-setup windows-candidate verify-desktop
 help:
-	@echo "make mac | make windows | make windows-setup | make windows-candidate | make verify-desktop"
+	@echo "make mac | make windows | make windows-setup | make windows-candidate | make verify-desktop | make resources | make nodes | make workflows | make styles"
 mac:
 	bash native/build.sh
 windows:
@@ -12,3 +12,7 @@ windows-candidate:
 verify-desktop:
 	python3 -B native/package_resources.py verify
 	codesign --verify --deep --strict "dist/Codex PixFlow.app"
+
+.PHONY: resources nodes workflows styles
+resources nodes workflows styles:
+	python3 -B native/build_resources.py $@

@@ -19,7 +19,7 @@ from package_resources import ROOT, CATALOG_COMMIT, CATALOG_HASHES, stage, catal
 DIST = ROOT / 'dist'
 CACHE = DIST / 'cache'
 APP = DIST / 'windows' / 'Codex PixFlow'
-WINREV = '12'
+WINREV = '13'
 TOOLS = Path.home() / 'Library/Application Support/Codex PixFlow Build Tools'
 VERSION = (ROOT / 'VERSION').read_text().strip()
 NAME = f'Codex-PixFlow-{VERSION}-windows-x64'
@@ -119,7 +119,7 @@ def resources(res, snapshot, release):
     public_name = 'windows.pub' if release else 'preview.pub'
     shutil.copyfile(pub, snapshot / public_name)
     metadata = dict(platform='windows-x64', preview=not release, applicationUpdates=release,
-                    nodeUpdates=False, nodeSigning='windows-ed25519' if release else 'ephemeral-test-key', resourcesCommit=commit,
+                    nodeUpdates=release, nodeSigning='windows-ed25519' if release else 'ephemeral-test-key', resourcesCommit=commit,
                     sourceCommit=subprocess.check_output(['git','rev-parse','HEAD'], cwd=ROOT, text=True).strip(),
                     nodeVersion=version, nodeChannel=pack['channel'],
                     workflowVersion=json.loads((snapshot / catalog.WORKFLOW_REMOTE).read_bytes())['version'],
@@ -168,7 +168,7 @@ def extract(archive, expected, dest, release=False):
         if ((res / 'runtime-candidate').exists()
                 or (res / 'windows-release').read_text().strip() != WINREV
                 or lock['nodeSigning'] != 'windows-ed25519'
-                or lock['applicationUpdates'] is not True or lock['nodeUpdates']
+                or lock['applicationUpdates'] is not True or lock['nodeUpdates'] is not True
                 or (res / 'native/update.pub').read_bytes() != (HERE / 'update.pub').read_bytes()
                 or lock['resourcesCommit'] != CATALOG_COMMIT
                 or any(lock['sha256'][name] != checksum for name, checksum in CATALOG_HASHES.items())):

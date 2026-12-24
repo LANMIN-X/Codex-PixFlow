@@ -35,23 +35,27 @@ def bundle(channel=CHANNEL):
     return manifest['version'], '({...' + metadata + ',nodes:{\n' + ',\n'.join(definitions) + '\n}})'
 
 
+def updates_enabled():
+    return sys.platform != 'win32' or (ROOT / 'windows-release').is_file()
+
+
 def builtin_script():
     key = (ROOT / 'native' / 'update.pub').read_text().strip()
-    return f'const nodePublicKey={json.dumps(key)},bundledNodes={bundle()[1]};'.encode()
+    return f'const nodeUpdatesEnabled={json.dumps(updates_enabled())},nodePublicKey={json.dumps(key)},bundledNodes={bundle()[1]};'.encode()
 
 
 def remote():
-    if sys.platform == 'win32':
+    if not updates_enabled():
         raise ValueError('Windows 版仅使用内置节点库')
     if (ROOT / 'runtime-candidate').is_file():
         return json.loads((ROOT / REMOTE_FILE).read_bytes())
     try:
         pack = json.loads(download(REMOTE_FILE, 1024 * 1024))
     except HTTPError as exc:
-        # The new Mac channel can ship locally before its first publication.
+        # A new desktop channel can ship locally before its first publication.
         # Never substitute the incompatible pixflow-2 channel or mask other errors.
         local = ROOT / REMOTE_FILE
-        if exc.code != 404 or CHANNEL != 'pixflow-3' or not local.is_file():
+        if exc.code != 404 or CHANNEL not in ('pixflow-3', 'pixflow-windows-1') or not local.is_file():
             raise
         exc.close()
         pack = json.loads(local.read_bytes())
@@ -63,21 +67,5 @@ def remote():
     return pack
 
 
-def release():
-    if sys.platform == 'win32':
-        raise ValueError('Windows 版使用独立的构建与校验流程')
-    version, source = bundle()
-    source = 'export default ' + source
-    subprocess.run(['node', '--input-type=module', '--check'], input=source.encode(), check=True)
-    message = f'Codex PixFlow nodes\n{CHANNEL}\n{API}\n{version}\n{source}'.encode()
-    signature = subprocess.check_output(['swift', 'release.swift', 'nodes'], cwd=ROOT / 'native',
-                                        input=message).decode().strip()
-    target = ROOT / 'dist' / 'nodes' / REMOTE_FILE
-    target.parent.mkdir(parents=True, exist_ok=True)
-    package = dict(version=version, api=API, channel=CHANNEL, source=source, signature=signature)
-    target.write_text(json.dumps(package, ensure_ascii=False) + '\n', encoding='utf-8')
-    print(target)
-
-
 if __name__ == '__main__':
-    release()
+    subprocess.run(['make', 'nodes'], cwd=ROOT, check=True)

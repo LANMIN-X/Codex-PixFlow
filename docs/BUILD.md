@@ -34,7 +34,7 @@ backend/wheels 的分平台锁包含文件名、精确版本、大小、SHA-256 
 
 在干净的工程目录双击「打包 Windows.command」，或运行 `make windows-setup`。两者调用同一脚本 `native/windows/build.py --release`，完成 Windows x64 宿主编译、Python 本体验证、资源核对、节点签名、ZIP 与 NSIS 安装包生成、文件清单及 SHA-256 校验。每次构建写入独立目录，失败不覆盖旧包。脚本仅在本机生成文件，读取公开目录进行校验，不推送提交、资源或 GitHub Release。
 
-Windows 文件版本取 VERSION 和脚本中的 WINREV。正式版使用 Codex PixFlow、端口 17856 及当前用户的标准路径。应用与节点使用整包更新，风格和模板维持现有只读渠道。Windows 节点使用独立 Ed25519 签名，公钥固定在 `native/windows/update.pub`，本机私钥放在 `~/Library/Application Support/Codex PixFlow Windows Signing/nodes.key`，仅当前用户可读写。私钥应单独安全备份，不能放进仓库或分发包。缺少密钥或公钥不匹配会中止正式构建。该签名只用于节点资源。当前 EXE 没有 Windows Authenticode 发布者签名。
+Windows 文件版本取 VERSION 和脚本中的 WINREV。正式版使用 Codex PixFlow、端口 17856 及当前用户的标准路径。应用使用整包更新，节点、风格和模板可独立热更新。Windows 节点使用独立 Ed25519 签名，公钥固定在 `native/windows/update.pub`，本机私钥放在 `~/Library/Application Support/Codex PixFlow Windows Signing/nodes.key`，仅当前用户可读写。私钥应单独安全备份，不能放进仓库或分发包。缺少密钥或公钥不匹配会中止正式构建。该签名只用于节点资源。当前 EXE 没有 Windows Authenticode 发布者签名。
 
 在上方开发工具基础上需要 NSIS 3（含 Examples/Plugin SDK）、ImageMagick、librsvg、Zig，实测 NSIS 3.13 和 Zig 0.14.1。可通过 MAKENSIS、NSISDIR 和 ZIG 指定本机路径，也支持用户目录下的 Codex PixFlow Build Tools。安装器与启动页共用品牌 SVG。构建时将 setup_ui.c 编译成 NSIS x86 Unicode 插件，客户端仍是 x64，不要求用户自行安装编译器。
 
@@ -47,3 +47,11 @@ Windows 文件版本取 VERSION 和脚本中的 WINREV。正式版使用 Codex P
 正式构建在安装器旁生成 windows-x64.json，包含四段版本号、大小、SHA-256 和 Windows Ed25519 签名。应用清单使用独立于节点的签名消息格式。每次重打正式包递增 WINREV。客户端只读 LANMIN-X/Codex-PixFlow 的 windows-stable 标签下的 windows-x64.json 和配套的 Codex-PixFlow-版本号-windows-x64-Setup.exe。安装器文件名使用三段 VERSION。禁止把该标签设为 Mac 的最新发布。
 
 发布需单独授权。发布时先放入同批 NSIS 安装器，再放入签名清单。没有清单时客户端显示“Windows 更新尚未发布”。应用核对版本、签名、大小与摘要，用户确认后启动安装器并退出。构建不上传文件，不影响 Mac 或节点热更新。
+
+### 本地制作热更新包
+
+在工程根目录运行 `make nodes`、`make workflows`、`make styles` 可分别生成资源，`make resources` 一次生成全部。产物位于 `dist/resource-releases/`，每批包含独立的 resources 目录和 SHA256SUMS。命令只写本地。工作流和风格的基线取自本地 Git 中锁定的资源提交。
+
+- 节点修改或新增后同步调整 frontend/nodes/library.json 的分组与版本。两端从同一源码分别签名和验签，发布时两份节点 JSON 一起提交到 resources 分支，保留旧频道。Mac 使用 pixflow-3，Windows 正式版从 win.13 使用 pixflow-windows-1。首次上线前，频道返回 404 时使用随包快照。预览版不拉取 Windows 节点。
+- 工作流修改 frontend/workflows.json 并递增版本。新版风格目录用 `python3 -B native/build_resources.py styles --styles 新目录.json`。可分别只提交对应目录文件。发布后同步 package_resources.py 的目录提交与摘要、归档签名节点快照到 native/resources，再构建客户端。
+- 在「管理内置库」检查并更新。节点按整库替换，兼容修改和新增可即时生效。已有端口、后端接口或宿主能力变动须先发布兼容客户端，必要时开新频道。用户保存的工作流和图片不在发布包内。

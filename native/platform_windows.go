@@ -61,6 +61,11 @@ func prepareDesktop() bool {
 
 func setupDesktop(w *mygo.Window, show func()) {
 	w.SetWindowButtonsTheme(mygo.ThemeDark)
+	w.Page().OnContextMenu(func(e *mygo.ContextMenuEvent) {
+		e.Menu = mygo.NewMenu([]*mygo.MenuItem{
+			{Label: "刷新", Click: func(*mygo.MenuItem, *mygo.Window) { w.Page().Reload() }},
+		})
+	})
 	mygo.App.OnSecondInstance(func([]string, string) { show() })
 }
 
