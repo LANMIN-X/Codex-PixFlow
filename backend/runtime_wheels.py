@@ -141,6 +141,7 @@ class Records:
         from contextlib import nullcontext
         project = pkg['name']
         record, canonical = self.records[project]
+        created = set()
         with zipfile.ZipFile(source) if wheel else nullcontext(None) as archive:
             for name, expected in self.files[project].items():
                 stop()
@@ -158,23 +159,33 @@ class Records:
                 if not self.valid(name, data, expected):
                     raise ValueError(f'{project} 文件不匹配 · {name}')
                 path = dest / name
-                path.parent.mkdir(parents=True, exist_ok=True)
+                if path.parent not in created:
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    created.add(path.parent)
                 path.write_bytes(data)
 
     def verify(self, site, stop=lambda: None):
         expected = {name: pair for files in self.files.values() for name, pair in files.items()}
-        if not site.is_dir() or site.is_symlink():
+        if not site.is_dir() or site.is_symlink() or (os.name == 'nt' and site.is_junction()):
             raise ValueError('专用环境目录缺失')
-        seen = set()
-        for folder, dirs, files in os.walk(site):
-            if any((Path(folder) / n).is_symlink() or (Path(folder) / n).is_junction() for n in dirs):
-                raise ValueError('专用环境内出现目录链接')
-            for n in files:
-                stop()
-                path = Path(folder) / n
-                name = path.relative_to(site).as_posix()
-                if path.is_symlink() or name not in expected or not self.valid(name, path.read_bytes(), expected[name]):
-                    raise ValueError(f'专用环境文件校验失败 · {name}')
-                seen.add(name)
-        if missing := expected.keys() - seen:
-            raise ValueError('专用环境缺少 ' + min(missing))
+        # Use the directory enumeration's attributes instead of opening a second
+        # Windows handle for each file just to check for links.
+        pending = [(site, '')]
+        while pending:
+            folder, prefix = pending.pop()
+            with os.scandir(folder) as entries:
+                for item in entries:
+                    stop()
+                    name = prefix + item.name
+                    if item.is_symlink() or (os.name == 'nt' and item.is_junction()):
+                        raise ValueError('专用环境内出现链接 · ' + name)
+                    if item.is_dir(follow_symlinks=False):
+                        pending.append((item.path, name + '/'))
+                        continue
+                    if not item.is_file(follow_symlinks=False) or name not in expected:
+                        raise ValueError('专用环境文件校验失败 · ' + name)
+                    with open(item.path, 'rb') as f:
+                        if not self.valid(name, f.read(), expected.pop(name)):
+                            raise ValueError('专用环境文件校验失败 · ' + name)
+        if expected:
+            raise ValueError('专用环境缺少 ' + min(expected))

@@ -5615,9 +5615,11 @@ async function loadApiCapabilities(){
  appVersion=r.appVersion
  depthAvailable=r.depthRebuild
  localGifAvailable=r.localGif
- gifAvailable=r.localGif
+ if(config.accessMode==='api'){
+  gifAvailable=r.localGif
+  contentReviewAvailable=true
+ }
  uiLayoutAvailable=r.uiPlanning
- contentReviewAvailable=true
  syncGifControls()
  if(panel==='about')renderAbout()
 }

@@ -161,25 +161,38 @@ def context(row, site):
 
 
 def probe(exe, ctx, stop):
-    with tempfile.TemporaryFile() as errors:
-        cmd = [str(exe), *entry.FLAGS, str(ENTRY), 'probe', json.dumps(ctx)]
-        proc = subprocess.Popen(cmd, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                stderr=errors, env=child_env(), creationflags=NO_WINDOW)
+    from contextlib import ExitStack
+    with ExitStack() as stack:
+        workers = {}
         try:
-            deadline = time.monotonic() + 120
-            while proc.poll() is None:
+            tasks = ('probe', 'extras') if ctx['mode'] == 'system' else ('bundled',)
+            for task in tasks:
                 stop()
-                if time.monotonic() >= deadline:
-                    raise ValueError('Python 组件实测超时')
-                time.sleep(.15)
+                errors = stack.enter_context(tempfile.TemporaryFile())
+                cmd = [str(exe), *entry.FLAGS, str(ENTRY), task, json.dumps(ctx)]
+                proc = subprocess.Popen(cmd, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                        stderr=errors, env=child_env(), creationflags=NO_WINDOW)
+                workers[proc] = errors
+            deadline = time.monotonic() + 120
+            while workers:
+                stop()
+                for proc, errors in list(workers.items()):
+                    if proc.poll() is None:
+                        continue
+                    del workers[proc]
+                    if proc.returncode:
+                        errors.seek(0)
+                        last = errors.read().decode('utf8', 'replace').strip().splitlines()
+                        raise ValueError('组件导入或 V7 离线拼接失败 · ' + (last[-1][:280] if last else str(proc.returncode)))
+                if workers:
+                    if time.monotonic() >= deadline:
+                        raise ValueError('Python 组件实测超时')
+                    time.sleep(.1)
         finally:
-            if proc.poll() is None:
-                proc.kill()
+            for proc in workers:
+                if proc.poll() is None:
+                    proc.kill()
                 proc.wait()
-        if proc.returncode:
-            errors.seek(0)
-            last = errors.read().decode('utf8', 'replace').strip().splitlines()
-            raise ValueError('组件导入或 V7 离线拼接失败 · ' + (last[-1][:280] if last else str(proc.returncode)))
 
 
 def local_sites(info, legacy):
@@ -317,7 +330,7 @@ class Manager:
                 raise ValueError('没有上一可用环境')
             mode, path = rows[1]['mode'], rows[1]['path']
         exe = interpreter(mode, path)
-        info = inspect(exe)
+        info = entry.info() if exe == Path(sys.executable) else inspect(exe)
         self.update(interpreter=info, mode=mode)
         if not info['compatible']:
             raise ValueError(f'检测到 Python {info["version"]} / {info["arch"]} / {info["abi"]}，需要 {PLATFORM} 的常规 CPython 3.13')
@@ -331,10 +344,13 @@ class Manager:
                 self.update(detail='正在校验本机已安装环境')
                 records.verify(site, self.stop)
                 row['generation'] = site.name
-                self.update(detail='正在验证真实导入与 V7 双块拼接')
-                probe(exe, context(row, site), self.stop)
+                ctx = context(row, site)
+                if request['action'] == 'check' and ctx == entry.CONTEXT and rows[0] == row:
+                    self.update(phase='ready', detail='已复用当前环境')
+                    return
+                self.test_environment(exe, ctx)
             except (OSError, ValueError) as exc:
-                self.update(detail=str(exc))
+                self.update(detail=str(exc), testing=False)
                 if rollback:
                     raise
                 continue
@@ -381,23 +397,36 @@ class Manager:
                             missing.append(name)
                             continue
                     downloads.append(pkg)
+            if missing:
+                self.update(phase='missing', detail='待安装或修复 · ' + '、'.join(missing))
+                return
             total = sum(p['size'] for p in downloads)
+            file_count = sum(len(records.files[p['name']]) for p in downloads)
+            installed = 0
             completed = 0
 
             def progress(**values):
                 self.update(detail=values['detail'], done=completed + values['done'], total=total)
 
+            def unpacked():
+                nonlocal installed
+                self.stop()
+                installed += 1
+                if installed % 32 == 0:
+                    self.update(unpacked=installed)
+
             for pkg in downloads:
-                self.update(downloading=True)
-                wheel = fetch(pkg, cache, request.get('official', False), progress, self.stop)
-                self.update(downloading=False)
-                records.install(pkg, stage, wheel, self.stop, wheel=True)
+                self.update(downloading=request['action'] != 'check', unpacking=False)
+                # A check must never initiate a download, even if the cache
+                # disappears after inspection. install() checks each member.
+                wheel = (cache / pkg['file'] if request['action'] == 'check' else
+                         fetch(pkg, cache, request.get('official', False), progress, self.stop))
+                self.update(downloading=False, unpacking=True, unpacked=installed, fileCount=file_count,
+                            detail='正在安装依赖', done=0, total=0)
+                records.install(pkg, stage, wheel, unpacked, wheel=True)
                 completed += pkg['size']
                 self.package(pkg['name'], 'wheel 已校验')
-            if missing:
-                self.update(phase='missing', detail='待安装或修复 · ' + '、'.join(missing))
-                return
-            self.update(detail='正在校验文件、导入组件并运行 V7 双块拼接', done=0, total=0)
+            self.update(detail='正在校验本机已安装环境', done=0, total=0, unpacking=False)
             records.verify(stage, self.stop)
             row['generation'] = uuid.uuid4().hex[:12]
             # Windows can keep mapped DLLs locked after a probe exits. Move files to their
@@ -405,7 +434,7 @@ class Manager:
             site = pool() / row['generation']
             stage.rename(site)
         try:
-            probe(exe, context(row, site), self.stop)
+            self.test_environment(exe, context(row, site))
             self.commit(row, rows)
         except BaseException:
             try:
@@ -414,11 +443,16 @@ class Manager:
                 print(f'PixFlow: 暂缓清理未启用环境 {exc}', file=sys.stderr)
             raise
 
+    def test_environment(self, exe, ctx):
+        detail = '正在测试系统 Python 与 V7 拼接' if ctx['mode'] == 'system' else '正在加载图像组件'
+        self.update(detail=detail, testing=True)
+        probe(exe, ctx, self.stop)
+
     def commit(self, row, rows):
         with self.guard:
             self.stop()
             save_selections([row, *(old for old in rows if old != row)][:2])
-            self.update(phase='ready', seconds=round(time.monotonic() - self.started, 2), detail='文件、版本、真实导入与 V7 双块拼接均已通过')
+            self.update(phase='ready', seconds=round(time.monotonic() - self.started, 2), detail='图像组件已配置')
 
 
 manager = Manager()

@@ -76,29 +76,35 @@ def offline_stitch():
                 raise ValueError('V7 离线拼接输出未通过校验')
 
 
-def check_modules(site, stitch):
+def check_modules(site, task):
     import importlib
     from importlib.metadata import distributions
     from backend.runtime_env import load_lock
     if not info()['compatible']:
         raise ValueError('需要同架构的常规 CPython 3.13')
-    versions = {d.metadata['Name'].lower().replace('_', '-'): d.version
+    extras = task == 'extras'
+    versions = {} if extras else {d.metadata['Name'].lower().replace('_', '-'): d.version
                 for d in distributions(path=[str(site)])}
     names = {'pillow': 'PIL.Image', 'opencv-python-headless': 'cv2',
              'protobuf': 'google.protobuf', 'resvg-py': 'resvg_py'}
     for pkg in load_lock()['packages']:
         name = pkg['name']
-        if versions.get(name) != pkg['version']:
+        if not extras and versions.get(name) != pkg['version']:
             raise ValueError(f'{name} 需要 {pkg["version"]}，当前 {versions.get(name, "缺失")}')
+        # These symbolic math dependencies are independent of the V7 pipeline.
+        if extras != (name in ('sympy', 'mpmath')):
+            continue
         mod = importlib.import_module(names.get(name, name))
         if not Path(mod.__file__).resolve().is_relative_to(site):
             raise ValueError(f'{name} 加载路径超出专用环境')
+    if extras:
+        return
     from PIL import features
-    from scipy.sparse.linalg import spsolve
-    import scipy.ndimage
     if not features.check('webp'):
         raise ValueError('Pillow 无法加载 WebP 组件')
-    if stitch:
+    # The bundled interpreter + pinned wheels are exercised in package QA.
+    # Only a user-selected interpreter needs a local end-to-end trial.
+    if task == 'probe':
         offline_stitch()
 
 
@@ -134,11 +140,23 @@ def main():
     # Keep a single module state even though this file was invoked as __main__.
     from backend import runtime_entry
     runtime_entry.CONTEXT = ctx
-    if task == 'probe':
-        check_modules(site, True)
+    if task in ('probe', 'extras', 'bundled'):
+        check_modules(site, task)
     elif task == 'server':
         if site:
-            check_modules(site, False)
+            # launch() checked the locked tree. Do not preload worker-only
+            # libraries into the long-lived HTTP server a second time.
+            current = info()
+            if not current['compatible'] or current['arch'] != ctx['arch']:
+                raise ValueError('Python 解释器架构或 ABI 已更改')
+            if current['version'] != ctx['version']:
+                if ctx['mode'] == 'system':
+                    check_modules(site, 'probe')
+                    check_modules(site, 'extras')
+                else:
+                    check_modules(site, 'bundled')
+                ctx['version'] = current['version']
+            from PIL import Image
         sys.argv = [str(ROOT / 'server.py'), '--desktop']
         runpy.run_path(sys.argv[0], run_name='__main__')
     elif task == 'imports':

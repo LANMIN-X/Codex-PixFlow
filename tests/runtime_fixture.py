@@ -11,7 +11,9 @@ def setup(resources, site):
     site = Path(site).resolve()
     sys.path.insert(0, str(site))
     sys.path.insert(0, str(root))
-    runtime_entry.CONTEXT = dict(site=str(site), mode='builtin', generation=site.name, path='')
+    info = runtime_entry.info()
+    runtime_entry.CONTEXT = dict(site=str(site), mode='builtin', generation=site.name, path='',
+                                 version=info['version'], arch=info['arch'])
     os.environ.update(PIXFLOW_FIXTURE_SITE=str(site), PIXFLOW_FIXTURE_RESOURCES=str(root))
 
 

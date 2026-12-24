@@ -1082,7 +1082,10 @@ input[type=search]::-webkit-search-cancel-button{
 :is(.depth-level,.colorEditor) input[type=range]:active::-webkit-slider-thumb{box-shadow:0 0 0 4px #74e4c628}
 .flow-progress{display:block;overflow:hidden;width:100%;height:5px;flex:none;border-radius:6px;background:#ffffff21}
 .flow-progress::before{content:"";display:block;height:100%;border-radius:inherit;background:var(--update-accent);width:var(--fill,34%)}
-.flow-progress:not([aria-valuenow])::before{transform:translateX(95%)}
+@media(prefers-reduced-motion:reduce){
+ .flow-progress:not([aria-valuenow])::before{transform:translateX(95%);animation:flow-pulse 1s ease-in-out infinite alternate}
+}
+@keyframes flow-pulse{from{opacity:.38}to{opacity:1}}
 @media(prefers-reduced-motion:no-preference){
  .flow-progress[aria-valuenow]::before{transition:width .22s ease-out}
  .flow-progress:not([aria-valuenow])::before{animation:flow-wait 1.3s ease-in-out infinite alternate}

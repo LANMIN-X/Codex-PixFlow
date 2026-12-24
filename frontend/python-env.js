@@ -24,7 +24,7 @@ function mountPythonEnvironment(dialog){
  <label><input name="runtime-mode" value="system" type="radio">使用系统 Python</label></div>
  <div class="runtime-card">
  <strong class="runtime-current" role="status"></strong><small class="runtime-version"></small>
- ${progressMarkup('下载进度')}
+ ${progressMarkup('环境配置进度')}
  <p class="runtime-message" hidden></p></div>
  <div class="runtime-buttons"><button class="btn runtime-cancel" hidden>取消</button>
  <button class="btn primary runtime-install" disabled>下载依赖</button></div>`
@@ -51,14 +51,14 @@ function mountPythonEnvironment(dialog){
   get('small').textContent=info?.version?'Python '+info.version+' · '+arch:''
   const progress=get('.flow-progress')
   progress.hidden=!busy
-  if(busy)setProgress(progress,s.total?s.done*100/s.total:null)
+  if(busy)setProgress(progress,s.unpacking?s.unpacked*100/s.fileCount:s.total?s.done*100/s.total:null)
   lock(busy)
   cancel.hidden=!busy
   cancel.disabled=!busy
   main.hidden=busy||ready
   main.textContent=failed?'重试':s.restart?'立即启用':'下载依赖'
-  head.textContent=busy?(s.total?'正在下载依赖 · '+Math.floor(s.done*100/s.total)+'%':
-     s.downloading?'正在连接下载源…':s.detail.includes('拼接')?'正在验证图像功能…':'正在检查环境…'):
+  head.textContent=busy?(s.unpacking?'正在安装依赖…':s.total?'正在下载依赖 · '+Math.floor(s.done*100/s.total)+'%':
+     s.downloading?'正在连接下载源…':s.testing?'正在初始化图像组件…':'正在检查环境…'):
     failed?(s.phase==='cancelled'?'下载已取消':s.downloading?'下载失败，请检查网络后重试':'检查未通过，请重试'):
     s.restart?'依赖已就绪':ready?'图像功能已就绪':'下载依赖后即可使用图像功能'
   const hints=[]
@@ -77,14 +77,15 @@ function mountPythonEnvironment(dialog){
   if(!window.mygo?.call){note('重新打开应用后生效。');return}
   applying=true
   lock(true);main.hidden=true;head.textContent='正在启用图像功能…'
+  const progress=get('.flow-progress')
+  setProgress(progress,null);progress.hidden=false
   try{
    await window.mygo.call('Storage.RestartPython')
-   if(config.accessMode==='api')await loadApiCapabilities()
-   else await check(false)
-   const current=await api('python/status')
+   const [current]=await Promise.all([api('python/status'),loadApiCapabilities()])
+   if(!current.running?.site||!localGifAvailable)throw Error(current.startupError||'图像组件未加载')
    applying=false
    render(current)
-  }finally{applying=false;lock(false)}
+  }finally{applying=false;progress.hidden=true;lock(false)}
  }
  async function refresh(action){
   if(pending||panel.hidden||!dialog.open)return
@@ -99,6 +100,7 @@ function mountPythonEnvironment(dialog){
    if(s.phase==='working')timer=setTimeout(()=>refresh(),400)
    else if(s.restart&&!['error','cancelled','missing'].includes(s.phase)&&dialog.open&&!panel.hidden)await activate()
   }catch(e){
+   get('.flow-progress').hidden=true;cancel.hidden=true
    lock(false);head.textContent='暂时无法启用，请重试';note('若问题持续，请重新打开应用。')
    console.warn('Python 环境',e.message)
    main.hidden=false;main.textContent='重试'
