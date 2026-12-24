@@ -11,7 +11,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 COMMON = ('VERSION', 'BUILD', 'server.py', 'backend/*.py', 'backend/wheels', 'frontend', 'skills',
           'licenses', 'native/brand/*.svg', 'docs/GUIDE.md', 'docs/V7.md')
-CATALOG_COMMIT = '41811a429b64dfb21891b26bcbbe3e3d957ff796'
+CATALOG_COMMIT = 'e6a98631d4ee511fe4f469e3f1b76242b2fb54b0'
 CATALOG_HASHES = {
     'style-catalog-pixflow-3.json': '99c82e6f9bca0ab18a32361aba01a14bd87b3281f2dd236dc22f73cb47b9d1a8',
     'workflows-pixflow-general-2.json': 'f58b2460c3d10b01ff926dc35251a922a1da521dab91bae5da1d0ceda6436dc1',
