@@ -22,6 +22,7 @@ type Manager struct {
 	root, dir, cache, previews, models string
 	mu                                 sync.Mutex
 	active                             *transfer
+	checked                            map[string]catalogReceipt
 	client                             *http.Client
 	previewsBusy                       chan struct{}
 }
@@ -169,6 +170,9 @@ func (m *Manager) size(ctx context.Context, name string) (object, error) {
 	case "depth":
 		return object{"bytes": depthTotal(), "cached": m.cachedDepth(), "available": m.Available()}, nil
 	case "workflows":
+		if receipt := m.receipt(name); receipt.size > 0 {
+			return object{"bytes": receipt.size}, nil
+		}
 		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 		req, err := http.NewRequestWithContext(ctx, http.MethodHead, remote+workflowFile, nil)

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"imageflow/internal/mirror"
 	"io"
 	"net/http"
 	"os"
@@ -208,7 +209,7 @@ func (m *Manager) cached(name string) (object, error) {
 	return object{"catalog": g.Catalog, "bundled": false, "legacy": m.legacy(), "previews": covers, "coverCount": len(covers), "missing": len(g.Covers) - len(covers)}, nil
 }
 func (m *Manager) check(ctx context.Context, name string) (object, error) {
-	data, err := m.download(ctx, remote+versions[name], maxCatalog, nil)
+	data, err := m.officialCatalog(ctx, versions[name])
 	if err != nil {
 		return nil, err
 	}
@@ -216,6 +217,7 @@ func (m *Manager) check(ctx context.Context, name string) (object, error) {
 	if err != nil {
 		return nil, err
 	}
+	m.rememberCatalog(name, data)
 	result := object{"update": nil}
 	var local object
 	if name == "workflows" {
@@ -252,6 +254,9 @@ func (m *Manager) download(ctx context.Context, addr string, limit int, report p
 		return nil, err
 	}
 	req.Header.Set("User-Agent", "Codex PixFlow style library")
+	if req.URL.Host == "api.github.com" {
+		req.Header.Set("Accept", "application/vnd.github.raw+json")
+	}
 	resp, err := m.client.Do(req)
 	if err != nil {
 		return nil, err
@@ -292,11 +297,10 @@ func (m *Manager) download(ctx context.Context, addr string, limit int, report p
 	return data.Bytes(), nil
 }
 func (m *Manager) refresh(t *transfer, name string, report progress) (object, error) {
-	progressFn := report
-	if name == "catalog" {
-		progressFn = func(n, total int, details object) error { return report(n, 0, object{"stage": "下载目录"}) }
+	if err := report(0, 0, object{"stage": "下载目录"}); err != nil {
+		return nil, err
 	}
-	raw, err := m.download(t.ctx, remote+versions[name], maxCatalog, progressFn)
+	raw, pinned, err := m.releaseCatalog(t.ctx, name)
 	if err != nil {
 		return nil, err
 	}
@@ -304,7 +308,12 @@ func (m *Manager) refresh(t *transfer, name string, report progress) (object, er
 	if err != nil {
 		return nil, err
 	}
+
 	older := errors.New("线上版本较旧，已保留本地版本")
+	// Don't replace same-version fixes with an older snapshot after an outage.
+	stale := func(local object) bool {
+		return version(incoming) < version(local) || pinned && version(incoming) == version(local) && !reflect.DeepEqual(incoming, local)
+	}
 	if name == "workflows" {
 		doc, err := m.workflows()
 		if err != nil {
@@ -314,7 +323,7 @@ func (m *Manager) refresh(t *transfer, name string, report progress) (object, er
 		if !compatible(local, incoming) {
 			return nil, errors.New("线上目录属于旧工作流集合或包含已下架示范，已保留当前模板")
 		}
-		if version(incoming) < version(local) {
+		if stale(local) {
 			return nil, older
 		}
 		if err = t.checkpoint(); err != nil {
@@ -330,7 +339,7 @@ func (m *Manager) refresh(t *transfer, name string, report progress) (object, er
 		}
 		old = gallery{}
 	}
-	if version(incoming) < version(old.Catalog) {
+	if stale(old.Catalog) {
 		return nil, older
 	}
 	return incoming, m.installGallery(t, incoming, old, len(raw), report)
@@ -357,6 +366,15 @@ func (m *Manager) installGallery(t *transfer, doc object, old gallery, received 
 		total += integer(obj(assets[key])["bytes"])
 	}
 	slices.Sort(keys)
+	if len(keys) > 1 {
+		smallest := 0
+		for i, k := range keys {
+			if integer(obj(assets[k])["bytes"]) < integer(obj(assets[keys[smallest]])["bytes"]) {
+				smallest = i
+			}
+		}
+		keys[0], keys[smallest] = keys[smallest], keys[0]
+	}
 	notify := func() error {
 		return report(received, total, object{"images": len(covers), "count": len(desired), "stage": "下载原图封面"})
 	}
@@ -370,14 +388,21 @@ func (m *Manager) installGallery(t *transfer, doc object, old gallery, received 
 	}
 	ctx, cancel := context.WithCancel(t.ctx)
 	defer cancel()
+	routes := mirror.NewRoutes()
 	for len(keys) > 0 {
+		if err := t.checkpoint(); err != nil {
+			return err
+		}
 		n := min(len(keys), 5)
+		if !routes.Ready() {
+			n = 1
+		}
 		batch := keys[:n]
 		keys = keys[n:]
 		results := make([]chan result, n)
 		for i, key := range batch {
 			results[i] = make(chan result, 1)
-			go func() { data, err := m.asset(ctx, key, obj(assets[key])); results[i] <- result{data, err} }()
+			go func() { data, err := m.asset(ctx, routes, key, obj(assets[key])); results[i] <- result{data, err} }()
 		}
 		for i, key := range batch {
 			if err := t.checkpoint(); err != nil {
@@ -423,27 +448,26 @@ func (m *Manager) installGallery(t *transfer, doc object, old gallery, received 
 	}
 	return writeFile(filepath.Join(m.cache, galleryIndex), raw)
 }
-func (m *Manager) asset(ctx context.Context, key string, asset object) ([]byte, error) {
+func (m *Manager) asset(ctx context.Context, routes *mirror.Routes, key string, asset object) ([]byte, error) {
 	addr, err := origin(asset)
 	if err != nil {
 		return nil, err
 	}
-	size := integer(asset["bytes"])
-	for attempt := 0; attempt < 2; attempt++ {
-		b, e := m.download(ctx, addr, size, nil)
-		if e != nil {
-			if errors.Is(e, io.ErrUnexpectedEOF) && attempt == 0 {
-				continue
+	urls := mirror.Covers(addr)
+	var last error
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(time.Duration(attempt) * time.Second):
 			}
-			return nil, e
 		}
-		if len(b) < size && attempt == 0 {
-			continue
+		b, e := m.verified(ctx, routes, urls, key, integer(asset["bytes"]))
+		if e == nil {
+			return b, nil
 		}
-		if len(b) != size || digest(b) != key {
-			return nil, errors.New("原图校验失败")
-		}
-		return b, nil
+		last = e
 	}
-	return nil, io.ErrUnexpectedEOF
+	return nil, fmt.Errorf("%s: %w", str(asset["path"]), last)
 }

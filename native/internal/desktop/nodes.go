@@ -3,9 +3,12 @@ package desktop
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"imageflow/internal/mirror"
 	"io"
 	"net/http"
 	"os"
@@ -129,31 +132,14 @@ func remoteNodes(ctx context.Context, root string) (map[string]any, error) {
 	var err error
 	fallback := false
 	if !candidate {
-		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		defer cancel()
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, resourceURL+name, nil)
+		raw, err = downloadNodes(ctx, root, ch, resourceURL+name)
 		if err != nil {
-			return nil, err
-		}
-		client := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-		response, err := client.Do(req)
-		if err != nil {
-			return nil, err
-		}
-		defer response.Body.Close()
-		switch response.StatusCode {
-		case 200:
-			raw, err = io.ReadAll(io.LimitReader(response.Body, 1<<20+1))
-			if err != nil {
+			if !errors.Is(err, errMissingNodes) || ch == "pixflow-2" || !exists(local) {
 				return nil, err
 			}
-		case 404:
-			if ch == "pixflow-2" || !exists(local) {
-				return nil, errors.New("找不到当前频道的节点库")
-			}
 			fallback = true
-		default:
-			return nil, fmt.Errorf("读取节点库失败 HTTP %d", response.StatusCode)
 		}
 	}
 	if candidate || fallback {
@@ -178,4 +164,67 @@ func remoteNodes(ctx context.Context, root string) (map[string]any, error) {
 		pack["localSnapshot"] = true
 	}
 	return pack, nil
+}
+
+var errMissingNodes = errors.New("找不到当前频道的节点库")
+
+func downloadNodes(ctx context.Context, root, ch, addr string) ([]byte, error) {
+	key, err := os.ReadFile(filepath.Join(root, "native", "update.pub"))
+	if err != nil {
+		return nil, err
+	}
+	pub, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(key)))
+	if err != nil || len(pub) != ed25519.PublicKeySize {
+		return nil, errors.New("节点库公钥无效")
+	}
+	client := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	get := func(ctx context.Context, url string) ([]byte, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+		if err != nil {
+			return nil, err
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode == 404 {
+			return nil, errMissingNodes
+		}
+		if resp.StatusCode != 200 {
+			return nil, fmt.Errorf("读取节点库失败 HTTP %d", resp.StatusCode)
+		}
+		b, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20+1))
+		if err != nil {
+			return nil, err
+		}
+		var p struct {
+			Channel, Version, Source, Signature string
+			API                                 int
+		}
+		if len(b) > 1<<20 || json.Unmarshal(b, &p) != nil || p.Channel != ch || p.API != NodeAPI || !versionPattern.MatchString(p.Version) {
+			return nil, errors.New("节点库格式或频道无效")
+		}
+		sig, err := base64.StdEncoding.DecodeString(p.Signature)
+		msg := fmt.Sprintf("Codex PixFlow nodes\n%s\n%d\n%s\n%s", ch, p.API, p.Version, p.Source)
+		if err != nil || !ed25519.Verify(pub, []byte(msg), sig) {
+			return nil, errors.New("节点库签名校验失败")
+		}
+		return b, nil
+	}
+	primary, stop := context.WithTimeout(ctx, 5*time.Second)
+	data, err := get(primary, addr)
+	stop()
+	if err == nil || errors.Is(err, errMissingNodes) || ctx.Err() != nil {
+		return data, err
+	}
+	urls := mirror.Raw(addr)
+	if len(urls) < 2 {
+		return nil, err
+	}
+	data, e := mirror.NewRoutes().Fetch(ctx, urls[1:], get)
+	if e != nil {
+		return nil, fmt.Errorf("官方源读取失败（%v），备用线路不可用：%v", err, e)
+	}
+	return data, nil
 }

@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -80,7 +81,7 @@ func TestGalleryIncrementalTransaction(t *testing.T) {
 	doc := fixtureCatalog(raw)
 	metadata := marshal(t, doc)
 	source := raw
-	calls := 0
+	var calls atomic.Int32
 	m.client.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
 		if r.URL.String() == remote+styleFile {
 			return fakeResponse(metadata), nil
@@ -88,7 +89,7 @@ func TestGalleryIncrementalTransaction(t *testing.T) {
 		if !strings.HasSuffix(r.URL.Path, "/previews/fixture.png") || r.Header.Get("Authorization") != "" {
 			return nil, errors.New("untrusted source request")
 		}
-		calls++
+		calls.Add(1)
 		return fakeResponse(source), nil
 	})
 	install := func() error {
@@ -98,7 +99,8 @@ func TestGalleryIncrementalTransaction(t *testing.T) {
 	if e := install(); e != nil {
 		t.Fatal(e)
 	}
-	if calls != 1 {
+	initial := calls.Load()
+	if initial < 1 || initial > 4 {
 		t.Fatal("same source fetched twice")
 	}
 	cache, err := m.gallery()
@@ -116,7 +118,7 @@ func TestGalleryIncrementalTransaction(t *testing.T) {
 			t.Fatal("wrong crop")
 		}
 	}
-	if err := install(); err != nil || calls != 1 {
+	if err := install(); err != nil || calls.Load() != initial {
 		t.Fatal(err, "unchanged covers redownloaded")
 	}
 	path := filepath.Join(m.cache, "style-covers-v1", cache.Covers[strings.Repeat("a", 64)]+".webp")

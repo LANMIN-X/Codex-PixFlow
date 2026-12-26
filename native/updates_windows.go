@@ -23,6 +23,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/netproxy"
+	"imageflow/internal/mirror"
 )
 
 // Set only by the release build. Never consult the Mac latest-release feed.
@@ -95,20 +97,14 @@ func (m windowsManifest) newer() (bool, error) {
 	return false, nil
 }
 
+var windowsReleaseClient = mirror.ReleaseClient(netproxy.Transport().Clone(), mirror.AppRepository)
+
 func windowsAsset(ctx context.Context, name string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, windowsFeed+name, nil)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Cache-Control", "no-cache")
-	client := http.Client{CheckRedirect: func(r *http.Request, via []*http.Request) error {
-		host := r.URL.Hostname()
-		if len(via) > 5 || r.URL.Scheme != "https" || (host != "github.com" && !strings.HasSuffix(host, ".githubusercontent.com")) {
-			return errors.New("更新地址无效")
-		}
-		return nil
-	}}
-	response, err := client.Do(req)
+	response, err := windowsReleaseClient.Do(req)
 	if err != nil {
 		return nil, errors.New("无法连接 GitHub，请检查网络后重试")
 	}

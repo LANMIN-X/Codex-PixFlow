@@ -2,9 +2,17 @@ package main
 
 import (
 	"archive/zip"
+	"context"
+	"errors"
+	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
+	"time"
+
+	"imageflow/internal/mirror"
 )
 
 type component struct{ Source, Destination, SHA256 string }
@@ -41,11 +49,64 @@ var dependencies = []dependency{
 	},
 }
 
+func downloadReleaseDependency(ctx context.Context, client *http.Client, d dependency, tmp string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, d.URL, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("原生依赖下载失败 (%d)", resp.StatusCode)
+	}
+	const limit = 512 << 20
+	if resp.ContentLength > limit {
+		return errors.New("原生依赖包过大")
+	}
+	file, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	n, err := io.Copy(file, io.LimitReader(resp.Body, limit+1))
+	err = errors.Join(err, file.Close())
+	if err == nil && (n > limit || digest(tmp) != d.SHA256) {
+		err = fmt.Errorf("原生依赖包摘要不符 %s", d.URL)
+	}
+	if err != nil {
+		return errors.Join(err, os.Remove(tmp))
+	}
+	return nil
+}
+
+func fetchONNX(d dependency, tmp string) error {
+	client := mirror.ReleaseClient(http.DefaultTransport, "microsoft/onnxruntime")
+	var err error
+	for attempt := 0; attempt < 4; attempt++ {
+		if attempt > 0 {
+			time.Sleep(time.Second << (attempt - 1))
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 240*time.Second)
+		err = downloadReleaseDependency(ctx, client, d, tmp)
+		cancel()
+		if err == nil {
+			return nil
+		}
+	}
+	return err
+}
+
 func stageDependency(res string, d dependency) {
 	cache := filepath.Join(dist, "qa", "packaging", "cache", d.SHA256)
 	if !regular(cache) || digest(cache) != d.SHA256 {
 		tmp := filepath.Join(work, d.SHA256)
-		command(work, nil, nil, "curl", "--proto", "=https", "--proto-redir", "=https", "--max-time", "240", "--retry", "3", "-fsSL", d.URL, "-o", tmp)
+		if strings.HasPrefix(d.URL, "https://github.com/microsoft/onnxruntime/releases/download/") {
+			must(fetchONNX(d, tmp))
+		} else {
+			command(work, nil, nil, "curl", "--proto", "=https", "--proto-redir", "=https", "--max-time", "240", "--retry", "3", "-fsSL", d.URL, "-o", tmp)
+		}
 		require(digest(tmp) == d.SHA256, "原生依赖包摘要不符 %s", d.URL)
 		mkdir(filepath.Dir(cache))
 		must(os.Rename(tmp, cache))

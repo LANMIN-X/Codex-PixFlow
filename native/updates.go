@@ -9,7 +9,14 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/netproxy"
+	"imageflow/internal/mirror"
 )
+
+func init() {
+	// Keep MyGo's system proxy, install policy and signature verification.
+	mygo.Updater.SetHTTPClient(mirror.ReleaseClient(netproxy.Transport().Clone(), mirror.AppRepository))
+}
 
 // Only the native checker chooses the download and signing key. The page
 // confirms the exact version it displayed, never a URL or an executable.

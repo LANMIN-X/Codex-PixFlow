@@ -174,13 +174,13 @@ Codex 接入使用 ChatGPT 订阅。启动时检测 PATH 中的 Codex CLI，若�
 - Mac 版启动时检查 GitHub Releases 最新稳定版。「关于」旁出现「有新版本」时，打开面板可对照当前版本与新版本，点击「项目地址」旁的仓库名可在浏览器打开 GitHub。点击「立即更新」后，按钮显示下载进度。校验通过后，点击「重启并更新」会直接重启，无需再次确认。若有任务在运行或工作流保存失败，应用会提示并暂缓重启。也可以等下次退出时安装。0.3 及更早版本需要手动安装一次新版。
 - 内置工作流随应用安装。当前有 26 个通用模板，旧集合的缓存不会替换它；旧 App 仍读取其原有工作流目录。启动时先读本地模板，再联网检查[工作流库](https://github.com/LANMIN-X/Codex-PixFlow/blob/resources/workflows-pixflow-general-2.json)，使用期间每小时检查一次。在「工作流」或「关于」看到热更新提醒后，点击即可更新。也可点「内置工作流」右侧的刷新按钮手动检查。仅新打开的模板使用更新内容，当前画布和已保存的工作流不会被改写。离线或校验失败时继续使用本地模板。
 - 「风格预设」不随应用安装。在「关于 → 管理内置库」勾选风格预设并点击下载，或在风格库点「下载完整库」。完成后可离线使用；节点库和工作流仍随应用安装，也能分别热更新。已就绪且无更新的资源没有复选框。
-- 风格目录来自 [resources 分支](https://github.com/LANMIN-X/Codex-PixFlow/blob/resources/style-catalog-pixflow-3.json)。下载时直接读取源仓库的公开封面，按原格切分并校验后缓存。源文件无法取得或校验不符，不会替换已有目录和封面。已保存的风格词、收藏、自定义样式和模板的备用风格词都保留；选中新版预设后才使用新风格词。
+- 风格目录来自 [resources 分支](https://github.com/LANMIN-X/Codex-PixFlow/blob/resources/style-catalog-pixflow-3.json)。下载公开封面时，应用从 GitHub、GH-Proxy、jsDelivr 和 JSDMirror 选择能最快返回完整可信文件的线路。优先复用这条线路，变慢或失败时自动换源。每张原图按目录核对字节数和 SHA-256，按原格切分后缓存。源文件无法取得或校验不符，不会替换已有目录和封面。已保存的风格词、收藏、自定义样式和模板的备用风格词都保留；选中新版预设后才使用新风格词。
 
 ## 风格素材来源
 
 「风格预设」按用途单层分类。目录保留 [韦恩 Vane 的图像技能目录](https://github.com/VaneAi888/vane-gpt-image-skills/tree/82cce89548afd91367e8a5286a2e37495ee27824) 的 153 款，另从 [Awesome GPT Image 2.6 的静态画廊](https://github.com/xianyu110/awesome-gpt-images-2.6/tree/a17dfec89e1ef8e1c15c67405fc606bff422f3b6/docs/gallery) 整理 23 款、从 [Awesome Image & Video Prompts 中文图像目录](https://github.com/ai-boost/awesome-image-video-prompts/tree/093bb86151b692b9801a3261c01342bd22c38080/pages/zh) 整理 74 款。筛选明确标注 GPT Image 2.6 的静态案例，排除其他、混合、未标模型及重复案例；保留视觉描述，不复制案例人物、专属标题、长提示词或操作流程。
 
-卡片箭头可直达出处。封面只使用对应的原案例图，包括按格拆分的 Vane 组图和两个新来源中各条目所用的公开预览图。缺图或加载失败时显示「暂无原图」，不用示意封面代替。原图不随安装包分发，也不在 PixFlow 仓库重传。手动下载时直接从源仓库的定版地址校验并缓存；封面不作为参考图上传。仓库代码或文档的许可不等同于第三方图片、角色或提示词的许可。Vane 代码和说明的授权见 [MIT 许可](../licenses/VANE-GPT-IMAGE-SKILLS-MIT.txt)。
+卡片箭头可直达出处。封面只使用对应的原案例图，包括按格拆分的 Vane 组图和两个新来源中各条目所用的公开预览图。缺图或加载失败时显示「暂无原图」，不用示意封面代替。原图不随安装包分发，也不在 PixFlow 仓库重传。下载时按源仓库的固定提交取图，校验后缓存；封面不作为参考图上传。仓库代码或文档的许可不等同于第三方图片、角色或提示词的许可。Vane 代码和说明的授权见 [MIT 许可](../licenses/VANE-GPT-IMAGE-SKILLS-MIT.txt)。
 
 「工作流」只保留通用模板，风格另在「风格预设」选。海报、书摘和纯文字封面用「文生图」；带照片的封面用「风格预设重绘」，需要两张参考图时用「双参考图编辑」。多页图文用「连续分镜生成」，同一人物、角色或宠物的多张图用「同一角色多场景生成」。动图可用「静图转 GIF」。定尺寸 JPEG 可在「预览与保存」中填写（例如 957 × 1278）。通用流程不会查证书摘、模拟微信界面、自动限制 500,000 字节或上传。
 
@@ -216,7 +216,7 @@ Codex 接入使用 ChatGPT 订阅。启动时检测 PATH 中的 Codex CLI，若�
 
 画质重建以模糊彩色原图的配色和光影为准，深度图和描边图用于还原结构。程序从模糊前的图像测量平均亮度、亮度标准差、平均饱和度、暗部和高光占比，以及九宫格各区域的平均亮度。实测数据与滤镜风格、明亮度描述一起传给生图模型，可在生成历史的「滤镜与明亮度」中查看。原图文字按位置单独识别。成图按模型原样保存，不做二次调色。
 
-深度模型为 Lihe Yang 等人的 Depth Anything V2 Small。Windows 使用 [ONNX Community 的 FP16 转换版](https://huggingface.co/onnx-community/depth-anything-v2-small/tree/4472b7362082ad9968fee890ca0f1e5aca36b93d)，Mac 使用 [Apple 的 FP16 Core ML 转换版](https://huggingface.co/apple/coreml-depth-anything-v2-small/tree/cfef6f6f2a70783dedc0bfae40cecbc2052285d3)，许可见 [Depth Anything 许可](../native/Depth-LICENSE.txt)。若未预先下载，运行画质重建时会提示下载约 50 MB 的模型。点击「下载并继续」，校验通过后自动继续重建。Mac 还会在本机编译模型。点击「取消」会停止本次运行。Mac 默认将模型缓存在 `~/Library/Caches/Codex PixFlow/models`。如缓存被清理，下次使用时会重新提示下载。下载或校验失败时可联网后再次运行。深度估计可离线进行，滤镜、明亮度与文字识别和图片生成仍需联网。
+深度模型为 Lihe Yang 等人的 Depth Anything V2 Small。Windows 使用 [ONNX Community 的 FP16 转换版](https://huggingface.co/onnx-community/depth-anything-v2-small/tree/4472b7362082ad9968fee890ca0f1e5aca36b93d)，Mac 使用 [Apple 的 FP16 Core ML 转换版](https://huggingface.co/apple/coreml-depth-anything-v2-small/tree/cfef6f6f2a70783dedc0bfae40cecbc2052285d3)，许可见 [Depth Anything 许可](../native/Depth-LICENSE.txt)。若未预先下载，运行画质重建时会提示下载约 50 MB 的模型。点击「下载并继续」，校验通过后自动继续重建。Windows 和 Mac 均会同时测试 Hugging Face 和 hf-mirror.com，Mac 还会测试 GitHub 和可用镜像。大文件只用开头最多 64 KiB 测速，完整下载后校验文件摘要。Mac 还会在本机编译模型。点击「取消」会停止本次运行。Mac 默认将模型缓存在 `~/Library/Caches/Codex PixFlow/models`。如缓存被清理，下次使用时会重新提示下载。下载或校验失败时可联网后再次运行。深度估计可离线进行，滤镜、明亮度与文字识别和图片生成仍需联网。
 
 分块任务中途没有收到裁片时，不会输出不完整的合成图。会区分未回图、已报告出图但文件缺失、拒绝或审核、限速或用量限制、登录及连接错误。Codex 没给出具体原因时不当成服务端拒绝。检查本次已回图片文件不会新增调用；不自动重试未回图，明确拒绝或未通过审核时，任务会中止；节点、队列和生成历史可导出已保留分块（ZIP，含原始回片和坐标，不含原图或拒绝块）。导出不调用生图，成功后在 Finder 中显示压缩包。其他可恢复的中断若已保留部分裁片，可在队列或生成历史点击「继续生成」；原图、节点设置和模型不变时，也可在原「重构分辨率」节点点同一个按钮。「重绘并拼合」仍按当前设置另起任务。续跑确认后仅请求剩余分块。确认窗口显示任务当前已保留及剩余分块；若完成情况已变化，上一份确认不会提交，会请你按新进度确认。原工作流和参考图未变时，分块进度及最终结果会回到相连的预览。若预览已修改或移除，最终结果仍会保留在生成历史。已通过的裁片与原图会随本机续跑记录保留；完成、取消或删除该任务时清理续跑数据。
 
