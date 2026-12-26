@@ -236,7 +236,7 @@ async function fileImage(file,asReference=false){
   throw Error(asReference?'请选择 PNG、JPEG、WebP 或 GIF':'请选择 PNG、JPEG 或 WebP')
  if(asReference&&file.type!=='image/gif'){
   const response=await fetch('/reference-image',{method:'POST',body:file,headers:{'X-Image-Limit':String(prefs.limit)}})
-  if(!response.ok)throw Error((await response.json()).error||'图片转换失败')
+  if(!response.ok)throw serviceError(await response.json(),response.status,'图片转换失败')
   file=await response.blob()
   if(file.type!=='image/webp'||!file.size)throw Error('未收到有效的 WebP 图片')
  }else if(file.size>30000000){

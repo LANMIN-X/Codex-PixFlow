@@ -187,6 +187,8 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.flush()
         try:
             library_update.update(request,send)
+        except generation.ImageEnvironmentRequired as exc:
+            send(runtime_env.manager.dependency_error(exc))
         except Exception as exc:
             send(dict(error=str(exc)))
     def do_POST(self):
@@ -209,6 +211,9 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(studio.reference_webp(source,limit),'image/webp')
             if not 0<size<=64000000:raise ValueError('请求过大，请减少参考图')
             r=json.loads(self.rfile.read(size))
+            if self.path=='/python/require':
+                generation.require_image_environment(r, refresh=True)
+                return self.reply({})
             if self.path=='/python/discover':return self.reply(runtime_env.discover())
             if self.path=='/python/start':return self.reply(runtime_env.manager.start(r))
             if self.path=='/python/cancel':return self.reply(runtime_env.manager.cancel())
@@ -252,7 +257,9 @@ class Handler(BaseHTTPRequestHandler):
             if self.path=='/run':return self.reply(enqueue(r))
             if self.path=='/resolution/preflight':
                 if set(r)!={'size','tiles'}:raise ValueError('预检只接收原图尺寸和块数')
-                return self.reply(generation.resolution_v7.preflight(r['size'],r['tiles']))
+                plan=generation.resolution_v7.preflight(r['size'],r['tiles'])
+                if plan['runtimeMissing']:raise generation.ImageEnvironmentRequired(plan['reason'])
+                return self.reply(plan)
             if self.path=='/resolution/export-partial':return self.reply(generation.export_resolution_partial(r))
             if self.path=='/resolution/resume':return self.reply(generation.enqueue_resolution_resume(r))
             if self.path=='/history/folder':
@@ -275,6 +282,8 @@ class Handler(BaseHTTPRequestHandler):
                     del jobs[j['id']]
                 else:raise ValueError('任务状态已变化')
             self.reply({})
+        except generation.ImageEnvironmentRequired as e:
+            self.reply(runtime_env.manager.dependency_error(e),code=400)
         except generation.ResolutionResumeConflict as e:
             self.reply(dict(error=str(e),code='resolution-resume-stale'),code=409)
         except Exception as e:self.reply(dict(error=str(e)),code=400)

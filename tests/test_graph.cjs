@@ -2605,6 +2605,7 @@ async function testPaste(){
   if(url!=='/reference-image')return globalThis.fetch(url,options)
   assert.equal(options.method,'POST')
   const content=options.body.data??await options.body.text()
+  if(content==='missing')return Response.json({code:'image-environment-required',error:'缺少依赖'},{status:400})
   if(content==='invalid')return Response.json({error:'转换失败'},{status:400})
   return new Response('webp:'+content,{headers:{'Content-Type':'image/webp'}})
  }
@@ -2617,7 +2618,11 @@ async function testPaste(){
  main.contains=()=>true
  const imports=[],saveImport=async(file,src)=>imports.push(src)
  const warnings=[],maxPrompts=8,isGenerator=n=>n.k==='gen'
- eval(studio.slice(studio.indexOf('async function fileImage('),studio.indexOf('function reuseGraph('))+
+ let opened=0
+ const openPythonEnvironment=()=>opened++
+ const pythonEnv=fs.readFileSync(frontend+'/python-env.js','utf8')
+ eval(pythonEnv.slice(pythonEnv.indexOf('function serviceError('),pythonEnv.indexOf('async function requireImageEnvironment('))+
+  studio.slice(studio.indexOf('async function fileImage('),studio.indexOf('function reuseGraph('))+
   studio.slice(studio.indexOf('async function saveCanvasImports('),studio.indexOf('function studioNumber('))+
   js.slice(js.indexOf('function log()'),js.indexOf('function buttons()'))+
   'function buttons(){}'+js.slice(js.indexOf('function back('),js.indexOf("$('#undo').onclick"))+
@@ -2633,6 +2638,10 @@ async function testPaste(){
  assert.deepEqual(g,before)
  await document.onpaste({...event,clipboardData:{files:[{type:'image/png',data:'invalid'}]}})
  assert.equal(warnings.pop(),'转换失败')
+ assert.equal(opened,0)
+ await document.onpaste({...event,clipboardData:{files:[{type:'image/png',data:'missing'}]}})
+ assert.equal(opened,1)
+ assert.equal(warnings.pop(),'缺少依赖')
  assert.deepEqual(imports,['webp:new'])
  assert.deepEqual(g,before)
  delete g.ns[0].src
@@ -3621,7 +3630,7 @@ assert.deepEqual(vector.paths[0].knots[1].points,[400,60,400,60,400,60])
 require('node:test').test('resolution continuation refreshes before asking and never resubmits a stale confirmation',async()=>{
  const source=js.slice(js.indexOf('const resolutionResuming=new Set()'),js.indexOf('function bindJobActions('))
  const id='fixture',makePlan=accepted=>({
-  id,state:'error',resolutionResumeRevision:'step-'+accepted,
+  id,state:'error',resolutionResumeRevision:'step-'+accepted,resolutionResumeV7:true,
   resolutionResume:{accepted,total:16,remaining:16-accepted,maxCalls:(16-accepted)*3}
  })
  let jobs=[makePlan(10)],latest=makePlan(14)
@@ -3636,7 +3645,15 @@ require('node:test').test('resolution continuation refreshes before asking and n
   latest=makePlan(15)
   throw Object.assign(Error('stale'),{status:409,code:'resolution-resume-stale'})
  }
+ let missing=true
+ const requireImageEnvironment=async features=>{assert.deepEqual(features,['v7']);if(missing)throw Error('请先下载依赖')}
  const resume=eval(source+'\n;resumeResolution')
+ const unavailable={}
+ await assert.rejects(resume(id,unavailable),/请先下载依赖/)
+ assert.equal(unavailable.disabled,false)
+ assert.equal(dialogs.length,0)
+ assert.equal(posts.length,0)
+ missing=false
  const a={},b={}
  await Promise.all([resume(id,a),resume(id,b)])
  assert.equal(dialogs.length,2)
@@ -3710,6 +3727,7 @@ require('node:test').test('resolution node rechecks the current image after the 
  const prepareResolutionCanvas=async()=>unchanged?{source:'a'.repeat(64),views:[]}:null
  const ask=async title=>{assert.match(title,/剩余 2 块/);unchanged=false;return true}
  const api=async()=>{posts++}
+ const requireImageEnvironment=async()=>{}
  await eval(source+'\n;resumeResolution')(id,{}, {tab:active,node})
  assert.equal(posts,0)
  assert.match(notices[0],/未提交续跑/)
@@ -3725,4 +3743,32 @@ require('node:test').test('new tiles are ordinary; persisted native and empty re
  assert.match(resume({accepted:0,total:4,remaining:4,maxCalls:10}),/重试第一块.*10 次.*可能已计入用量/)
  assert.match(resume({accepted:1,total:4,remaining:3,maxCalls:3,nativePaste:true}),/已通过的 1／4.*3 次，不自动重试/)
  assert.match(resume({accepted:4,total:4,remaining:0,maxCalls:0,nativePaste:true}),/不调用 Codex/)
+})
+
+require('node:test').test('Python configuration chooses an action for the requested environment',()=>{
+ const action=eval(fs.readFileSync(frontend+'/python-env.js','utf8')+'\n;pythonAction')
+ const idle={supported:true,phase:'idle',running:{site:'existing'},depthMissing:true}
+ assert.equal(action({...idle,phase:'working',restart:true}),'wait')
+ assert.equal(action({...idle,restart:true}),'activate')
+ assert.equal(action({...idle,phase:'missing',requested:'system'}),'install')
+ assert.equal(action({...idle,phase:'cancelled',action:'check'}),'check')
+ assert.equal(action({...idle,phase:'error',action:'check'}),'check')
+ assert.equal(action({...idle,repairNeeded:true}),'repair')
+ assert.equal(action({...idle,phase:'cancelled',action:'depth'}),'depth')
+ assert.equal(action(idle),'depth')
+ assert.equal(action({...idle,depthMissing:false}),'done')
+ assert.equal(action({...idle,running:{}}),'install')
+ assert.equal(action({...idle,supported:false}),'unsupported')
+})
+
+require('node:test').test('preflight covers late ratios, mixed V7 plans and API GIF without blocking CLI direct GIF',async()=>{
+ const checks=[]
+ const requireImageEnvironment=async features=>checks.push(features)
+ const check=eval(js.slice(js.indexOf('async function checkTaskEnvironment('),js.indexOf('async function run({target'))+'\n;checkTaskEnvironment')
+ await check([{gif:{},ratioFrom:1},{prompt:'plain'}],false)
+ assert.deepEqual(checks,[])
+ await check([{ratioFrom:0}],false)
+ await check([{gif:{}}],true)
+ await check([{resolution:{nativePaste:true}},{rebuild:'depthImage'},{resolution:{}}],false)
+ assert.deepEqual(checks,[[],[],['v7','depth']])
 })

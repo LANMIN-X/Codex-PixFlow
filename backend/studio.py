@@ -12,7 +12,7 @@ import zipfile
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-from . import image_api, ui_layout
+from . import ImageEnvironmentRequired, image_api, ui_layout
 from .generation import IMAGE_API, DATA, ENV, Image, codex, codex_error, image_path, jobs, logged_in, valid, validate_model, save_preparation
 
 psd_log = logging.getLogger('pixflow.psd')
@@ -359,12 +359,12 @@ def style_text(answer, with_colors):
 def reference_webp(source, limit=2000):
     """Prepare a newly loaded still image without touching saved node data."""
     if Image is None:
-        raise ValueError('加载图片需要本机安装 Pillow')
+        raise ImageEnvironmentRequired('请先在「Python 环境」下载图像依赖，再加载图片')
     from PIL import ImageOps, features
     if not 256 <= limit <= 4096:
         raise ValueError('参考图长边上限无效')
     if not features.check('webp'):
-        raise ValueError('当前 Pillow 缺少 WebP 支持，请安装带 WebP 编码的版本')
+        raise ImageEnvironmentRequired('缺少 WebP 支持，请在「Python 环境」修复图像依赖')
     try:
         with Image.open(source, formats=['PNG', 'JPEG', 'WEBP']) as original:
             if getattr(original, 'is_animated', False):

@@ -60,15 +60,15 @@ def selections():
 
 def save_selections(value):
     target = pool() / 'selection.json'
-    with tempfile.NamedTemporaryFile(dir=target.parent, prefix='.selection-', delete=False) as f:
-        try:
-            f.write(json.dumps(value, ensure_ascii=True).encode())
-            f.flush()
-            os.fsync(f.fileno())
-        except BaseException:
-            Path(f.name).unlink(missing_ok=True)
-            raise
-    os.replace(f.name, target)
+    pending = tempfile.NamedTemporaryFile(dir=target.parent, prefix='.selection-', delete=False)
+    try:
+        with pending:
+            pending.write(json.dumps(value, ensure_ascii=True).encode())
+            pending.flush()
+            os.fsync(pending.fileno())
+        os.replace(pending.name, target)
+    finally:
+        Path(pending.name).unlink(missing_ok=True)
 
 
 def site_for(row):
@@ -230,19 +230,29 @@ class Manager:
     def __init__(self):
         self.guard = threading.RLock()
         self.cancelled = threading.Event()
+        self.repair_needed = False
         self.state = dict(phase='idle', detail='', packages={})
 
     def update(self, **fields):
         with self.guard:
+            if fields.get('phase') in ('missing', 'ready') and self.state['phase'] == 'working':
+                self.stop()
             self.state.update(fields)
 
     def stop(self):
         if self.cancelled.is_set():
             raise Cancelled('已取消，可从已校验文件和下载断点重试')
 
+    def dependency_error(self, error):
+        # This diagnosis belongs to this service, not a later activation or another window.
+        if error.code == 'image-environment-required' and (entry.CONTEXT or {}).get('site'):
+            with self.guard:
+                self.repair_needed = True
+        return dict(error=str(error), code=error.code)
+
     def status(self):
         with self.guard:
-            result = dict(self.state, packages=dict(self.state['packages']))
+            result = dict(self.state, packages=dict(self.state['packages']), repairNeeded=self.repair_needed)
         try:
             rows = selections()
         except (OSError, ValueError) as exc:
@@ -251,7 +261,9 @@ class Manager:
         running = entry.CONTEXT or {}
         result.update(running=running, selected=rows[0] if rows else None,
                       previous=rows[1] if len(rows) > 1 else None,
-                      restart=bool(rows and any(running.get(k) != rows[0].get(k)
+                      restart=bool(rows and result['phase'] in ('idle', 'ready') and
+                                   not (result['phase'] == 'idle' and os.getenv('PIXF_STARTUP_ERROR')) and
+                                   any(running.get(k) != rows[0].get(k)
                                                 for k in ('mode', 'path', 'generation'))),
                       startupError=os.environ.get('PIXF_STARTUP_ERROR', ''),
                       lock=lock_id(), platform=PLATFORM, bundled=entry.info() if not running.get('site') else None,
@@ -272,7 +284,7 @@ class Manager:
 
     def start(self, request):
         if (not isinstance(request, dict) or request.keys() - {'action','mode','path','legacy','official'}
-                or request.get('action') not in ('check','install','rollback','depth')
+                or request.get('action') not in ('check','install','repair','rollback','depth')
                 or request.get('mode') not in ('builtin','system')
                 or type(request.get('official', False)) is not bool):
             raise ValueError('Python 环境请求参数无效')
@@ -282,12 +294,13 @@ class Manager:
             if self.state['phase'] == 'working':
                 raise ValueError('已有 Python 环境任务正在进行')
             self.cancelled.clear()
-            self.state = dict(phase='working', requested=request['mode'], detail='正在检测解释器', packages={}, done=0, total=0)
+            self.state = dict(phase='working', action=request['action'], requested=request['mode'], detail='正在检测解释器', packages={}, done=0, total=0)
             threading.Thread(target=self.run, args=(dict(request),), daemon=True).start()
         return self.status()
 
     def run(self, request):
         started = time.monotonic()
+        state = self.state
         try:
             with exclusive():
                 self.started = started
@@ -297,6 +310,9 @@ class Manager:
                     self.update(mode=entry.CONTEXT['mode'], downloading=True, total=depth_model.TOTAL)
                     if not depth_model.cached():
                         self.download_model(0)
+                    self.stop()
+                    if not depth_model.cached():
+                        raise ValueError('画质重建组件未通过校验')
                     self.update(phase='ready', downloading=False, detail='画质重建组件已就绪')
                     return
                 auto = request['mode'] == 'system' and not request.get('path') and request['action'] != 'rollback'
@@ -321,7 +337,8 @@ class Manager:
         except Exception as exc:
             self.update(phase='error', detail=str(exc) or type(exc).__name__)
         finally:
-            self.update(seconds=round(time.monotonic() - started, 2))
+            with self.guard:
+                state['seconds'] = round(time.monotonic() - started, 2)
 
     def download_model(self, offset):
         self.update(downloading=True, detail='正在下载画质重建组件')
@@ -361,7 +378,7 @@ class Manager:
         # With no compatible system Python there is nothing to activate if
         # the selected bundled interpreter is already serving this window.
         # No files are loaded. Explicit integrity checks and repairs still run.
-        if self.state.get('fallback') and request['action'] == 'check' and rows and mode == 'builtin':
+        if not self.repair_needed and self.state.get('fallback') and request['action'] == 'check' and rows and mode == 'builtin':
             active = entry.CONTEXT or {}
             if active.get('site') and rows[0] == dict(row, generation=active.get('generation')):
                 site = site_for(rows[0])
@@ -373,6 +390,9 @@ class Manager:
         for cached in candidates:
             self.stop()
             try:
+                # A failed component in the active interpreter needs a fresh activation.
+                if (request['action'] == 'repair' or self.repair_needed) and cached['generation'] == (entry.CONTEXT or {}).get('generation'):
+                    continue
                 site = site_for(cached)
                 self.update(detail='正在校验本机已安装环境')
                 records.verify(site, self.stop)
@@ -511,7 +531,10 @@ class Manager:
     def commit(self, row, rows):
         with self.guard:
             self.stop()
-            save_selections([row, *(old for old in rows if old != row)][:2])
+            previous = [old for old in rows if old != row]
+            if self.repair_needed:
+                previous = [old for old in previous if old['generation'] != (entry.CONTEXT or {}).get('generation')]
+            save_selections([row, *previous][:2])
             self.update(phase='ready', seconds=round(time.monotonic() - self.started, 2), detail='图像组件已配置')
 
 

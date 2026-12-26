@@ -868,11 +868,10 @@ function syncGifControls(){
  for(const el of all('[data-key="outputType"]')){
   const option=el.querySelector('[data-value="GIF 动图"]')
   const available=gifAvailable||localGifAvailable
-  option.setAttribute('aria-disabled',String(!available))
   el.dataset.placeholder='GIF 动图'
-  option.textContent=available?'GIF 动图':'GIF 动图（不可用）'
+  option.textContent=available?'GIF 动图':'GIF 动图（需下载依赖）'
   const tip=el.closest('.body').querySelector('.gif-tip')
-  if(tip)tip.textContent=get(el).gifMethod=='Codex 直出'?'实验功能 · 需服务端支持 GIF 直出':localGifAvailable?'一次生成分帧图，本地合成循环动图。':'本地合成需要图像组件，请到「管理内置库 → Python 环境」配置。'
+  if(tip)tip.textContent=config.accessMode!=='api'&&get(el).gifMethod=='Codex 直出'?'实验功能 · 需服务端支持 GIF 直出':localGifAvailable?'一次生成分帧图，本地合成循环动图。':'本地合成需要图像组件，请到「管理内置库 → Python 环境」配置。'
  }
 }
 function syncPreviewImages(graph,changed){
@@ -2389,6 +2388,10 @@ main.onchange=e=>{
   lines()
  }
  if(key&&e.target.matches('.select')){log();main.oninput(e)}
+ if((key==='outputType'||key==='gifMethod')&&!localGifAvailable){
+  const n=get(e.target)
+  if(n.outputType==='GIF 动图'&&(config.accessMode==='api'||n.gifMethod==='本地合成'))requireImageEnvironment().catch(err=>toast(err.message))
+ }
  if(key=='gifMethod')return syncGifControls()
  if(!['format','ratio','uiRatio','outputType','uiCopy','uiPlatform','role'].includes(key))return
  const n=get(e.target)
@@ -3725,7 +3728,7 @@ async function api(path,body){
    body={...body,provider:'api',apiRevision:profile.revision}
   }
   const r=await fetch('/'+path,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{}),data=await r.json()
-  if(!r.ok)throw Object.assign(Error(data.error||'服务异常'),{status:r.status,code:data.code})
+  if(!r.ok)throw serviceError(data,r.status)
   return data
  }finally{if(path==='assist')assisting--}
 }
@@ -4356,6 +4359,16 @@ function retryPlan(saved,live){
   return next
  })
 }
+async function checkTaskEnvironment(pending,useApi){
+ const features=[]
+ // Old nativePaste flags are ignored for new requests. Restored checkpoints use their saved algorithm.
+ if(pending.some(t=>t.resolution))features.push('v7')
+ if(pending.some(t=>t.rebuild))features.push('depth')
+ if(features.length||pending.some(t=>t.uiExact||t.uiPlan||t.uiLayout||t.uiSource||t.localGif||
+    (useApi&&t.gif)||t.targetRatio||t.outputSize||(!t.gif&&t.ratioFrom!=null)))
+  await requireImageEnvironment(features)
+}
+
 async function run({target,resume=false,recovery=null,owner=active,prepared=null}={}){
  if(runningTab){show('queue');return}
  if(resume&&!owner.retry)return toast('无可继续的失败任务')
@@ -4454,9 +4467,9 @@ async function run({target,resume=false,recovery=null,owner=active,prepared=null
   }
   if(!recovery&&pending.length){
    update('检查连接')
-   if(pending.some(t=>t.resolution||t.rebuild||t.uiExact||t.uiPlan||t.uiLayout||t.localGif||t.targetRatio||t.outputSize))await requireImageEnvironment()
    const detail=pending.find(task=>task.resolution)
    if(useApi&&detail)throw Object.assign(Error('「重构分辨率」仅支持 Codex 接入。未提交任务。'),{nodeId:detail.id})
+   await checkTaskEnvironment(pending,useApi)
    const connected=pending.filter(task=>!task.uiPlan)
    const imageTasks=connected.filter(task=>!task.uiExact)
    const imageCalls=imageTasks.reduce((count,task)=>count+(task.resolution?.tiles||1),0)
@@ -4478,12 +4491,13 @@ async function run({target,resume=false,recovery=null,owner=active,prepared=null
     }
    }
    const readings=pending.filter(t=>t.rebuild==='depthImage').length
-   if(readings&&!depthAvailable)throw Error(windowsDesktop?'画质重建需要可用的桌面版深度组件，请检查安装包是否完整':'画质重建需要图像组件，请到「管理内置库 → Python 环境」配置')
+   if(readings&&!depthAvailable)throw Error('桌面版深度组件缺失，请检查安装包是否完整')
    const reviews=pending.filter(t=>t.contentReview).length
    if(reviews&&!contentReviewAvailable)throw Error('当前服务不支持内容检查，请完全退出后打开最新版 PixFlow')
    if(!useApi&&!uiLayoutAvailable&&pending.some(t=>t.uiSource))throw Error('当前服务不支持 UI 规划，请完全退出后打开最新版 PixFlow')
    const unavailable=pending.find(task=>task.gif&&!(useApi||task.localGif?localGifAvailable:gifAvailable))
-   if(unavailable)throw Object.assign(Error(unavailable.localGif?'本地合成需要图像组件，请到「管理内置库 → Python 环境」配置':'当前 CLI 不支持 GIF 直出，请选择本地合成'),{nodeId:unavailable.id})
+   if(unavailable&&(useApi||unavailable.localGif))await requireImageEnvironment()
+   else if(unavailable)throw Object.assign(Error('当前 CLI 不支持 GIF 直出，请选择本地合成'),{nodeId:unavailable.id})
    if(stop)return
    if(overwrite&&!await ask('重新生成会覆盖已编辑的预览。只想使用编辑数据时，请在下游 ImageGen 点击生成。','覆盖预览'))return
    if(useApi&&connected.length){
@@ -4571,7 +4585,10 @@ async function run({target,resume=false,recovery=null,owner=active,prepared=null
     if(recovery.stopped)stopWorkflow()
     update('恢复任务')
    }else{
-    if(recovery&&task.rebuild==='depthImage'&&!await ensureDepthModel())return
+    if(recovery){
+     await checkTaskEnvironment([task],useApi)
+     if(task.rebuild==='depthImage'&&!await ensureDepthModel())return
+    }
     if(!await resolveTaskRatio(graph,task,results,ratios))throw Error('比例来源尚无可用图片，请检查上游输出')
     let targetRatio=task.targetRatio
     if(task.sources.length)update('准备参考图')
@@ -5338,6 +5355,7 @@ async function resumeResolution(id,button,origin=null){
     return toast('原位重制仅支持 Codex，请切回 Codex 后继续。未提交任务。')
    if(origin&&!await nodeResolutionResumeBinding(latest,origin))
     return toast('原图或生成设置已变化。仍可在任务队列用原设置继续。')
+   await requireImageEnvironment(latest.resolutionResumeV7?['v7']:[])
    const message=(changed?'进度已更新，上一份确认未提交。':'')+resolutionResumeMessage(plan)
    if(!await ask(message,'重试并继续'))return
    const canvas=origin?await nodeResolutionResumeBinding(latest,origin):await prepareResolutionCanvas(latest)

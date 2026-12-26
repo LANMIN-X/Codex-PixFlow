@@ -2,10 +2,11 @@
 import hashlib
 import sys, base64, io, json, math, os, re, signal, subprocess, tempfile, threading, time, uuid
 from contextlib import ExitStack,contextmanager
+from functools import lru_cache
 from pathlib import Path
 from queue import Queue
 from collections import Counter
-from . import runtime_entry, codex_tile, depth_model, ui_layout, image_api, resolution, resolution_archive, resolution_checkpoint, resolution_native, resolution_partial, resolution_v7
+from . import ImageEnvironmentRequired, runtime_entry, codex_tile, depth_model, ui_layout, image_api, resolution, resolution_archive, resolution_checkpoint, resolution_native, resolution_partial, resolution_v7
 from .codex_tile import TileCallError
 
 DATA=Path(os.getenv('FLOW_DATA',Path.home()/'ImageFlow')).resolve()
@@ -77,6 +78,38 @@ if RESOURCES.name!='Resources':
     RESOURCES=RESOURCES/'dist/Codex PixFlow.app/Contents/Resources'
 DEPTH_TOOL=RESOURCES.parent/'MacOS/PixDepth'
 if os.name=='nt':DEPTH_TOOL=RESOURCES/'backend/windows_depth.py'
+
+class DepthModelRequired(ImageEnvironmentRequired):
+    code='depth-model-required'
+
+
+@lru_cache(maxsize=1)
+def require_windows_depth_runtime():
+    # Check worker-only DLLs before queueing a job, without loading them into the server.
+    try:
+        result=subprocess.run(runtime_entry.child_args('depth_imports'),stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=20)
+    except (OSError,subprocess.TimeoutExpired) as exc:
+        raise ValueError('无法检查深度组件，请重试') from exc
+    if result.returncode:
+        raise ImageEnvironmentRequired('画质重建无法加载深度推理依赖，请修复 Python 环境')
+
+
+def require_image_environment(features, *, refresh=False):
+    if not isinstance(features,list) or any(f not in ('v7','depth') for f in features):
+        raise ValueError('图像组件检查参数无效')
+    if Image is None:
+        raise ImageEnvironmentRequired('此功能需要图像组件，请先下载依赖。')
+    if 'v7' in features:
+        reason=resolution_v7.runtime_reason(refresh=refresh)
+        if reason:raise ImageEnvironmentRequired(reason)
+    if 'depth' in features:
+        if not depth_available():raise ValueError('桌面版深度组件缺失，请检查安装包是否完整')
+        if os.name=='nt':
+            if refresh:require_windows_depth_runtime.cache_clear()
+            require_windows_depth_runtime()
+            if not depth_model.cached():raise DepthModelRequired('请补齐画质重建的深度模型')
+
 
 def depth_available():
     return Image is not None and DEPTH_TOOL.is_file()
@@ -764,7 +797,7 @@ def depth_filter(image,kind):
     return lambda level:contrast.point(lambda v:255-(2.5+level/2)*max(0,v-(35-3*level)))
 
 def depth_preview(request):
-    if Image is None:raise ValueError('预览需要图像组件，请到「管理内置库 → Python 环境」配置')
+    if Image is None:raise ImageEnvironmentRequired('预览需要图像组件，请到「管理内置库 → Python 环境」配置')
     data=base64.b64decode(request['src'].split(',',1)[1],validate=True)
     image,_=depth_image(data)
     render=depth_filter(image,request['kind'])
@@ -1236,6 +1269,7 @@ def job_snapshot(j):
                 plan,revision=resolution_resume_plan(j,checkpoint,signature)
                 if plan and resolution_checkpoints.files_present(checkpoint):
                     record['resolutionResume']=plan
+                    record['resolutionResumeV7']=checkpoint['algorithm']==resolution_checkpoint.SMART_ALGORITHM
                     record['resolutionResumeRevision']=revision
                     record['resolutionResumeSource']=checkpoint['source']['sha256']
                     record['resolutionResumeOptions']={key:checkpoint['params'].get(key) or ''
@@ -1287,6 +1321,7 @@ def enqueue_resolution_resume(payload):
         if (not summary or revision!=payload.get('revision') or
                 summary['remaining']!=payload['remaining'] or summary['maxCalls']!=payload['maxCalls']):
             raise changed
+        if Image is None:raise ImageEnvironmentRequired('继续重构需要图像组件，请先下载依赖')
         original=resolution_checkpoints.original(c)
         for index in range(summary['accepted']):resolution_checkpoints.tile(c,index)
     except (OSError,KeyError,TypeError) as ex:
@@ -1864,8 +1899,8 @@ def enqueue(r):
         if (not isinstance(refs,list) or len(refs)!=1 or not isinstance(refs[0],str)
                 or not re.match(r'^data:image/(?:png|jpeg|webp);base64,',refs[0])):
             raise ValueError('重构分辨率仅支持一张 PNG、JPEG 或 WebP 原图')
-        if Image is None:raise ValueError('重构分辨率需要图像组件，请到「管理内置库 → Python 环境」配置')
         if provider=='api':raise ValueError('「重构分辨率」仅支持 Codex 接入，未提交 API 或 Codex 请求')
+        if Image is None:raise ImageEnvironmentRequired('重构分辨率需要图像组件，请先下载依赖')
         # Clients with a saved legacy checkbox can start a new ordinary job.
         # Only an authenticated checkpoint can still enter the native path.
         if 'nativePaste' in config:r={**r,'resolution':{k:v for k,v in config.items() if k!='nativePaste'}}
@@ -1910,7 +1945,7 @@ def enqueue(r):
     if 'uiExact' in r or 'uiPlan' in r:
         if r.get('uiExact') is not True or not ui_task or r['refs'] or r['alpha'] or r.get('contentReview'):
             raise ValueError('精准文字仅支持不带参考图的不透明平面 UI，不能叠加内容检查')
-        if Image is None:raise ValueError('精准文字需要图像组件，请到「管理内置库 → Python 环境」配置')
+        if Image is None:raise ImageEnvironmentRequired('精准文字需要图像组件，请到「管理内置库 → Python 环境」配置')
         if ui_task['kind']=='recreate':
             plan=r.get('uiPlan')
             if not isinstance(plan,dict) or plan.keys()!={'sourceSize','plan'} or ui_task['spec']!='original':
@@ -1927,7 +1962,7 @@ def enqueue(r):
             raise ValueError('画质重建请求无效，仅支持静态图')
         if len(r['refs'])!=1:raise ValueError('画质重建仅支持一张待修复图')
         if 'targetRatio' not in r:raise ValueError('画质重建缺少待修复图的构图比例，请刷新后重试')
-        if not depth_available():raise ValueError('请在「管理内置库 → Python 环境」配置图像组件')
+        require_image_environment(['depth'])
         levels=r.setdefault('depthLevels',dict(blur=5,outline=5))
         if not isinstance(levels,dict) or levels.keys()!={'blur','outline'} or any(type(v)!=int or not 1<=v<=10 for v in levels.values()):
             raise ValueError('模糊和描边强度须为 1 到 10 的整数')
@@ -1936,7 +1971,7 @@ def enqueue(r):
         if ('gif' in r or 'rebuild' in r or not isinstance(size,list) or len(size)!=2
                 or any(type(v)!=int or not 1<=v<=12000 for v in size) or size[0]*size[1]>32000000):
             raise ValueError('静态图输出宽高须为 1–12000 的整数，总计不超过 3200 万像素')
-        if Image is None:raise ValueError('核对模型输出尺寸需要图像组件，请到「管理内置库 → Python 环境」配置')
+        if Image is None:raise ImageEnvironmentRequired('核对模型输出尺寸需要图像组件，请到「管理内置库 → Python 环境」配置')
     if 'uiPreserve' in r and (type(r['uiPreserve'])!=bool or 'uiSource' not in r):
         raise ValueError('原文保留参数无效')
     if 'uiSource' in r:
@@ -1948,19 +1983,19 @@ def enqueue(r):
         if r.get('uiPreserve') and any(r['uiLayout'][k] is not None for k in ('limit','labels')):
             raise ValueError('原文保留不能同时限制文案数量或指定文字')
         if len(r['refs'])>=5:raise ValueError('智能 UI 规划仅支持静态图和最多 4 张参考图')
-        if Image is None:raise ValueError('智能 UI 规划需要图像组件，请到「管理内置库 → Python 环境」配置')
+        if Image is None:raise ImageEnvironmentRequired('智能 UI 规划需要图像组件，请到「管理内置库 → Python 环境」配置')
     if 'targetRatio' in r:
         ratio=r['targetRatio']
         if (any(k in r for k in ('gif','outputSize')) or not isinstance(ratio,list) or len(ratio)!=2
                 or any(type(v)!=int or not 1<=v<=12000 for v in ratio)):
             raise ValueError('静态图构图比例无效')
-        if Image is None:raise ValueError('核对构图比例需要图像组件，请到「管理内置库 → Python 环境」配置')
+        if Image is None:raise ImageEnvironmentRequired('核对构图比例需要图像组件，请到「管理内置库 → Python 环境」配置')
         if 'uiLayout' in r:
             ui_layout.apply_ratio(r['uiLayout'],ratio)
     local=r.get('localGif',False)
     if type(local)!=bool or (local and 'gif' not in r):raise ValueError('GIF 合成参数无效')
     if 'gif' in r:
-        if local and Image is None:raise ValueError('本地合成需要图像组件，请到「管理内置库 → Python 环境」配置')
+        if local and Image is None:raise ImageEnvironmentRequired('本地合成需要图像组件，请到「管理内置库 → Python 环境」配置')
         if not local and not codex()[1]:raise ValueError('当前 Codex CLI 不支持 GIF，请升级后重启服务')
         gif=r['gif']
         if not isinstance(gif,dict) or set(gif)!={'frame_count','frame_duration_ms'}:raise ValueError('GIF 参数无效')
@@ -1993,7 +2028,7 @@ def enqueue(r):
                     raise ValueError('这张原图在此节点的上次生成已被拒绝，未重新提交。可导出已保留分块。')
         if r.get('resolution') and resolution_node_busy(workflow):
             raise ValueError('这个重构节点已有任务在运行或排队，未提交重绘')
-        if 'rebuild' in r and not depth_model.cached():
+        if 'rebuild' in r and os.name!='nt' and not depth_model.cached():
             raise ValueError('请先在「关于」的内置库中下载深度模型')
         if queue.qsize()>=20:raise ValueError('队列已满')
         j=dict(id=uuid.uuid4().hex,folder=str(folder),state='waiting',time=int(time.time()*1000),prompt=r.get('uiSource',r['prompt']),alpha=r['alpha'],msg='排队中',referenceCount=len(r['refs']))

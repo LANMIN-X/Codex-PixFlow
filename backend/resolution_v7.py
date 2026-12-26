@@ -3,7 +3,7 @@ import hashlib, json, math, os, shutil, subprocess, sys, tempfile, threading, ti
 from pathlib import Path
 
 _SLOT=threading.Semaphore(1)
-from . import runtime_entry
+from . import ImageEnvironmentRequired, runtime_entry
 from . import v7_budget as budget
 ENGINE=budget.VERSION
 class Unsupported(Exception): pass
@@ -12,17 +12,19 @@ class Cancelled(Exception): pass
 _PROBE_LOCK=threading.Lock()
 _PROBE_OK=False
 
-def runtime_reason():
+def runtime_reason(*,refresh=False):
     """Check the actual private interpreter, not just import specs: a broken .so must be detected *before* a paid request."""
     global _PROBE_OK
     with _PROBE_LOCK:
-        if _PROBE_OK:return None
+        if _PROBE_OK and not refresh:return None
+        _PROBE_OK=False
         try:
             env={**os.environ,'OPENBLAS_NUM_THREADS':'1','OMP_NUM_THREADS':'1','VECLIB_MAXIMUM_THREADS':'1'}
             test=subprocess.run(runtime_entry.child_args('imports'),env=env,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=15)
             if test.returncode==0:
                 _PROBE_OK=True;return None
-        except (OSError,subprocess.TimeoutExpired):pass
+        except (OSError,subprocess.TimeoutExpired) as exc:
+            raise ValueError('无法完成 V7 组件检查，请重试') from exc
         return 'V7 图像组件未就绪，请打开「管理内置库 → Python 环境」'
 
 def preflight(size,count):
@@ -48,10 +50,13 @@ def preflight(size,count):
     area=size[0]*size[1]
     shape_area=sum(min(size[0],f[2])*min(size[1],f[3]) for f in frames)
     reserve=180_000_000+shape_area*64+min(budget.OUTPUT_PIXELS*max(1,shape_area/area),budget.RAW_TOTAL)*24
+    runtime_missing=False
     if not why:
         if shutil.disk_usage(tempfile.gettempdir()).free < reserve:why='临时磁盘空间不足（需约 %.1f GiB）'%(reserve/(1024**3))
-        else:why=runtime_reason()
-    return dict(eligible=not bool(why),reason=why,grid=list(grid),compatibleCounts=choices,
+        else:
+            why=runtime_reason()
+            runtime_missing=bool(why)
+    return dict(eligible=not bool(why),reason=why,runtimeMissing=runtime_missing,grid=list(grid),compatibleCounts=choices,
                 minReturnSize=list(frames[0][2:]),scratchBudgetBytes=math.ceil(reserve))
 
 def stage(archive, dest, protection):
@@ -149,6 +154,7 @@ def source_header_size(original):
 
 def require_plan(size,count):
     p=preflight(size,count)
+    if p.get('runtimeMissing'):raise ImageEnvironmentRequired(p['reason']+'。未提交任何新生图。')
     if not p['eligible']:
         suggestion=('；当前原图可用 '+ '、'.join(map(str,p['compatibleCounts']))+' 块') if p['compatibleCounts'] else ''
         raise ValueError('V7 预检未通过：'+p['reason']+suggestion+'。未提交任何新生图，不使用兼容拼合。')

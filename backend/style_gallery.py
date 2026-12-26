@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import tempfile
 from pathlib import Path
+from . import ImageEnvironmentRequired
 from http.client import IncompleteRead
 from xml.etree import ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
@@ -192,7 +193,10 @@ def raster_svg(data,size):
             [doc.get('width'),doc.get('height')]!=list(map(str,size))):
         raise ValueError('矢量封面不是静态图形或尺寸不符')
     if os.name == 'nt':
-        from resvg_py import svg_to_bytes
+        try:
+            from resvg_py import svg_to_bytes
+        except (ImportError,OSError) as exc:
+            raise ImageEnvironmentRequired('矢量封面需要 SVG 图像组件，请修复 Python 环境') from exc
         return svg_to_bytes(svg_string=data.decode('utf-8'), skip_system_fonts=True)
     with tempfile.TemporaryDirectory() as d:
         source=Path(d)/'cover.svg'
@@ -215,8 +219,8 @@ def prepare(digest, asset, group):
     # Use the existing Pillow dependency, not a third-party image service.
     try:
         from PIL import Image, ImageOps, ImageSequence
-    except ModuleNotFoundError as exc:
-        raise ValueError('下载原图封面需要图像组件，请到「管理内置库 → Python 环境」配置') from exc
+    except (ImportError,OSError) as exc:
+        raise ImageEnvironmentRequired('下载原图封面需要图像组件，请先下载依赖') from exc
     data = download(asset,digest)
     fmt=FORMATS['.'+asset['path'].rsplit('.',1)[1].lower()]
     if fmt=='SVG':
@@ -271,6 +275,8 @@ def install(cache, data, old, old_covers, received, write_atomic, progress=None)
                 for k in batch:
                     try:
                         rendered=futures[k].result()
+                    except ImageEnvironmentRequired:
+                        raise
                     except (OSError,ValueError) as exc:
                         raise ValueError('对应原图未下载完整，未更换风格库：'+str(exc)) from exc
                     if rendered.keys() != {key for key,_ in groups[k]}:

@@ -168,6 +168,9 @@ def main():
             from PIL import Image
         sys.argv = [str(ROOT / 'server.py'), '--desktop']
         runpy.run_path(sys.argv[0], run_name='__main__')
+    elif task == 'depth_imports':
+        import numpy, onnxruntime
+        from PIL import Image
     elif task == 'imports':
         from PIL import Image
         import cv2, numpy, scipy.ndimage

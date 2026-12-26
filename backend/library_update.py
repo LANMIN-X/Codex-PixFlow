@@ -57,8 +57,10 @@ def update(request, send):
     try:
         send(dict(started=True))
         if name == 'depth':
+            if generation.Image is None:
+                raise generation.ImageEnvironmentRequired('画质重建需要图像组件，请先下载依赖')
             if not generation.depth_available():
-                raise ValueError('请检查桌面应用的深度组件与 Pillow')
+                raise ValueError('桌面版深度组件缺失，请检查安装包是否完整')
             depth_model.prepare(generation.DEPTH_TOOL, progress)
         else:
             catalog.refresh(name, progress)
