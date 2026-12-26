@@ -29,6 +29,9 @@ if [ "$(go env GOARCH)" = arm64 ]; then
     fi
 fi
 go build -tags mygo_updates -ldflags "$flags" -trimpath -o "$out/MacOS/ImageFlow" .
+mkdir -p "$res/bin"
+go build -trimpath -ldflags "-s -w" -o "$res/bin/pixflow" ./cmd/pixflow
+codesign --force --sign - "$res/bin/pixflow"
 python3 -B package_resources.py mac "$res"
 # Use the system mask on recent macOS. Command Line Tools alone lack Icon Composer.
 actool="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}/usr/bin/actool"

@@ -4,6 +4,8 @@
 script=$(/usr/bin/readlink -f "$0") || exit 1
 case "$script" in
   *.app/Contents/Resources/backend/pixflow_mcp.py)
+    cli="${script%/backend/pixflow_mcp.py}/bin/pixflow"
+    if [ -x "$cli" ]; then exec "$cli" "$@"; fi
     py="${script%/backend/pixflow_mcp.py}/runtime/bin/python3"
     if [ -x "$py" ]; then
       exec "$py" -EsB "$script" "$@"

@@ -5,10 +5,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"imageflow/internal/agent"
 	"io"
 	"net"
 	"os"
-	"path/filepath"
 	"sync"
 	"time"
 
@@ -85,5 +85,5 @@ func (b *Bridge) Command() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(resourcesFor(exe), "backend/pixflow_mcp.py"), nil
+	return agent.Command(resourcesFor(exe)), nil
 }

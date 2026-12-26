@@ -9,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 
-from package_resources import ROOT, CATALOG_COMMIT, CATALOG_HASHES, mac_nodes, git
+from package_resources import ROOT, CATALOG_COMMIT, CATALOG_HASHES, mac_nodes, node_pack, git
 
 
 def catalog_file(catalog, name, source, target):
@@ -30,12 +30,12 @@ def catalog_file(catalog, name, source, target):
 def build(args, target, tmp):
     os.environ['FLOW_DATA'] = str(tmp)
     sys.path.insert(0, str(ROOT))
-    from backend import catalog, node_library
+    from backend import catalog
     if args.kind in ('resources', 'nodes'):
-        mac_nodes(node_library, target, ROOT)
+        mac_nodes(target, ROOT)
         channel = 'pixflow-windows-1'
-        version, definitions = node_library.bundle(channel)
-        pack = dict(channel=channel, api=node_library.API, version=version, source='export default ' + definitions)
+        pack = node_pack(ROOT, channel)
+        version = pack['version']
         file = target / f'nodes-{channel}.json'
         native = ROOT / 'native'
         subprocess.run(['node', native/'windows/sign-nodes.cjs', file, tmp/'windows.pub', 'release'],

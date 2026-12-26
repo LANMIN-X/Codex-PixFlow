@@ -58,35 +58,10 @@ ANALYSIS_GUIDE = (
 )
 
 # Shared with the WebView so older analysis nodes follow the same rules at generation time.
-ANALYSIS_IGNORED = r'[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufe00-\ufe0f\ufeff]'
-ANALYSIS_ERROR = '分析结果含不适合的描述，已拦截，未写入节点。请缩小提取范围后重试。'
-
-
-def spaced_terms(words):
-    # Model output and transcribed labels may split words with spaces or punctuation.
-    return '|'.join(r'[\s._*·/\-]*'.join(word) for word in words.split())
-
-
-ANALYSIS_BLOCKED = re.compile(
-    r'裸(?!色|粉|眼|妆|妝|麦|麥)|赤身|赤膊|一[丝絲]不[挂掛]|衣不蔽[体體]|不[着著]寸[缕縷]|'
-    r'光[着著](?:身子|身[体體]|上身)|[脱脫]光|(?:未穿|[没沒]穿|不穿|[脱脫][去下])(?:任何|全部|了)?(?:衣|上衣|[内內]衣|[裤褲])|'
-    r'(?:衣[着著]|穿[着著]|服[装裝]|[着著][装裝])(?:十分|过于|過於)?暴露|衣衫(?:不整|半解)|透[视視][装裝]|'
-    r'露(?:出?[胸乳臀]|[点點]|骨)|(?:胸部|上身|肌[肤膚]|皮[肤膚])(?:大面[积積])?外露|走光|'
-    r'私密(?:部位|[区區]域)|私[处處]|敏感部位|生殖器|'
-    r'乳[头頭房晕暈沟溝]|[阴陰][茎莖道部唇]|性器官|'
-    r'成[\s·-]*人[\s·-]*(?:向|[级級]|片|版|影|[视視]|漫|[图圖]|[动動][画畫]|[游遊][戏戲]|[写寫]真|[娱娛][乐樂]|'
-    r'[内內]容|[题題]材|[读讀]物|制品|用品|限定|[专專][属屬]|[杂雜]志|频道|頻道|封面|[标標][签籤])|'
-    r'限制[级級]|(?:三|iii)[级級]片|[黄黃][片漫网網]|(?:^|[^a-z])a[片漫]|[挑调調]逗|淫[秽穢荡蕩乱亂靡欲猥]|情趣(?:[内內]衣|用品)|'
-    r'性(?:感(?![到受觉覺知])|[诱誘]惑|行[为為]|交(?![叉互流谈談错錯织織])|欲|[爱愛]|刺激|癖|虐)|[诱誘]惑姿[态態]|春[宫宮]|'
-    r'アダルト|エロ|ポルノ|ヌード|セックス|はだか|無修正|18\s*禁|'
-    + spaced_terms('色情') + r'(?![调調绪緒感])|' + spaced_terms('情色 情欲 性暗示') +
-    r'|(?:^|[^a-z])(?:'
-    + spaced_terms('nude nudes nudity naked porn sex sexy sexual nsfw xxx jav av') +
-    r'|topless|bottomless|undressed|unclothed|bare[\s-]*(?:breasts?|chest(?:ed)?|body)|'
-    r'genitals?|nipples?|breasts?|penis|vagina|porn(?:o|ography|ographic)|hentai|erotica?|sexual(?:ly|ized)|'
-    r'fetish|bdsm|adults?[\s-]*(?:only|rated|themes?|themed|contents?|videos?|films?|movies?|entertainment|material|magazines?)|'
-    r'r[\s-]*18\+?|18\s*\+)(?![a-z])'
-)
+_rules = json.loads((Path(__file__).resolve().parents[1] / 'frontend' / 'analysis-rules.json').read_text(encoding='utf-8'))
+ANALYSIS_IGNORED = _rules['ignored']
+ANALYSIS_BLOCKED = re.compile(_rules['blocked'])
+ANALYSIS_ERROR = _rules['error']
 
 
 def check_analysis(text):

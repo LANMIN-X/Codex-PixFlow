@@ -130,7 +130,7 @@ function setupAgent(content){
  const copy=$('#agent-config')
  copy.disabled=true
  window.mygo.call('Bridge.Command').then(command=>{
-  const adapter=windowsDesktop?{command:command.replace(/backend\\pixflow_mcp\.py$/i,'runtime\\python.exe'),args:['-I','-X','utf8','-B',command,'mcp']}:{command,args:['mcp']}
+  const adapter={command,args:['mcp']}
   const config=JSON.stringify({mcpServers:{pixflow:adapter}},null,2)
   copy.disabled=false
   copy.onclick=async()=>{

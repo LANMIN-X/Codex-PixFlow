@@ -90,9 +90,8 @@ func TestPackagedPythonService(t *testing.T) {
 }
 
 func TestRevealActiveAPIKey(t *testing.T) {
-	resources := os.Getenv("PIXFLOW_TEST_RESOURCES")
-	if resources == "" || runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
-		t.Skip("requires Mac bundle")
+	if runtime.GOOS == "windows" {
+		t.Skip("plaintext fixture")
 	}
 	home := t.TempDir()
 	t.Setenv("FLOW_DATA", home)
@@ -101,10 +100,10 @@ func TestRevealActiveAPIKey(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, "images-api.json"), []byte(fixture), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if value, err := readAPIKey(resources, revision); err != nil || value != "fixture-local-only" {
+	if value, err := (&Storage{}).RevealAPIKey(revision); err != nil || value != "fixture-local-only" {
 		t.Fatal("cannot reveal fixture key", err)
 	}
-	if value, err := readAPIKey(resources, strings.Repeat("b", 32)); err == nil || value != "" {
+	if value, err := (&Storage{}).RevealAPIKey(strings.Repeat("b", 32)); err == nil || value != "" {
 		t.Fatal("stale revision accepted")
 	}
 }

@@ -15,7 +15,7 @@ import zipfile
 sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
-from package_resources import ROOT, CATALOG_COMMIT, CATALOG_HASHES, stage, catalog_snapshot, verify_nodes
+from package_resources import ROOT, CATALOG_COMMIT, CATALOG_HASHES, stage, catalog_snapshot, verify_nodes, node_pack
 DIST = ROOT / 'dist'
 CACHE = DIST / 'cache'
 APP = DIST / 'windows' / 'Codex PixFlow'
@@ -86,6 +86,9 @@ def desktop(app, snapshot, release):
     for mod, filename in [(pkg,'MyGo-LICENSE'), ('github.com/Microsoft/go-winio','go-winio-LICENSE')]:
         dep = subprocess.check_output(['go', 'list', '-m', '-f', '{{.Dir}}', mod], env=GO, cwd=native, text=True).strip()
         shutil.copyfile(Path(dep) / 'LICENSE', res / filename)
+    (res / 'bin').mkdir(exist_ok=True)
+    subprocess.run(['go', 'build', '-trimpath', '-ldflags', '-s -w', '-o', str(res / 'bin/pixflow.exe'), './cmd/pixflow'],
+                   env=GO, cwd=native, check=True)
     stage('windows', res)
     if release:
         (res / 'windows-release').write_text(WINREV + '\n', encoding='ascii')
@@ -101,20 +104,19 @@ def resources(res, snapshot, release):
     with tempfile.TemporaryDirectory() as work:
         os.environ['FLOW_DATA'] = work
         sys.path.insert(0, str(res))
-        from backend import catalog, node_library
-        version, definitions = node_library.bundle('pixflow-windows-1')
+        from backend import catalog
+        pack = node_pack(res, 'pixflow-windows-1')
+        version = pack['version']
         catalog_snapshot(res, snapshot)
         catalog.parse_workflows((snapshot / catalog.WORKFLOW_REMOTE).read_bytes())
         catalog.parse_style_gallery((snapshot / catalog.style_gallery.FILENAME).read_bytes())
-    pack = dict(channel='pixflow-windows-1', api=node_library.API, version=version,
-                source='export default ' + definitions)
     subprocess.run(['node', '--input-type=module', '--check'], input=pack['source'].encode(), check=True)
     nodes = snapshot / 'nodes-pixflow-windows-1.json'
     pub = res / 'native/update.pub'
     subprocess.run(['node', str(HERE / 'sign-nodes.cjs'), str(nodes), str(pub),
                     'release' if release else 'preview'],
                    input=json.dumps(pack).encode(), check=True)
-    verify_nodes(res, nodes, pack['channel'], version, definitions)
+    verify_nodes(res, nodes, pack['channel'], version, pack['source'])
     shutil.copyfile(nodes, res / nodes.name)
     public_name = 'windows.pub' if release else 'preview.pub'
     shutil.copyfile(pub, snapshot / public_name)

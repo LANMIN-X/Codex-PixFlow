@@ -5,7 +5,7 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
+	"imageflow/internal/agent"
 	"net"
 	"os"
 	"os/exec"
@@ -58,11 +58,11 @@ func platformCommand(resources string) *exec.Cmd {
 }
 
 func platformListener() (net.Listener, error) {
-	home, err := os.UserHomeDir()
+	path, err := agent.Address(candidate == "1")
 	if err != nil {
 		return nil, err
 	}
-	dir := filepath.Join(home, "Library", "Application Support", desktopProfile(), "ipc")
+	dir := filepath.Dir(path)
 	if err = os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
@@ -73,7 +73,7 @@ func platformListener() (net.Listener, error) {
 	if !info.IsDir() || info.Mode().Perm()&0077 != 0 {
 		return nil, errors.New("MCP 通信目录需要仅当前用户可访问")
 	}
-	path := filepath.Join(dir, "app.sock")
+
 	// Only remove a stale socket. A busy HTTP port alone no longer identifies another instance.
 	if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSocket != 0 {
 		if conn, dialErr := net.DialTimeout("unix", path, time.Second); dialErr == nil {
@@ -138,12 +138,10 @@ func (b *Bridge) Uninstall() error {
 }
 
 func (b *Bridge) runAgent(action string) error {
-	path, err := b.Command()
+	exe, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	if out, err := exec.Command(path, action).CombinedOutput(); err != nil {
-		return fmt.Errorf("%w %s", err, out)
-	}
-	return nil
+	_, err = agent.Manage(resourcesFor(exe), action == "install-agent")
+	return err
 }

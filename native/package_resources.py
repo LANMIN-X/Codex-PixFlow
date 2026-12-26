@@ -75,13 +75,22 @@ def catalog_snapshot(resources, snapshot):
 def verify_nodes(resources, nodes, channel, version, source):
     subprocess.run(['node', str(ROOT / 'native/verify-nodes.cjs'), str(nodes),
                     str(resources / 'native/update.pub'), channel, version],
-                   input=('export default ' + source).encode(), check=True)
+                   input=source.encode(), check=True)
 
 
-def mac_nodes(node_library, snapshot, resources):
+def node_pack(resources, channel):
+    # Run the host tool even when cross-compiling the Windows package.
+    env = dict(os.environ, GOTOOLCHAIN='go1.27.5', GOSUMDB='sum.golang.org')
+    for key in ('GOOS', 'GOARCH'):
+        env.pop(key, None)
+    return json.loads(subprocess.check_output(
+        ['go', 'run', './cmd/nodebundle', str(resources.resolve()), channel], cwd=ROOT/'native', env=env))
+
+
+def mac_nodes(snapshot, resources):
     channel = 'pixflow-3'
-    version, definitions = node_library.bundle(channel)
-    source = 'export default ' + definitions
+    pack = node_pack(resources, channel)
+    version, source = pack['version'], pack['source']
     nodes = snapshot / f'nodes-{channel}.json'
     baseline = ROOT / 'native/resources' / nodes.name
     old = json.loads(baseline.read_bytes())
@@ -91,31 +100,26 @@ def mac_nodes(node_library, snapshot, resources):
         if tuple(map(int, version.split('.'))) <= tuple(map(int, old['version'].split('.'))):
             raise ValueError('节点库版本回退')
         subprocess.run(['node', '--input-type=module', '--check'], input=source.encode(), check=True)
-        message = f'Codex PixFlow nodes\n{channel}\n{node_library.API}\n{version}\n{source}'
+        message = f"Codex PixFlow nodes\n{channel}\n{pack['api']}\n{version}\n{source}"
         signature = subprocess.check_output(['swift', 'release.swift', 'nodes'], cwd=ROOT/'native',
                                             input=message.encode()).decode().strip()
-        pack = dict(version=version, api=node_library.API, channel=channel, source=source, signature=signature)
+        pack['signature'] = signature
         nodes.write_text(json.dumps(pack, ensure_ascii=False) + '\n', encoding='utf-8')
-    verify_nodes(resources, nodes, channel, version, definitions)
+    verify_nodes(resources, nodes, channel, version, source)
     return nodes, version
 
 
 def mac_snapshot(resources):
-    import tempfile
     snapshot = ROOT / 'dist/mac-resources'
     catalog_snapshot(resources, snapshot)
-    with tempfile.TemporaryDirectory() as tmp:
-        os.environ['FLOW_DATA'] = tmp
-        sys.path.insert(0, str(resources.resolve()))
-        from backend import node_library
-        channel = 'pixflow-3'
-        nodes, version = mac_nodes(node_library, snapshot, resources)
-        shutil.copyfile(nodes, resources / nodes.name)
-        metadata = dict(sourceCommit=git('rev-parse','HEAD'), resourcesCommit=CATALOG_COMMIT,
-                        nodeChannel=channel, nodeVersion=version, sha256={**CATALOG_HASHES,
-                        nodes.name: hashlib.sha256(nodes.read_bytes()).hexdigest()})
-        (resources / 'resources-lock.json').write_text(json.dumps(metadata, indent=2) + '\n')
-        shutil.copyfile(resources / 'resources-lock.json', snapshot / 'resources-lock.json')
+    channel = 'pixflow-3'
+    nodes, version = mac_nodes(snapshot, resources)
+    shutil.copyfile(nodes, resources / nodes.name)
+    metadata = dict(sourceCommit=git('rev-parse','HEAD'), resourcesCommit=CATALOG_COMMIT,
+                    nodeChannel=channel, nodeVersion=version, sha256={**CATALOG_HASHES,
+                    nodes.name: hashlib.sha256(nodes.read_bytes()).hexdigest()})
+    (resources / 'resources-lock.json').write_text(json.dumps(metadata, indent=2) + '\n')
+    shutil.copyfile(resources / 'resources-lock.json', snapshot / 'resources-lock.json')
 
 
 def verify(mac, archive):

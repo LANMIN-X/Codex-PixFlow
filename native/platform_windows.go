@@ -3,10 +3,9 @@
 package main
 
 import (
-	"crypto/sha256"
 	_ "embed"
 	"encoding/base64"
-	"fmt"
+	"imageflow/internal/agent"
 	"net"
 	"os"
 	"os/exec"
@@ -39,15 +38,10 @@ func platformListener() (net.Listener, error) {
 	if err != nil {
 		return nil, err
 	}
-	home, err := os.UserHomeDir()
+	name, err := agent.Address(candidate == "1")
 	if err != nil {
 		return nil, err
 	}
-	// Match the adapter's stable per-profile name. Only this SID can open the local pipe.
-	if candidate == "1" {
-		home += "-runtime-candidate"
-	}
-	name := fmt.Sprintf(`\\.\pipe\PixFlow-%x`, sha256.Sum256([]byte(home)))
 	return winio.ListenPipe(name, &winio.PipeConfig{SecurityDescriptor: "D:P(A;;GA;;;" + u.Uid + ")"})
 }
 

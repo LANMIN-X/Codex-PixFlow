@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"imageflow/internal/desktop"
 	"log"
 	"net"
 	"net/http"
@@ -15,14 +16,15 @@ import (
 	"time"
 )
 
-// Keep the WebView listener alive even while Python is restarting. The service
-// gets its own OS-assigned loopback port and reports it through the child pipe.
+// The WebView and native routes stay live across generation worker restarts.
 type desktopEndpoint struct {
-	listener net.Listener
-	server   *http.Server
-	target   atomic.Pointer[url.URL]
-	previous []string
-	changed  bool
+	local       desktop.Service
+	startWorker func()
+	listener    net.Listener
+	server      *http.Server
+	target      atomic.Pointer[url.URL]
+	previous    []string
+	changed     bool
 }
 
 func portFile() string {
@@ -124,18 +126,31 @@ func serviceURL(line string) (*url.URL, error) {
 
 var localTransport = &http.Transport{Proxy: nil, DisableCompression: true, DisableKeepAlives: true}
 
+func workerUnavailable(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusServiceUnavailable)
+	fmt.Fprint(w, `{"error":"生成服务暂不可用，请检查应用完整性后重启。工作流仍可编辑和导出。"}`)
+}
+
 func (e *desktopEndpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	host := e.listener.Addr().String()
 	if r.Host != host || (r.Method == "POST" && r.Header.Get("Origin") != "http://"+host) {
 		http.Error(w, "Forbidden", http.StatusForbidden)
 		return
 	}
-	target := e.target.Load()
-	if target == nil {
-		http.Error(w, "服务正在启动", http.StatusServiceUnavailable)
+	if e.local.Root != "" && e.local.Handle(w, r) {
 		return
 	}
-	proxy := httputil.ReverseProxy{Transport: localTransport, FlushInterval: -1, Rewrite: func(p *httputil.ProxyRequest) {
+	if e.startWorker != nil && e.target.Load() == nil {
+		e.startWorker()
+	}
+	target := e.target.Load()
+	if target == nil {
+		workerUnavailable(w)
+		return
+	}
+	proxy := httputil.ReverseProxy{Transport: localTransport, FlushInterval: -1, ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) { workerUnavailable(w) }, Rewrite: func(p *httputil.ProxyRequest) {
 		p.Out.URL.Scheme = target.Scheme
 		p.Out.URL.Host = target.Host
 		p.Out.Host = target.Host

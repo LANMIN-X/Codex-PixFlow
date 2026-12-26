@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 
+	"imageflow/internal/desktop"
+
 	"github.com/egoist/mygo"
 	_ "github.com/egoist/mygo/locales/zh-Hans"
 )
@@ -151,28 +153,7 @@ func (s *Storage) RestartPython() error {
 
 // Reveal only the active revision to the trusted desktop WebView. Never put
 // the credential in process arguments, HTTP responses or diagnostic output.
-func (*Storage) RevealAPIKey(revision string) (string, error) {
-	exe, err := os.Executable()
-	if err != nil {
-		return "", err
-	}
-	return readAPIKey(resourcesFor(exe), revision)
-}
-
-func readAPIKey(resources, revision string) (string, error) {
-	cmd := platformCommand(resources)
-	if len(revision) != 32 || strings.ContainsAny(revision, "\r\n") || cmd.Args[len(cmd.Args)-1] != "launch" {
-		return "", fmt.Errorf("当前配置不可查看")
-	}
-	cmd.Args[len(cmd.Args)-1] = "reveal-key"
-	cmd.Dir = resources
-	cmd.Stdin = strings.NewReader(revision + "\n")
-	out, err := cmd.Output()
-	if err != nil || len(out) == 0 || len(out) > 512 {
-		return "", fmt.Errorf("无法查看 Key，请重新打开模型面板")
-	}
-	return string(out), nil
-}
+func (*Storage) RevealAPIKey(revision string) (string, error) { return desktop.RevealKey(revision) }
 
 func (*Storage) ChooseFolder() (string, error) {
 	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
@@ -327,7 +308,21 @@ func main() {
 			mygo.App.Quit()
 			return
 		}
+		exe, err := os.Executable()
+		if err != nil {
+			endpoint.listener.Close()
+			mygo.Dialog.Error("无法定位应用资源", err.Error())
+			mygo.App.Quit()
+			return
+		}
+		endpoint.local.Root = resourcesFor(exe)
 		storage.endpoint = endpoint
+		// Only unmigrated requests need the legacy generation worker.
+		endpoint.startWorker = sync.OnceFunc(func() {
+			if err := storage.RestartPython(); err != nil {
+				log.Print("无法启动生成服务：", err)
+			}
+		})
 		origin := "http://" + endpoint.listener.Addr().String()
 		go endpoint.serve()
 		mygo.App.OnQuit(func() { endpoint.server.Close(); storage.close() })
@@ -345,26 +340,20 @@ func main() {
 		setupTray(w, alerts)
 		w.Page().LoadHTML(strings.NewReplacer("{{mark}}", mark, "{{wordmark}}", wordmark).Replace(startupHTML), "")
 		go func() {
-			err := storage.RestartPython()
-			if err == nil {
-				if err := endpoint.remember(path); err != nil {
-					log.Print("无法保存本地端口：", err)
-				}
-				listener, listenErr := bridge.listen(w)
-				if listenErr != nil {
-					mygo.RunOnMain(func() { mygo.Dialog.Error("无法启动本机 MCP", listenErr.Error()) })
-				} else {
-					mygo.App.OnQuit(func() { listener.Close() })
-				}
+			if err := endpoint.remember(path); err != nil {
+				log.Print("无法保存本地端口：", err)
+			}
+			listener, listenErr := bridge.listen(w)
+			if listenErr != nil {
+				mygo.RunOnMain(func() { mygo.Dialog.Error("无法启动本机 MCP", listenErr.Error()) })
+			} else {
+				mygo.App.OnQuit(func() { listener.Close() })
 			}
 			mygo.RunOnMain(func() {
 				if w.IsDestroyed() {
 					return
 				}
-				if err == nil {
-					err = w.Page().LoadURL(origin + "/")
-				}
-				if err != nil {
+				if err := w.Page().LoadURL(origin + "/"); err != nil {
 					mygo.Dialog.Error("Codex PixFlow 启动失败", err.Error())
 					mygo.App.Quit()
 				}
