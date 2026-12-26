@@ -168,3 +168,21 @@ func insertProfile(data, profile []byte) []byte {
 	binary.LittleEndian.PutUint32(out[4:], uint32(len(out)-8))
 	return out
 }
+func Orientation(data []byte, format string) int {
+	if len(data) < 12 {
+		return 1
+	}
+	return inspect(data, format).orientation
+}
+func ICC(data []byte, format string) []byte {
+	if len(data) < 12 {
+		return nil
+	}
+	return inspect(data, format).profile
+}
+func AttachICC(webp, profile []byte) []byte {
+	if len(webp) < 30 || string(webp[12:16]) != "VP8X" || len(profile) == 0 {
+		return webp
+	}
+	return insertProfile(webp, profile)
+}

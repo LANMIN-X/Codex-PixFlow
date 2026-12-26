@@ -10,7 +10,9 @@ vol="Codex PixFlow"
 app="$vol.app"
 mount="/Volumes/$vol"
 [[ ! -e "$mount" ]] || { echo "请先推出 $mount"; exit 1; }
-work=$(mktemp -d)
+mkdir -p "$PWD/dist/qa/packaging"
+work=$(mktemp -d "$PWD/dist/qa/packaging/dmg.XXXXXX")
+export TMPDIR="$work" TMP="$work" TEMP="$work"
 device=
 cleanup() {
     if [[ -n "$device" ]]; then hdiutil detach "$device" -quiet || true; fi

@@ -14,8 +14,6 @@ import (
 	"imageflow/internal/agent"
 )
 
-type Service struct{ Root string }
-
 var examples = regexp.MustCompile(`^/example-inputs/[a-z-]+\.(jpg|png|gif)$`)
 var contentTypes = map[string]string{".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".gif": "image/gif"}
 
@@ -25,7 +23,7 @@ func asset(path string) string {
 		return "frontend/index.html"
 	case "/native/brand/mark.svg", "/native/brand/wordmark.svg":
 		return path[1:]
-	case "/index.html", "/platform.js", "/app.js", "/actions.js", "/settings.js", "/style.css", "/catalog.js", "/templates.js", "/libraries.js", "/python-env.js", "/node-library.js", "/studio.js", "/studio.css", "/psd.js", "/sample.png", "/vendor/basecoat.min.css", "/vendor/basecoat.min.js", "/vendor/basecoat-select.min.js", "/vendor/psd-writer.js":
+	case "/index.html", "/platform.js", "/app.js", "/actions.js", "/settings.js", "/style.css", "/catalog.js", "/templates.js", "/libraries.js", "/node-library.js", "/studio.js", "/studio.css", "/psd.js", "/sample.png", "/vendor/basecoat.min.css", "/vendor/basecoat.min.js", "/vendor/basecoat-select.min.js", "/vendor/psd-writer.js":
 		return "frontend" + path
 	}
 	if examples.MatchString(path) {
@@ -47,7 +45,7 @@ func reply(w http.ResponseWriter, code int, data any) {
 func fail(w http.ResponseWriter, code int, message string) {
 	reply(w, code, map[string]string{"error": message})
 }
-func (s Service) file(w http.ResponseWriter, r *http.Request, name string) {
+func (s *Service) file(w http.ResponseWriter, r *http.Request, name string) {
 	headers(w)
 	f, err := os.OpenInRoot(s.Root, name)
 	if err != nil {
@@ -81,10 +79,13 @@ func body(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, bool) {
 	return data, true
 }
 
-// The caller enforces Host and Origin before dispatch. Only routes still owned
-// by the generation service may pass through without writing a response.
-func (s Service) Handle(w http.ResponseWriter, r *http.Request) bool {
+// The desktop listener checks Host and Origin before dispatch.
+func (s *Service) Handle(w http.ResponseWriter, r *http.Request) bool {
+	headers(w)
 	path := r.URL.Path
+	if s.engine != nil && s.route(w, r) {
+		return true
+	}
 	if path == "/favicon.ico" {
 		headers(w)
 		http.NotFound(w, r)

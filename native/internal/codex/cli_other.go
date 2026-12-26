@@ -5,6 +5,7 @@ package codex
 import (
 	"os"
 	"os/exec"
+	"syscall"
 )
 
 func platform(cmd *exec.Cmd) {}
@@ -15,4 +16,9 @@ func candidates(dir string) ([]string, error) {
 		paths = append(paths, bundled)
 	}
 	return paths, nil
+}
+
+func isolate(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 }

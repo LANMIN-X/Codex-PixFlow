@@ -6,25 +6,19 @@ import (
 	"log"
 	"net"
 	"net/http"
-	"net/http/httputil"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"time"
 )
 
-// The WebView and native routes stay live across generation worker restarts.
 type desktopEndpoint struct {
-	local       desktop.Service
-	startWorker func()
-	listener    net.Listener
-	server      *http.Server
-	target      atomic.Pointer[url.URL]
-	previous    []string
-	changed     bool
+	local    *desktop.Service
+	listener net.Listener
+	server   *http.Server
+	previous []string
+	changed  bool
 }
 
 func portFile() string {
@@ -114,51 +108,15 @@ func (e *desktopEndpoint) serve() {
 	}
 }
 
-func serviceURL(line string) (*url.URL, error) {
-	raw := strings.TrimRight(line, "\r\n")
-	const prefix = "http://127.0.0.1:"
-	p, err := strconv.ParseUint(strings.TrimPrefix(raw, prefix), 10, 16)
-	if err != nil || p == 0 || raw != prefix+strconv.Itoa(int(p)) {
-		return nil, fmt.Errorf("本地服务未返回有效的回环地址")
-	}
-	return url.Parse(raw)
-}
-
-var localTransport = &http.Transport{Proxy: nil, DisableCompression: true, DisableKeepAlives: true}
-
-func workerUnavailable(w http.ResponseWriter) {
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(http.StatusServiceUnavailable)
-	fmt.Fprint(w, `{"error":"生成服务暂不可用，请检查应用完整性后重启。工作流仍可编辑和导出。"}`)
-}
-
 func (e *desktopEndpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	host := e.listener.Addr().String()
 	if r.Host != host || (r.Method == "POST" && r.Header.Get("Origin") != "http://"+host) {
 		http.Error(w, "Forbidden", http.StatusForbidden)
 		return
 	}
-	if e.local.Root != "" && e.local.Handle(w, r) {
-		return
+	if e.local == nil || !e.local.Handle(w, r) {
+		http.NotFound(w, r)
 	}
-	if e.startWorker != nil && e.target.Load() == nil {
-		e.startWorker()
-	}
-	target := e.target.Load()
-	if target == nil {
-		workerUnavailable(w)
-		return
-	}
-	proxy := httputil.ReverseProxy{Transport: localTransport, FlushInterval: -1, ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) { workerUnavailable(w) }, Rewrite: func(p *httputil.ProxyRequest) {
-		p.Out.URL.Scheme = target.Scheme
-		p.Out.URL.Host = target.Host
-		p.Out.Host = target.Host
-		if p.In.Method == "POST" {
-			p.Out.Header.Set("Origin", target.String())
-		}
-	}}
-	proxy.ServeHTTP(w, r)
 }
 
 // Only expose the recovery action after a conflict, never an arbitrary host or port.

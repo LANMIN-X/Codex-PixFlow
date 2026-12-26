@@ -23,3 +23,4 @@ func openDirectory(path string) error {
 	return exec.CommandContext(ctx, "/usr/bin/open", "-b", "com.apple.finder", path).Run()
 }
 func privateData(data []byte) ([]byte, error) { return data, nil }
+func protect(data []byte) ([]byte, error)     { return data, nil }

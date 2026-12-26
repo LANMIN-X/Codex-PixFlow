@@ -1,12 +1,9 @@
 package main
 
 import (
-	"bufio"
 	_ "embed"
-	"fmt"
 	"log"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -46,70 +43,6 @@ func init() {
 	}
 }
 
-// Both WebViews launch the same server and keep its origin stable across restarts.
-func serviceCommand(resources, port string) *exec.Cmd {
-	cmd := platformCommand(resources)
-	cmd.Dir = resources
-	cmd.Env = append(cmd.Env, "PORT="+port)
-	return cmd
-}
-
-func privatePythonEnv() []string {
-	var env []string
-	for _, item := range os.Environ() {
-		if !strings.HasPrefix(strings.ToUpper(item), "PYTHON") {
-			env = append(env, item)
-		}
-	}
-	return env
-}
-
-func startService(endpoint *desktopEndpoint) (func(), error) {
-	exe, err := os.Executable()
-	if err != nil {
-		return nil, err
-	}
-	return launchService(endpoint, resourcesFor(exe))
-}
-
-func launchService(endpoint *desktopEndpoint, resources string) (func(), error) {
-	cmd := serviceCommand(resources, "0")
-	cmd.Stderr = os.Stderr
-	input, err := cmd.StdinPipe()
-	if err != nil {
-		return nil, err
-	}
-	output, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, err
-	}
-	if err = cmd.Start(); err != nil {
-		return nil, err
-	}
-	stop := func() {
-		input.Close()
-		if err := cmd.Wait(); err != nil {
-			log.Print(err)
-		}
-	}
-	line, err := bufio.NewReader(output).ReadString('\n')
-	target, parseErr := serviceURL(line)
-	if err != nil || parseErr != nil {
-		stop()
-		return nil, fmt.Errorf("本地服务启动失败，请检查 Python 运行环境和应用完整性")
-	}
-	endpoint.target.Store(target)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		if err := cmd.Wait(); err != nil {
-			log.Print(err)
-		}
-		endpoint.target.CompareAndSwap(target, nil)
-	}()
-	return func() { endpoint.target.CompareAndSwap(target, nil); input.Close(); <-done }, nil
-}
-
 //go:embed startup.html
 var startupHTML string
 
@@ -122,33 +55,6 @@ var wordmark string
 type Storage struct {
 	endpoint *desktopEndpoint
 	mu       sync.Mutex
-	stop     func()
-	closed   bool
-}
-
-func (s *Storage) close() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.closed = true
-	if s.stop != nil {
-		s.stop()
-		s.stop = nil
-	}
-}
-
-// Restart only the local service. Keep the window, drafts and profile intact.
-func (s *Storage) RestartPython() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
-		return fmt.Errorf("应用正在退出")
-	}
-	if s.stop != nil {
-		s.stop()
-	}
-	var err error
-	s.stop, err = startService(s.endpoint)
-	return err
 }
 
 // Reveal only the active revision to the trusted desktop WebView. Never put
@@ -315,17 +221,17 @@ func main() {
 			mygo.App.Quit()
 			return
 		}
-		endpoint.local.Root = resourcesFor(exe)
+		endpoint.local, err = desktop.New(resourcesFor(exe))
+		if err != nil {
+			endpoint.listener.Close()
+			mygo.Dialog.Error("无法启动工作区", err.Error())
+			mygo.App.Quit()
+			return
+		}
 		storage.endpoint = endpoint
-		// Only unmigrated requests need the legacy generation worker.
-		endpoint.startWorker = sync.OnceFunc(func() {
-			if err := storage.RestartPython(); err != nil {
-				log.Print("无法启动生成服务：", err)
-			}
-		})
 		origin := "http://" + endpoint.listener.Addr().String()
 		go endpoint.serve()
-		mygo.App.OnQuit(func() { endpoint.server.Close(); storage.close() })
+		mygo.App.OnQuit(func() { endpoint.server.Close(); endpoint.local.Close() })
 		opts := mygo.WindowOptions{
 			Title:    "Codex PixFlow",
 			MinWidth: 920, MinHeight: 620,

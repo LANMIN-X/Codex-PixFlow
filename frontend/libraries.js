@@ -1,5 +1,10 @@
 let librariesReady=false,starterTab,libraryCheck
 
+function serviceError(data,status,fallback='服务异常'){
+ if(data.code==='depth-model-required')ensureDepthModel().catch(err=>toast(err.message))
+ return Object.assign(Error(data.error||fallback),{status,code:data.code})
+}
+
 function hasLibraryUpdate(){return !!(nodeUpdate||catalogUpdate||workflowUpdate)}
 
 function missingLibraries(){
@@ -115,13 +120,8 @@ async function installLibrary(name,id,progress){
 
 async function ensureDepthModel(){
  const info=await api('libraries/size',{name:'depth'})
- if(!info.available)await requireImageEnvironment()
  if(!info.available)throw Error('桌面版深度组件缺失，请检查安装包是否完整')
  if(info.cached)return true
- if(windowsDesktop){
-  openPythonEnvironment()
-  throw Error('请在「Python 环境」中补齐画质重建组件。')
- }
  return showLibraries(info)
 }
 
@@ -206,8 +206,8 @@ function showLibraries(depth=null){
   item('catalog','风格预设','style',catalogUpdate?'提示词和预览图可热更新':missingImages?'待补齐 '+missingImages+' 张预览图':presets.length?presets.length+' 项预设与案例':'提示词、案例和预览图'),
   item('workflows','工作流库','nodes',workflowUpdate?'可热更新，无需重启':templates.length?templates.length+' 个工作流模板':'可直接使用的工作流模板'),
  ]
- const model=windowsDesktop&&!depth?null:item('depth','深度模型','layers','')
- if(model)items.push(model)
+ const model=item('depth','深度模型','layers','')
+ items.push(model)
  // First launch can display the local list before the online check returns.
  if(libraryCheck&&!depth)libraryCheck.then(()=>{
   if(!d.open||phase!=='ready')return
@@ -225,7 +225,7 @@ function showLibraries(depth=null){
   const ready=phase==='ready',busy=phase==='running'||phase==='paused'
   const chosen=selected()
   const viewing=ready&&!pending.length&&!chosen.length
-  const installed=viewing&&(!model||model.cached)
+  const installed=viewing&&model.cached
   const bytes=chosen.reduce((sum,i)=>sum+i.bytes,0)
   const done=chosen.reduce((sum,i)=>sum+i.done,0)
   const known=chosen.every(i=>i.bytes>0)
@@ -239,8 +239,7 @@ function showLibraries(depth=null){
    error:depth?['深度模型未就绪','重试','取消']:['部分资源未更新','重试失败项','稍后更新']
   }
   const [heading,action,secondary]=labels[phase]
-  title.dataset.resourcesTitle=heading
-  title.textContent=d.classList.contains('python-open')?'管理内置库':heading
+  title.textContent=heading
   main.textContent=action
   later.textContent=secondary
   later.hidden=!secondary
@@ -252,7 +251,7 @@ function showLibraries(depth=null){
    stopping?'正在取消…':ready?(hasLibraryUpdate()?'更新后立即生效，已打开的画布保持不变。':missingImages?'补齐预览图后，离线也能浏览风格库。':!catalogVersion?'下载后可使用风格词和原图封面。':'选择要更新的资源，完成后将自动缓存。'):
    phase==='done'?'已将所选资源保存到本机。':phase==='paused'?'下载已暂停，可随时继续。':
    phase==='error'?items.filter(i=>i.error).map(i=>i.label+'更新失败，'+i.error).join('。'):
-   transfer?.finishing?(transfer.name==='depth'?'正在编译深度模型…':'正在校验'+transfer.label+'…'):'正在下载所选资源，完成后将自动缓存。'
+   transfer?.finishing?(transfer.name==='depth'&&!windowsDesktop?'正在编译深度模型…':'正在校验'+transfer.label+'…'):'正在下载所选资源，完成后将自动缓存。'
   find('.setup-stats').hidden=viewing||ready&&!!depth
   const hideSelection=!!depth||!ready||installed
   d.classList.toggle('updating',hideSelection)
@@ -350,9 +349,6 @@ function showLibraries(depth=null){
  later.onclick=()=>transfer?control('cancel'):d.close()
  close.onclick=()=>d.close()
  main.onclick=async()=>{
-  if(!transfer&&phase!=='done'&&selected().some(i=>i.name==='catalog')){
-   try{await requireImageEnvironment()}catch(e){sub.textContent=e.message;return}
-  }
   if(phase==='done'||!selected().length)d.close()
   else if(transfer)control(phase==='paused'?'resume':'pause')
   else runUpdate()
@@ -360,7 +356,6 @@ function showLibraries(depth=null){
  d.oncancel=e=>{if(transfer)e.preventDefault()}
  render()
  d.showModal()
- if(!depth)mountPythonEnvironment(d)
  return new Promise(resolve=>{
   d.onclose=()=>{
    d.remove()

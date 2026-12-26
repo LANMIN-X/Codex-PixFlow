@@ -871,7 +871,7 @@ function syncGifControls(){
   el.dataset.placeholder='GIF 动图'
   option.textContent=available?'GIF 动图':'GIF 动图（需下载依赖）'
   const tip=el.closest('.body').querySelector('.gif-tip')
-  if(tip)tip.textContent=config.accessMode!=='api'&&get(el).gifMethod=='Codex 直出'?'实验功能 · 需服务端支持 GIF 直出':localGifAvailable?'一次生成分帧图，本地合成循环动图。':'本地合成需要图像组件，请到「管理内置库 → Python 环境」配置。'
+  if(tip)tip.textContent=config.accessMode!=='api'&&get(el).gifMethod=='Codex 直出'?'实验功能 · 需服务端支持 GIF 直出':'一次生成分帧图，本地合成循环动图。'
  }
 }
 function syncPreviewImages(graph,changed){
@@ -2390,7 +2390,6 @@ main.onchange=e=>{
  if(key&&e.target.matches('.select')){log();main.oninput(e)}
  if((key==='outputType'||key==='gifMethod')&&!localGifAvailable){
   const n=get(e.target)
-  if(n.outputType==='GIF 动图'&&(config.accessMode==='api'||n.gifMethod==='本地合成'))requireImageEnvironment().catch(err=>toast(err.message))
  }
  if(key=='gifMethod')return syncGifControls()
  if(!['format','ratio','uiRatio','outputType','uiCopy','uiPlatform','role'].includes(key))return
@@ -3760,7 +3759,7 @@ function connection(label,online,description,info){
   else $('.model-settings').replaceChildren()
  }
 }
-// One progress track for quotas, library transfers and the Python installer.
+// One progress track for quotas, library transfers and model downloads.
 // An unknown total is distinct from a known transfer at zero.
 function progressMarkup(label,value=null){
  const percent=value==null?null:Math.max(0,Math.min(100,Number(value)||0))
@@ -4359,15 +4358,6 @@ function retryPlan(saved,live){
   return next
  })
 }
-async function checkTaskEnvironment(pending,useApi){
- const features=[]
- // Old nativePaste flags are ignored for new requests. Restored checkpoints use their saved algorithm.
- if(pending.some(t=>t.resolution))features.push('v7')
- if(pending.some(t=>t.rebuild))features.push('depth')
- if(features.length||pending.some(t=>t.uiExact||t.uiPlan||t.uiLayout||t.uiSource||t.localGif||
-    (useApi&&t.gif)||t.targetRatio||t.outputSize||(!t.gif&&t.ratioFrom!=null)))
-  await requireImageEnvironment(features)
-}
 
 async function run({target,resume=false,recovery=null,owner=active,prepared=null}={}){
  if(runningTab){show('queue');return}
@@ -4469,7 +4459,6 @@ async function run({target,resume=false,recovery=null,owner=active,prepared=null
    update('检查连接')
    const detail=pending.find(task=>task.resolution)
    if(useApi&&detail)throw Object.assign(Error('「重构分辨率」仅支持 Codex 接入。未提交任务。'),{nodeId:detail.id})
-   await checkTaskEnvironment(pending,useApi)
    const connected=pending.filter(task=>!task.uiPlan)
    const imageTasks=connected.filter(task=>!task.uiExact)
    const imageCalls=imageTasks.reduce((count,task)=>count+(task.resolution?.tiles||1),0)
@@ -4496,8 +4485,7 @@ async function run({target,resume=false,recovery=null,owner=active,prepared=null
    if(reviews&&!contentReviewAvailable)throw Error('当前服务不支持内容检查，请完全退出后打开最新版 PixFlow')
    if(!useApi&&!uiLayoutAvailable&&pending.some(t=>t.uiSource))throw Error('当前服务不支持 UI 规划，请完全退出后打开最新版 PixFlow')
    const unavailable=pending.find(task=>task.gif&&!(useApi||task.localGif?localGifAvailable:gifAvailable))
-   if(unavailable&&(useApi||unavailable.localGif))await requireImageEnvironment()
-   else if(unavailable)throw Object.assign(Error('当前 CLI 不支持 GIF 直出，请选择本地合成'),{nodeId:unavailable.id})
+   if(unavailable)throw Object.assign(Error('当前 CLI 不支持 GIF 直出，请选择本地合成'),{nodeId:unavailable.id})
    if(stop)return
    if(overwrite&&!await ask('重新生成会覆盖已编辑的预览。只想使用编辑数据时，请在下游 ImageGen 点击生成。','覆盖预览'))return
    if(useApi&&connected.length){
@@ -4586,7 +4574,6 @@ async function run({target,resume=false,recovery=null,owner=active,prepared=null
     update('恢复任务')
    }else{
     if(recovery){
-     await checkTaskEnvironment([task],useApi)
      if(task.rebuild==='depthImage'&&!await ensureDepthModel())return
     }
     if(!await resolveTaskRatio(graph,task,results,ratios))throw Error('比例来源尚无可用图片，请检查上游输出')
@@ -5355,7 +5342,6 @@ async function resumeResolution(id,button,origin=null){
     return toast('原位重制仅支持 Codex，请切回 Codex 后继续。未提交任务。')
    if(origin&&!await nodeResolutionResumeBinding(latest,origin))
     return toast('原图或生成设置已变化。仍可在任务队列用原设置继续。')
-   await requireImageEnvironment(latest.resolutionResumeV7?['v7']:[])
    const message=(changed?'进度已更新，上一份确认未提交。':'')+resolutionResumeMessage(plan)
    if(!await ask(message,'重试并继续'))return
    const canvas=origin?await nodeResolutionResumeBinding(latest,origin):await prepareResolutionCanvas(latest)
@@ -5588,7 +5574,7 @@ async function changeVersion(action){
    updateBusy=windowsDesktop?'正在打开安装程序…':'正在重启…'
    renderUpdateButton()
    const pending=await api('jobs')
-   if(runningTab||descriptionRuns.size||assisting||(windowsDesktop&&(installingLibrary||$('#library-setup')||(await api('python/status')).phase==='working'))||pending.some(j=>['waiting','running'].includes(j.state))){
+   if(runningTab||descriptionRuns.size||assisting||(windowsDesktop&&(installingLibrary||$('#library-setup')))||pending.some(j=>['waiting','running'].includes(j.state))){
     updateMessage=windowsDesktop?'请先等待任务完成并关闭内置库窗口。':'还有任务运行中，请在完成后重启。'
     return
    }

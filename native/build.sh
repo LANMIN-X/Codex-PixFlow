@@ -1,14 +1,17 @@
 #!/bin/bash
 set -eu
 cd "$(dirname "$0")"
-mkdir -p ../dist
-work=$(mktemp -d ../dist/.mac-build.XXXXXX)
+mkdir -p ../dist/qa/packaging
+work=$(mktemp -d ../dist/qa/packaging/mac-build.XXXXXX)
+export TMPDIR="$PWD/$work" TMP="$PWD/$work" TEMP="$PWD/$work" FLOW_DATA="$PWD/$work/data"
 trap 'rm -rf "$work"' EXIT
 app="$work/Codex PixFlow.app"
 out="$app/Contents"
 res="$out/Resources"
 mkdir -p "$res" "$out/MacOS"
-swiftc -O depth/main.swift -o "$out/MacOS/PixDepth"
+# Swift's driver can trap if TMPDIR is an absolute path containing non-ASCII.
+# Keep the same private staging directory, relative only for the Swift process.
+TMPDIR="$work" swiftc -O depth/main.swift -o "$out/MacOS/PixDepth"
 codesign --force --sign - "$out/MacOS/PixDepth"
 rm -rf "$res/Depth.mlmodelc"
 export GOTOOLCHAIN=go1.27.5 GOSUMDB=sum.golang.org
@@ -22,7 +25,6 @@ mygo=github.com/egoist/mygo
 flags="-s -w -X $mygo.production=1 -X $mygo.packageIdentifier=$identifier -X $mygo.packageVersion=$version"
 if [[ ${PIXF_CANDIDATE:-0} == 1 ]]; then flags+=" -X main.candidate=1"; fi
 if [ "$(go env GOARCH)" = arm64 ]; then
-    bash package-python.sh "$res/runtime" "../dist/.python-downloads"
     feed=https://github.com/LANMIN-X/Codex-PixFlow/releases/latest/download/update-darwin-arm64.json
     if [[ ${PIXF_CANDIDATE:-0} != 1 ]]; then
         flags+=" -X $mygo.packageUpdateFeed=$feed -X $mygo.packageUpdateKey=$(cat update.pub)"
@@ -32,7 +34,7 @@ go build -tags mygo_updates -ldflags "$flags" -trimpath -o "$out/MacOS/ImageFlow
 mkdir -p "$res/bin"
 go build -trimpath -ldflags "-s -w" -o "$res/bin/pixflow" ./cmd/pixflow
 codesign --force --sign - "$res/bin/pixflow"
-python3 -B package_resources.py mac "$res"
+go run ./cmd/packageapp stage-mac "$res"
 # Use the system mask on recent macOS. Command Line Tools alone lack Icon Composer.
 actool="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}/usr/bin/actool"
 if [[ -n "${PIXF_RUNTIME_SEED_APP:-}" && -f "$PIXF_RUNTIME_SEED_APP/Contents/Resources/Assets.car" ]]; then
@@ -53,10 +55,7 @@ else
     rm -f "$res/Assets.car"
     cp ImageFlow.icns "$res/"
 fi
-clang -std=c11 -O3 -Wall -Wextra -Werror -fvisibility=hidden -mmacosx-version-min=13.0 \
-    -dynamiclib overlap/resolution-overlap.c -o "$res/backend/pixflow_resolution_overlap.dylib"
-codesign --force --sign - --timestamp=none "$res/backend/pixflow_resolution_overlap.dylib"
-cp -f "$(go env GOPATH)/pkg/mod/github.com/egoist/mygo@v1.0.0-beta.12/LICENSE" "$res/MyGo-LICENSE"
+cp -f "$(go list -m -f '{{.Dir}}' github.com/egoist/mygo)/LICENSE" "$res/MyGo-LICENSE"
 cat > "$out/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>

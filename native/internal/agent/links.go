@@ -33,16 +33,17 @@ func (l link) matches() bool {
 	if !filepath.IsAbs(target) {
 		target = filepath.Join(filepath.Dir(l.path), target)
 	}
-	if filepath.Clean(target) == filepath.Clean(l.target) {
-		return true
-	}
-	// Earlier macOS packages linked this launcher, which delegates to bin/pixflow.
-	root := filepath.Dir(filepath.Dir(l.target))
-	return runtime.GOOS == "darwin" && l.target == Command(root) && filepath.Clean(target) == filepath.Join(root, "backend", "pixflow_mcp.py") && existsLauncher(target)
+	return filepath.Clean(target) == filepath.Clean(l.target)
 }
-func existsLauncher(path string) bool {
-	f, err := os.Lstat(path)
-	return err == nil && f.Mode().IsRegular() && f.Mode().Perm()&0111 != 0
+
+// Repair only a broken symlink owned by this same app after an upgrade.
+func (l link) obsolete(root string) bool {
+	if runtime.GOOS != "darwin" || l.target != Command(root) {
+		return false
+	}
+	old := link{l.path, filepath.Join(root, "backend", "pixflow_mcp.py")}
+	_, err := os.Lstat(old.target)
+	return os.IsNotExist(err) && old.matches()
 }
 func ready(root string) bool {
 	cli, err := os.Stat(Command(root))
@@ -77,6 +78,7 @@ func Manage(root string, install bool) (map[string][]string, error) {
 		return nil, errors.New("未检测到可执行的 CLI 或完整技能文件")
 	}
 	var work []link
+	var legacy *link
 	var paths []string
 	for _, l := range ls {
 		paths = append(paths, l.path)
@@ -89,6 +91,12 @@ func Manage(root string, install bool) (map[string][]string, error) {
 		if !install {
 			return nil, fmt.Errorf("安装链接已变更，未卸载 %s", l.path)
 		}
+		if l.obsolete(root) {
+			old := link{l.path, filepath.Join(root, "backend", "pixflow_mcp.py")}
+			legacy = &old
+			work = append(work, l)
+			continue
+		}
 		if _, err := os.Lstat(l.path); !os.IsNotExist(err) {
 			return nil, fmt.Errorf("已有同名文件，未覆盖 %s", l.path)
 		}
@@ -97,6 +105,9 @@ func Manage(root string, install bool) (map[string][]string, error) {
 	for i, l := range work {
 		if install {
 			err = os.MkdirAll(filepath.Dir(l.path), 0755)
+			if err == nil && legacy != nil && l.path == legacy.path && legacy.matches() {
+				err = os.Remove(l.path)
+			}
 			if err == nil {
 				err = os.Symlink(l.target, l.path)
 			}
@@ -111,6 +122,11 @@ func Manage(root string, install bool) (map[string][]string, error) {
 					err = errors.Join(err, os.Symlink(prev.target, prev.path))
 				} else if prev.matches() {
 					err = errors.Join(err, os.Remove(prev.path))
+				}
+			}
+			if legacy != nil {
+				if _, stat := os.Lstat(legacy.path); os.IsNotExist(stat) {
+					err = errors.Join(err, os.Symlink(legacy.target, legacy.path))
 				}
 			}
 			return nil, err

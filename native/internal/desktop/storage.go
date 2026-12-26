@@ -67,20 +67,20 @@ func current(dir string) (location, error) {
 	return loc, nil
 }
 
-func setFolder(dir, folder string) (location, error) {
+func checkedFolder(folder string) (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return location{}, err
+		return "", err
 	}
 	if folder == "~" || strings.HasPrefix(folder, "~/") {
 		folder = filepath.Join(home, strings.TrimPrefix(folder[1:], "/"))
 	}
 	if !filepath.IsAbs(folder) {
-		return location{}, errors.New("请选择保存文件夹")
+		return "", errors.New("请选择保存文件夹")
 	}
 	folder, err = filepath.EvalSymlinks(folder)
 	if err != nil {
-		return location{}, errors.New("保存文件夹不可用，请重新选择")
+		return "", errors.New("保存文件夹不可用，请重新选择")
 	}
 	codex := os.Getenv("CODEX_HOME")
 	if codex == "" {
@@ -88,21 +88,28 @@ func setFolder(dir, folder string) (location, error) {
 	}
 	codex, err = filepath.Abs(codex)
 	if err != nil {
-		return location{}, err
+		return "", err
 	}
 	if resolved, e := filepath.EvalSymlinks(codex); e == nil {
 		codex = resolved
 	} else if !os.IsNotExist(e) {
-		return location{}, e
+		return "", e
 	}
 	if rel, e := filepath.Rel(codex, folder); e == nil && filepath.IsLocal(rel) {
-		return location{}, errors.New("请使用 Codex 目录以外的文件夹")
+		return "", errors.New("请使用 Codex 目录以外的文件夹")
 	}
 	f, err := os.CreateTemp(folder, ".pixflow-write-*")
 	if err != nil {
-		return location{}, errors.New("无法写入保存文件夹，请重新选择")
+		return "", errors.New("无法写入保存文件夹，请重新选择")
 	}
 	if err = errors.Join(f.Close(), os.Remove(f.Name())); err != nil {
+		return "", err
+	}
+	return folder, nil
+}
+func setFolder(dir, folder string) (location, error) {
+	folder, err := checkedFolder(folder)
+	if err != nil {
 		return location{}, err
 	}
 	data, err := json.Marshal(location{Folder: folder})

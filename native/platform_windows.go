@@ -7,11 +7,8 @@ import (
 	"encoding/base64"
 	"imageflow/internal/agent"
 	"net"
-	"os"
-	"os/exec"
 	"os/user"
 	"path/filepath"
-	"syscall"
 
 	"github.com/Microsoft/go-winio"
 	"github.com/egoist/mygo"
@@ -19,19 +16,6 @@ import (
 )
 
 func resourcesFor(exe string) string { return filepath.Join(filepath.Dir(exe), "Resources") }
-
-func platformCommand(resources string) *exec.Cmd {
-	cmd := exec.Command(filepath.Join(resources, "runtime", "python.exe"), "-I", "-S", "-B", "-X", "utf8", "backend/runtime_entry.py", "launch")
-	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW, HideWindow: true}
-	cmd.Env = privatePythonEnv()
-	if os.Getenv("SSL_CERT_FILE") == "" {
-		cmd.Env = append(cmd.Env, "SSL_CERT_FILE="+filepath.Join(resources, "backend", "wheels", "roots.pem"))
-	}
-	if os.Getenv("FLOW_DATA") == "" {
-		cmd.Env = append(cmd.Env, "FLOW_DATA="+filepath.Join(os.Getenv("LOCALAPPDATA"), "Codex PixFlow", "Data"))
-	}
-	return cmd
-}
 
 func platformListener() (net.Listener, error) {
 	u, err := user.Current()

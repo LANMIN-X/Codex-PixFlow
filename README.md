@@ -78,9 +78,9 @@
 
 [高像素合成演示（原尺寸图片）](https://drive.google.com/drive/folders/1MEpYBWmmrg8OLe7bVe5_cPN6XfPzKTIV?usp=sharing) · 原图体积较大，存放于 Google Drive。
 
-## Python 环境
+## 本地图像处理
 
-在「关于 → 管理内置库 → Python 环境」中，可选择内置 Python（推荐）或本机已安装的系统 Python。图像处理依赖按需下载，保存在 PixFlow 专用目录，不影响其他 Python 项目。系统 Python 不兼容时，应用会自动切回内置 Python。
+图片导入、GIF 合成和分块拼合由桌面应用直接处理。首次使用「画质重建」时，请按提示下载深度模型。模型会保存在本机，后续可复用。在线生图仍需登录 Codex 或配置 API。
 
 ## 内置库与风格预设
 

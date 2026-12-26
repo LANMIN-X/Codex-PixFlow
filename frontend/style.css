@@ -950,7 +950,7 @@ dialog.ask{width:min(90vw,360px);padding:20px;box-shadow:var(--shadow)}
 .setup-stats strong{font-weight:550;color:var(--foreground)}
 .setup-actions{display:flex;justify-content:flex-end;gap:10px;align-items:center;margin-top:18px}
 .setup-actions button{min-height:36px;padding:0 15px;border-radius:8px}
-:is(.setup-actions,.runtime-buttons) .primary{min-width:108px}
+.setup-actions .primary{min-width:108px}
 .setup-actions .later{color:var(--muted-foreground)}
 @media(max-width:410px){
  #library-setup{padding:18px 16px}
@@ -1021,24 +1021,6 @@ main[data-background="网格"]::before{background-image:linear-gradient(var(--si
 .api-secret button{display:grid;place-items:center;justify-content:center;position:absolute;top:50%;right:3px;transform:translateY(-50%);width:30px;height:29px;padding:0;color:var(--muted-foreground);border-radius:6px}
 .api-secret button:hover,.api-secret button[aria-pressed=true]{color:var(--foreground)}
 
-.runtime-tabs,.runtime-buttons{display:flex;flex-wrap:wrap;gap:7px}
-.runtime-tabs{margin:16px 0 12px;border-bottom:1px solid var(--border);gap:14px}
-.runtime-tabs button{border:0;border-radius:0;background:transparent;padding:6px 2px 9px;color:var(--muted-foreground)}
-.runtime-tabs button[aria-pressed=true]{color:var(--foreground);box-shadow:inset 0 -2px var(--update-accent)}
-#library-setup.python-open :is(.setup-sub,.setup-list,.setup-stats,.setup-actions){display:none}
-.runtime-panel:not([hidden]){display:grid;gap:12px;font-size:13px}
-.runtime-panel [hidden]{display:none!important}
-.runtime-modes{display:grid;gap:6px}
-.runtime-modes label{display:flex;align-items:center;gap:9px;cursor:pointer;padding:5px 0}
-.runtime-card{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;background:var(--background);border:1px solid var(--border);border-radius:8px;padding:12px 14px;overflow-wrap:anywhere}
-.runtime-card strong{font-weight:500;font-variant-numeric:tabular-nums}
-.runtime-card small{margin-left:auto;color:var(--muted-foreground)}
-.runtime-card p{width:100%;color:var(--muted-foreground);margin:0;line-height:1.5}
-.runtime-buttons{justify-content:flex-end}
-.runtime-buttons .runtime-cancel{background:var(--secondary);color:var(--foreground)}
-.runtime-buttons .runtime-cancel:enabled:hover{background:var(--accent)}
-.runtime-buttons:has(>button[hidden]+button[hidden]){display:none}
-
 /* Shared controls. Keep form semantics and keyboard input, draw the surfaces here. */
 input:is([type=checkbox]:not([role=switch]),[type=radio]):not(:where(.modes input)){
  appearance:none;-webkit-appearance:none;display:inline-grid;place-content:center;
@@ -1096,10 +1078,6 @@ input[type=search]::-webkit-search-cancel-button{
 @media(prefers-reduced-motion:no-preference){
  .flow-progress[aria-valuenow]::before{transition:width .22s ease-out}
  .flow-progress:not([aria-valuenow])::before{animation:flow-wait 1.3s ease-in-out infinite alternate}
-}
-/* The installer keeps one fixed-width moving segment, even with reduced motion. */
-@media(prefers-reduced-motion:reduce){
- .runtime-card .flow-progress:not([aria-valuenow])::before{animation:flow-wait 2s ease-in-out infinite alternate}
 }
 @keyframes flow-wait{from{transform:translateX(0)}to{transform:translateX(194%)}}
 .quota .flow-progress{margin:7px 0}

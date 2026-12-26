@@ -8,9 +8,7 @@ import (
 	"imageflow/internal/agent"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -26,35 +24,6 @@ func prepareDesktop() bool {
 	os.Setenv("PATH", "/opt/homebrew/bin:/usr/local/bin:"+os.Getenv("PATH"))
 	mygo.Bind(&Updates{})
 	return true
-}
-
-// Non-release Intel builds still use the developer’s Python.
-func servicePython() string {
-	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
-		if !filepath.IsAbs(dir) {
-			continue
-		}
-		bin := filepath.Join(dir, "python3")
-		check := exec.Command(bin, "-B", "-c", "import sys; assert sys.version_info >= (3, 9); from PIL import Image, GifImagePlugin")
-		check.Dir = "/"
-		if check.Run() == nil {
-			return bin
-		}
-	}
-	// Without Pillow, static generation and Codex GIF output still work.
-	return "python3"
-}
-
-func platformCommand(resources string) *exec.Cmd {
-	var cmd *exec.Cmd
-	if runtime.GOARCH == "arm64" {
-		cmd = exec.Command(filepath.Join(resources, "runtime/bin/python3"), "-I", "-S", "-B", "-X", "utf8", "backend/runtime_entry.py", "launch")
-		cmd.Env = append(privatePythonEnv(), "PYTHONNOUSERSITE=1", "PYTHONDONTWRITEBYTECODE=1")
-	} else {
-		cmd = exec.Command(servicePython(), "-B", "server.py", "--desktop")
-		cmd.Env = os.Environ()
-	}
-	return cmd
 }
 
 func platformListener() (net.Listener, error) {

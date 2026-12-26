@@ -3,15 +3,18 @@ const root=require('node:path').resolve(__dirname,'..')
 const frontend=root+'/frontend'
 const js=fs.readFileSync(frontend+'/app.js','utf8')
 const htmlEscape=eval(js.match(/^const esc=(.+)$/m)[1])
-const nodeLibrary=require('node:child_process').execFileSync('python3',
- ['-B','-c','from backend.node_library import builtin_script;print(builtin_script().decode())'],{cwd:root,encoding:'utf8'})+
+const bundle=JSON.parse(require('node:child_process').execFileSync('go',
+ ['run','./cmd/nodebundle','..','pixflow-3'],{cwd:root+'/native',encoding:'utf8',env:{...process.env,GOTOOLCHAIN:'go1.27.5',GOSUMDB:'sum.golang.org'}}))
+assert.ok(bundle.source.startsWith('export default '))
+const nodeLibrary='const nodeUpdatesEnabled=true,nodePublicKey='+JSON.stringify(fs.readFileSync(root+'/native/update.pub','utf8').trim())+
+ ',bundledNodes='+bundle.source.slice('export default '.length)+';\n'+
  fs.readFileSync(frontend+'/node-library.js','utf8')
 {
  const {nodeRegistry,bundledNodes:pack,newerNodes,nodeCacheKey}=eval('"use strict";'+nodeLibrary+'\n;({nodeRegistry,bundledNodes,newerNodes,nodeCacheKey})')
  const {kinds}=nodeRegistry(pack)
  assert.equal(Object.keys(kinds).length,17)
- assert.equal(pack.channel,'pixflow-2')
- assert.equal(nodeCacheKey,'pixFlowNodeLibrary:pixflow-2')
+ assert.equal(pack.channel,'pixflow-3')
+ assert.equal(nodeCacheKey,'pixFlowNodeLibrary:pixflow-3')
  assert.deepEqual(kinds.resolution.slice(4),['i',['i']])
  assert.equal(newerNodes(pack.version),false)
  assert.throws(()=>newerNodes('1.2'),/版本无效/)
@@ -73,9 +76,9 @@ require('node:test').test('pre-comparison drafts only regain a proven original, 
  gen.k='restoreImage';old();const pending=recoverRebuildPair(g,view);view.src='newer-output.png';await pending
  assert.equal(view.generationCache.before,undefined);assert.equal(draws,1)
 })
-const analysisRules=JSON.parse(require('node:child_process').execFileSync('python3',
- ['-B','-c','import json,os,tempfile;d=tempfile.TemporaryDirectory();os.environ["FLOW_DATA"]=d.name;import server;print(json.dumps(server.ANALYSIS_RULES))'],
- {cwd:root}))
+const analysisRules=JSON.parse(fs.readFileSync(frontend+'/analysis-rules.json','utf8'))
+const librariesJS=fs.readFileSync(frontend+'/libraries.js','utf8')
+const serviceErrorJS=librariesJS.slice(librariesJS.indexOf('function serviceError('),librariesJS.indexOf('function hasLibraryUpdate('))
 const platformJS=fs.readFileSync(frontend+'/platform.js','utf8')
 function loadPlatform(host,platform){
  const elements={},classes=new Set()
@@ -2605,7 +2608,7 @@ async function testPaste(){
   if(url!=='/reference-image')return globalThis.fetch(url,options)
   assert.equal(options.method,'POST')
   const content=options.body.data??await options.body.text()
-  if(content==='missing')return Response.json({code:'image-environment-required',error:'缺少依赖'},{status:400})
+  if(content==='oversize')return Response.json({error:'图片像素过多'},{status:413})
   if(content==='invalid')return Response.json({error:'转换失败'},{status:400})
   return new Response('webp:'+content,{headers:{'Content-Type':'image/webp'}})
  }
@@ -2618,10 +2621,8 @@ async function testPaste(){
  main.contains=()=>true
  const imports=[],saveImport=async(file,src)=>imports.push(src)
  const warnings=[],maxPrompts=8,isGenerator=n=>n.k==='gen'
- let opened=0
- const openPythonEnvironment=()=>opened++
- const pythonEnv=fs.readFileSync(frontend+'/python-env.js','utf8')
- eval(pythonEnv.slice(pythonEnv.indexOf('function serviceError('),pythonEnv.indexOf('async function requireImageEnvironment('))+
+ const ensureDepthModel=async()=>assert.fail('静态导入不应触发深度模型安装')
+ eval(serviceErrorJS+
   studio.slice(studio.indexOf('async function fileImage('),studio.indexOf('function reuseGraph('))+
   studio.slice(studio.indexOf('async function saveCanvasImports('),studio.indexOf('function studioNumber('))+
   js.slice(js.indexOf('function log()'),js.indexOf('function buttons()'))+
@@ -2638,10 +2639,8 @@ async function testPaste(){
  assert.deepEqual(g,before)
  await document.onpaste({...event,clipboardData:{files:[{type:'image/png',data:'invalid'}]}})
  assert.equal(warnings.pop(),'转换失败')
- assert.equal(opened,0)
- await document.onpaste({...event,clipboardData:{files:[{type:'image/png',data:'missing'}]}})
- assert.equal(opened,1)
- assert.equal(warnings.pop(),'缺少依赖')
+ await document.onpaste({...event,clipboardData:{files:[{type:'image/png',data:'oversize'}]}})
+ assert.equal(warnings.pop(),'图片像素过多')
  assert.deepEqual(imports,['webp:new'])
  assert.deepEqual(g,before)
  delete g.ns[0].src
@@ -3645,15 +3644,7 @@ require('node:test').test('resolution continuation refreshes before asking and n
   latest=makePlan(15)
   throw Object.assign(Error('stale'),{status:409,code:'resolution-resume-stale'})
  }
- let missing=true
- const requireImageEnvironment=async features=>{assert.deepEqual(features,['v7']);if(missing)throw Error('请先下载依赖')}
  const resume=eval(source+'\n;resumeResolution')
- const unavailable={}
- await assert.rejects(resume(id,unavailable),/请先下载依赖/)
- assert.equal(unavailable.disabled,false)
- assert.equal(dialogs.length,0)
- assert.equal(posts.length,0)
- missing=false
  const a={},b={}
  await Promise.all([resume(id,a),resume(id,b)])
  assert.equal(dialogs.length,2)
@@ -3727,7 +3718,6 @@ require('node:test').test('resolution node rechecks the current image after the 
  const prepareResolutionCanvas=async()=>unchanged?{source:'a'.repeat(64),views:[]}:null
  const ask=async title=>{assert.match(title,/剩余 2 块/);unchanged=false;return true}
  const api=async()=>{posts++}
- const requireImageEnvironment=async()=>{}
  await eval(source+'\n;resumeResolution')(id,{}, {tab:active,node})
  assert.equal(posts,0)
  assert.match(notices[0],/未提交续跑/)
@@ -3745,30 +3735,47 @@ require('node:test').test('new tiles are ordinary; persisted native and empty re
  assert.match(resume({accepted:4,total:4,remaining:0,maxCalls:0,nativePaste:true}),/不调用 Codex/)
 })
 
-require('node:test').test('Python configuration chooses an action for the requested environment',()=>{
- const action=eval(fs.readFileSync(frontend+'/python-env.js','utf8')+'\n;pythonAction')
- const idle={supported:true,phase:'idle',running:{site:'existing'},depthMissing:true}
- assert.equal(action({...idle,phase:'working',restart:true}),'wait')
- assert.equal(action({...idle,restart:true}),'activate')
- assert.equal(action({...idle,phase:'missing',requested:'system'}),'install')
- assert.equal(action({...idle,phase:'cancelled',action:'check'}),'check')
- assert.equal(action({...idle,phase:'error',action:'check'}),'check')
- assert.equal(action({...idle,repairNeeded:true}),'repair')
- assert.equal(action({...idle,phase:'cancelled',action:'depth'}),'depth')
- assert.equal(action(idle),'depth')
- assert.equal(action({...idle,depthMissing:false}),'done')
- assert.equal(action({...idle,running:{}}),'install')
- assert.equal(action({...idle,supported:false}),'unsupported')
+require('node:test').test('only a missing depth model opens installation and cached models proceed immediately',async()=>{
+ let info={available:true,cached:false,bytes:42},choice=false,shown=[]
+ const api=async(path,body)=>{
+  assert.equal(path,'libraries/size')
+  assert.deepEqual(body,{name:'depth'})
+  return info
+ }
+ const showLibraries=async model=>{shown.push(model);return choice}
+ const toast=message=>assert.fail(message)
+ const {ensureDepthModel,serviceError}=eval('"use strict";'+serviceErrorJS+librariesJS.slice(librariesJS.indexOf('async function ensureDepthModel('),librariesJS.indexOf('function showLibraries('))+
+  '\n;({ensureDepthModel,serviceError})')
+ assert.equal(await ensureDepthModel(),false)
+ assert.deepEqual(shown,[info])
+ choice=true
+ assert.equal(await ensureDepthModel(),true)
+ const failure=serviceError({code:'depth-model-required',error:'缺少模型'},400)
+ assert.equal(failure.code,'depth-model-required')
+ await new Promise(setImmediate)
+ assert.equal(shown.length,3)
+ serviceError({error:'图片格式无效'},400)
+ info={available:true,cached:true}
+ assert.equal(await ensureDepthModel(),true)
+ info={available:false,cached:false}
+ await assert.rejects(ensureDepthModel(),/组件缺失/)
+ assert.equal(shown.length,3)
 })
 
-require('node:test').test('preflight covers late ratios, mixed V7 plans and API GIF without blocking CLI direct GIF',async()=>{
- const checks=[]
- const requireImageEnvironment=async features=>checks.push(features)
- const check=eval(js.slice(js.indexOf('async function checkTaskEnvironment('),js.indexOf('async function run({target'))+'\n;checkTaskEnvironment')
- await check([{gif:{},ratioFrom:1},{prompt:'plain'}],false)
- assert.deepEqual(checks,[])
- await check([{ratioFrom:0}],false)
- await check([{gif:{}}],true)
- await check([{resolution:{nativePaste:true}},{rebuild:'depthImage'},{resolution:{}}],false)
- assert.deepEqual(checks,[[],[],['v7','depth']])
+require('node:test').test('streamed resource updates require an explicit completion event',async()=>{
+ let lines=[]
+ const fetch=async(path,opts)=>{
+  assert.equal(path,'/libraries/update')
+  assert.deepEqual(JSON.parse(opts.body),{name:'depth',id:'test'})
+  return new Response(lines.map(msg=>JSON.stringify(msg)+'\n').join(''))
+ }
+ const download=eval(serviceErrorJS+librariesJS.slice(librariesJS.indexOf('async function downloadLibrary('),librariesJS.indexOf('let installingLibrary='))+'\n;downloadLibrary')
+ const progress=[]
+ lines=[{started:true},{done:42,total:42}]
+ await assert.rejects(download('depth','test',msg=>progress.push(msg)),/下载中断/)
+ assert.deepEqual(progress,lines)
+ lines.push({error:'校验失败'})
+ await assert.rejects(download('depth','test',()=>{}),/校验失败/)
+ lines=[{started:true},{complete:true}]
+ await download('depth','test',()=>{})
 })
