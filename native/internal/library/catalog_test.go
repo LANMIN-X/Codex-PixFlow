@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 )
@@ -82,6 +83,7 @@ func TestGalleryIncrementalTransaction(t *testing.T) {
 	metadata := marshal(t, doc)
 	source := raw
 	var calls atomic.Int32
+	var routes sync.Map
 	m.client.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
 		if r.URL.String() == remote+styleFile {
 			return fakeResponse(metadata), nil
@@ -90,6 +92,7 @@ func TestGalleryIncrementalTransaction(t *testing.T) {
 			return nil, errors.New("untrusted source request")
 		}
 		calls.Add(1)
+		routes.Store(r.URL.String(), true)
 		return fakeResponse(source), nil
 	})
 	install := func() error {
@@ -100,7 +103,9 @@ func TestGalleryIncrementalTransaction(t *testing.T) {
 		t.Fatal(e)
 	}
 	initial := calls.Load()
-	if initial < 1 || initial > 4 {
+	var unique int32
+	routes.Range(func(_, _ any) bool { unique++; return true })
+	if initial < 1 || initial != unique {
 		t.Fatal("same source fetched twice")
 	}
 	cache, err := m.gallery()

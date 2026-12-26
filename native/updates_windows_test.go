@@ -46,6 +46,8 @@ func TestWindowsReleaseChecksEvenWithProxy(t *testing.T) {
 			switch r.URL.String() {
 			case "https://gh-proxy.com/" + windowsFeed + "windows-x64.json":
 				b = string(data)
+			case "https://gh.404cafe.fun/" + windowsFeed + "Codex-PixFlow-9.8.7-windows-x64-Setup.exe":
+				return &http.Response{StatusCode: 503, Body: http.NoBody}, nil
 			case "https://gh-proxy.com/" + windowsFeed + "Codex-PixFlow-9.8.7-windows-x64-Setup.exe":
 				b = exe
 			default:

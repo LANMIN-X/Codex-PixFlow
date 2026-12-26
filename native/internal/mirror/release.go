@@ -15,7 +15,10 @@ import (
 
 const AppRepository = "LANMIN-X/Codex-PixFlow"
 const releaseProxy = "https://gh-proxy.com/"
-const sampleSize = 64 << 10
+
+// 404Cafe serves versioned binaries but can reject latest/download feeds.
+const archiveProxy = "https://gh.404cafe.fun/"
+const sampleSize = 256 << 10
 
 // ReleaseClient is for public GitHub release files only. The caller still
 // authenticates the entire winning stream against its trusted signatures or
@@ -177,8 +180,16 @@ func (rt *releaseTransport) race(ctx context.Context, raw string) (*http.Respons
 	// An unbuffered handoff ensures a simultaneous second success is closed
 	// by its producer as soon as the winner cancels the other route.
 	results := make(chan result)
-	var stops [2]context.CancelFunc
-	for i, address := range []string{raw, releaseProxy + raw} {
+	addresses := []string{raw, releaseProxy + raw, archiveProxy + raw}
+	stops := make([]context.CancelFunc, len(addresses))
+	stopOthers := func(winner int) {
+		for i, stop := range stops {
+			if i != winner {
+				stop()
+			}
+		}
+	}
+	for i, address := range addresses {
 		child, cancel := context.WithCancel(ctx)
 		stops[i] = cancel
 		go func() {
@@ -196,12 +207,11 @@ func (rt *releaseTransport) race(ctx context.Context, raw string) (*http.Respons
 	for range stops {
 		select {
 		case <-ctx.Done():
-			stops[0]()
-			stops[1]()
+			stopOthers(-1)
 			return nil, ctx.Err()
 		case got := <-results:
 			if got.err == nil {
-				stops[1-got.index]()
+				stopOthers(got.index)
 				return got.resp, nil
 			}
 			stops[got.index]()

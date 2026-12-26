@@ -24,6 +24,8 @@ func TestReleaseDependencyChecksPinnedDigest(t *testing.T) {
 		switch req.URL.String() {
 		case d.URL:
 			return &http.Response{StatusCode: 503, Body: http.NoBody}, nil
+		case "https://gh.404cafe.fun/" + d.URL:
+			return &http.Response{StatusCode: 503, Body: http.NoBody}, nil
 		case "https://gh-proxy.com/" + d.URL:
 			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(payload)), ContentLength: int64(len(payload))}, nil
 		default:

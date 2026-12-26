@@ -97,9 +97,10 @@ func (b *waitingBody) Read([]byte) (int, error) {
 }
 func (b *waitingBody) Close() error { close(b.closed); return nil }
 func TestReleaseRaceReadsBytesAndClosesLoser(t *testing.T) {
-	for _, fast := range []string{releaseURL, releaseProxy + releaseURL} {
+	for _, fast := range []string{releaseURL, releaseProxy + releaseURL, archiveProxy + releaseURL} {
 		t.Run(fast, func(t *testing.T) {
-			slow := &waitingBody{reading: make(chan struct{}), closed: make(chan struct{})}
+			slow := [2]*waitingBody{{reading: make(chan struct{}), closed: make(chan struct{})}, {reading: make(chan struct{}), closed: make(chan struct{})}}
+			var losers atomic.Int32
 			payload := "\x1f\x8b" + strings.Repeat("untouched", sampleSize)
 			var attempts atomic.Int32
 			client := ReleaseClient(testReleaseRoute(func(req *http.Request) (*http.Response, error) {
@@ -107,28 +108,36 @@ func TestReleaseRaceReadsBytesAndClosesLoser(t *testing.T) {
 				if req.Header.Get("Authorization") != "" || req.Header.Get("Cookie") != "" || req.Header.Get("Range") != "" {
 					return nil, errors.New("unexpected headers")
 				}
-				if req.URL.String() != releaseURL && req.URL.String() != releaseProxy+releaseURL {
+				if req.URL.String() != releaseURL && req.URL.String() != releaseProxy+releaseURL && req.URL.String() != archiveProxy+releaseURL {
 					return nil, errors.New("unknown route")
 				}
 				if req.URL.String() == fast {
 					select {
-					case <-slow.reading:
+					case <-slow[0].reading:
+						select {
+						case <-slow[1].reading:
+						case <-req.Context().Done():
+							return nil, req.Context().Err()
+						}
 					case <-req.Context().Done():
 						return nil, req.Context().Err()
 					}
 					return releaseResponse(200, payload), nil
 				}
-				slow.ctx = req.Context()
-				return &http.Response{StatusCode: 200, Body: slow, ContentLength: -1}, nil
+				body := slow[losers.Add(1)-1]
+				body.ctx = req.Context()
+				return &http.Response{StatusCode: 200, Body: body, ContentLength: -1}, nil
 			}), AppRepository)
 			body, status := readRelease(t, client, releaseURL)
-			if status != 200 || body != payload || attempts.Load() != 2 {
+			if status != 200 || body != payload || attempts.Load() != 3 {
 				t.Fatal("changed bytes or duplicate transfer", len(body), attempts.Load())
 			}
-			select {
-			case <-slow.closed:
-			case <-time.After(time.Second):
-				t.Fatal("losing connection still running")
+			for _, loser := range slow {
+				select {
+				case <-loser.closed:
+				case <-time.After(time.Second):
+					t.Fatal("losing connection still running")
+				}
 			}
 		})
 	}
@@ -198,9 +207,9 @@ func TestReleaseBadHeadersAndCancellation(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	var count atomic.Int32
-	stopped := make(chan struct{}, 2)
+	stopped := make(chan struct{}, 3)
 	client := ReleaseClient(testReleaseRoute(func(req *http.Request) (*http.Response, error) {
-		if count.Add(1) == 2 {
+		if count.Add(1) == 3 {
 			cancel()
 		}
 		<-req.Context().Done()
@@ -211,7 +220,7 @@ func TestReleaseBadHeadersAndCancellation(t *testing.T) {
 	if _, err := client.Do(req); !errors.Is(err, context.Canceled) {
 		t.Fatal("not cancelled", err)
 	}
-	for range 2 {
+	for range 3 {
 		select {
 		case <-stopped:
 		case <-time.After(time.Second):
@@ -219,19 +228,19 @@ func TestReleaseBadHeadersAndCancellation(t *testing.T) {
 		}
 	}
 }
-func TestReleaseDualSuccessClosesBoth(t *testing.T) {
-	closed := make(chan struct{}, 2)
+func TestReleaseSimultaneousSuccessClosesAll(t *testing.T) {
+	closed := make(chan struct{}, 3)
 	var count atomic.Int32
 	ready := make(chan struct{})
 	client := ReleaseClient(testReleaseRoute(func(req *http.Request) (*http.Response, error) {
-		if count.Add(1) == 2 {
+		if count.Add(1) == 3 {
 			close(ready)
 		}
 		<-ready
 		return &http.Response{StatusCode: 200, Body: &releasingBody{bytes.NewBufferString("\x1f\x8bpayload"), closed}, ContentLength: -1}, nil
 	}), AppRepository)
 	readRelease(t, client, releaseURL)
-	for range 2 {
+	for range 3 {
 		select {
 		case <-closed:
 		case <-time.After(time.Second):
