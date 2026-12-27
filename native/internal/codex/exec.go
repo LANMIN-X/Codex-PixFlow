@@ -289,7 +289,26 @@ func diagnosticText(value any, depth int) string {
 	return ""
 }
 func reported(v any) bool { return v != nil && v != false && v != "" }
+
+// A disconnected Codex stream may keep reconnecting long after the tool
+// wrote its image. Only accept a complete image from this newly created thread.
+func completeTile(thread string, started time.Time) (string, []byte) {
+	path, data := Recover(thread, started, false)
+	if len(data) == 0 || len(data) > 32<<20 {
+		return "", nil
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || cfg.Width < 1 || cfg.Height < 1 || cfg.Width > 12000 || cfg.Height > 12000 || int64(cfg.Width)*int64(cfg.Height) > 32000000 {
+		return "", nil
+	}
+	if _, _, err = image.Decode(bytes.NewReader(data)); err != nil {
+		return "", nil
+	}
+	return path, data
+}
+
 func (c CLI) Run(ctx context.Context, q Request) (Result, error) {
+	parent := ctx
 	result := Result{Receipt: object{"imageTool": "not-observed", "turnCompleted": false}}
 	timeout := 180 * time.Second
 	if q.Generate {
@@ -423,6 +442,8 @@ func (c CLI) Run(ctx context.Context, q Request) (Result, error) {
 		}
 	}
 	var inline string
+	var watching bool
+	var monitorDone chan struct{}
 	for scanner.Scan() {
 		var event object
 		if json.Unmarshal(scanner.Bytes(), &event) != nil {
@@ -486,6 +507,26 @@ func (c CLI) Run(ctx context.Context, q Request) (Result, error) {
 				}
 			}
 		}
+		if !watching && q.Tile && result.Thread != "" && !refused && errors.Is(failure, errNetwork) && result.Receipt["imageTool"] == "attempted" {
+			watching = true
+			monitorDone = make(chan struct{})
+			go func(thread string) {
+				defer close(monitorDone)
+				ticker := time.NewTicker(time.Second)
+				defer ticker.Stop()
+				for {
+					select {
+					case <-ctx.Done():
+						return
+					case <-ticker.C:
+						if _, data := completeTile(thread, started); len(data) > 0 {
+							cancel()
+							return
+						}
+					}
+				}
+			}(result.Thread)
+		}
 		if early != nil {
 			cancel()
 			break
@@ -496,6 +537,11 @@ func (c CLI) Run(ctx context.Context, q Request) (Result, error) {
 	}
 	wait := cmd.Wait()
 	result.Receipt["exitCode"] = cmd.ProcessState.ExitCode()
+	runErr := ctx.Err()
+	if watching {
+		cancel()
+		<-monitorDone
+	}
 	if early != nil {
 		return result, early
 	}
@@ -504,9 +550,6 @@ func (c CLI) Run(ctx context.Context, q Request) (Result, error) {
 	}
 	if scanner.Err() != nil {
 		return result, errors.New("Codex 响应不完整")
-	}
-	if ctx.Err() != nil {
-		return result, ctx.Err()
 	}
 	if wait != nil {
 		inspect(stderr.String()[:min(stderr.Len(), 8192)])
@@ -517,6 +560,26 @@ func (c CLI) Run(ctx context.Context, q Request) (Result, error) {
 		}
 		result.Receipt["denied"] = true
 		return result, errors.New("Codex 拒绝生成或未通过图像审核")
+	}
+	if parent.Err() != nil {
+		return result, parent.Err()
+	}
+	if runErr != nil {
+		if q.Tile && result.Thread != "" && result.Receipt["imageTool"] == "attempted" && (failure == nil || errors.Is(failure, errNetwork)) && (watching || errors.Is(runErr, context.DeadlineExceeded)) {
+			if path, data := completeTile(result.Thread, started); len(data) > 0 && parent.Err() == nil {
+				result.Source, result.Data = path, data
+				delete(result.Receipt, "code")
+				result.Receipt["recoveredFromThread"] = true
+				return result, nil
+			}
+		}
+		if failure != nil {
+			return result, failure
+		}
+		if errors.Is(runErr, context.DeadlineExceeded) && q.Generate {
+			return result, fmt.Errorf("Codex 出图超时，未收到完整图片：%w", runErr)
+		}
+		return result, runErr
 	}
 	if !q.Generate {
 		if wait != nil || failed {

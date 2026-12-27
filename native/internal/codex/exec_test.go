@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/png"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -54,6 +57,20 @@ func TestMain(m *testing.M) {
 			if os.Args[2] == "--help" {
 				fmt.Println("--ignore-user-config")
 				return
+			}
+			if os.Getenv("PIXF_TEST_TILE") != "" {
+				folder := Generated("tile-test")
+				if err := os.MkdirAll(folder, 0700); err != nil {
+					panic(err)
+				}
+				f, err := os.Create(filepath.Join(folder, "tile.png"))
+				if err != nil {
+					panic(err)
+				}
+				if err = png.Encode(f, image.NewRGBA(image.Rect(0, 0, 3, 3))); err != nil {
+					panic(err)
+				}
+				f.Close()
 			}
 			fmt.Println(msg)
 			if os.Getenv("PIXF_TEST_HANG") != "" {
@@ -137,5 +154,45 @@ func TestConnectionErrorStopsRetries(t *testing.T) {
 		if !(errors.Is(err, errLogin) || errors.Is(err, errNetwork)) || result.Receipt["denied"] == true {
 			t.Fatalf("%s %v %#v", msg, err, result.Receipt)
 		}
+	}
+}
+
+func TestDisconnectedTile(t *testing.T) {
+	exe, _ := os.Executable()
+	const events = `{"type":"thread.started","thread_id":"tile-test"}
+{"type":"item.started","item":{"type":"image_generation"}}
+{"type":"error","message":"Reconnecting... 2/5"}`
+	for _, mode := range []string{"recover", "cancel", "denied", "old"} {
+		t.Run(mode, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("CODEX_HOME", dir)
+			t.Setenv("PIXF_TEST_TILE", "1")
+			msg := events
+			if mode == "denied" {
+				msg += "\n" + `{"type":"turn.failed","error":{"message":"content_policy_violation"}}`
+			} else {
+				t.Setenv("PIXF_TEST_HANG", "1")
+			}
+			if mode == "old" {
+				if e := os.MkdirAll(Generated("tile-test"), 0700); e != nil {
+					t.Fatal(e)
+				}
+			}
+			t.Setenv("PIXF_TEST_JSONL", msg)
+			timeout := 8 * time.Second
+			if mode == "cancel" || mode == "old" {
+				timeout = 750 * time.Millisecond
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), timeout)
+			defer cancel()
+			r, e := (CLI{Path: exe, Dir: dir}).Run(ctx, Request{Tile: true, Generate: true})
+			if mode == "recover" {
+				if e != nil || len(r.Data) == 0 || r.Receipt["recoveredFromThread"] != true {
+					t.Fatal(e, r.Receipt)
+				}
+			} else if e == nil || len(r.Data) != 0 || mode == "denied" && r.Receipt["denied"] != true {
+				t.Fatal(e, r.Receipt)
+			}
+		})
 	}
 }
