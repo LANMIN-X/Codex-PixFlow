@@ -11,9 +11,11 @@ import (
 	"time"
 
 	"golang.org/x/sys/windows"
+	"imageflow/internal/winprofile"
 )
 
 func platform(cmd *exec.Cmd) {
+	winprofile.External(cmd)
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW, HideWindow: true}
 }
 func executable(path string) bool {

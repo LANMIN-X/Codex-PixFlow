@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -26,6 +27,9 @@ func clone(m M) M   { var out M; data, _ := json.Marshal(m); _ = json.Unmarshal(
 func (s *Service) persist(j M) error {
 	record := maps.Clone(j)
 	delete(record, "historyError")
+	if runtime.GOOS == "windows" && strings.EqualFold(str(record["folder"]), s.dir) {
+		record["folder"] = "."
+	}
 	data, e := json.Marshal(record)
 	if e == nil {
 		e = atomicWrite(filepath.Join(s.dir, str(j["id"])+".json"), data)
@@ -61,6 +65,9 @@ func (s *Service) restore() error {
 		if e != nil || json.Unmarshal(data, &j) != nil || j["id"] != id || str(j["state"]) == "" {
 			log.Print("无法读取任务 ", id)
 			continue
+		}
+		if runtime.GOOS == "windows" && j["folder"] == "." {
+			j["folder"] = s.dir
 		}
 		s.jobs[id] = j
 		s.order = append(s.order, id)

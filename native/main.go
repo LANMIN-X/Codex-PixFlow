@@ -31,7 +31,7 @@ func init() {
 		return
 	}
 	port = "17865"
-	if os.Getenv("FLOW_DATA") == "" {
+	if runtime.GOOS != "windows" && os.Getenv("FLOW_DATA") == "" {
 		base, err := os.UserConfigDir()
 		if base == "" || err != nil {
 			panic("无法确定候选数据目录")

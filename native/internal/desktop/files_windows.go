@@ -4,17 +4,33 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
 func defaultDir() (string, error) {
-	dir := os.Getenv("LOCALAPPDATA")
-	if !filepath.IsAbs(dir) {
-		return "", errors.New("无法定位本地用户目录")
+	exe, err := os.Executable()
+	if err != nil {
+		return "", err
 	}
-	return filepath.Join(dir, "Codex PixFlow", "Data"), nil
+	return ProgramData(exe)
+}
+
+// Setup replaces the app subtree on upgrade. A portable ZIP has no uninstaller.
+func ProgramData(exe string) (string, error) {
+	dir := filepath.Dir(exe)
+	if strings.EqualFold(filepath.Base(dir), "app") {
+		info, err := os.Stat(filepath.Join(dir, "Uninstall.exe"))
+		if err != nil && !os.IsNotExist(err) {
+			return "", err
+		}
+		if err == nil && info.Mode().IsRegular() {
+			dir = filepath.Dir(dir)
+		}
+	}
+	return filepath.Join(dir, "Data"), nil
 }
 func openDirectory(path string) error {
 	target, err := windows.UTF16PtrFromString(path)

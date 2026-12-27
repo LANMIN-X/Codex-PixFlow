@@ -25,6 +25,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/netproxy"
 	"imageflow/internal/mirror"
+	"imageflow/internal/winprofile"
 )
 
 // Set only by the release build. Never consult the Mac latest-release feed.
@@ -222,6 +223,7 @@ func (u *Updates) Restart() error {
 		return errors.New("安装包已改变，已停止更新")
 	}
 	cmd := exec.Command(u.staged)
+	winprofile.External(cmd)
 	cmd.Dir = filepath.Dir(u.staged)
 	if err := cmd.Start(); err != nil {
 		return errors.New("无法打开 Windows 安装程序")

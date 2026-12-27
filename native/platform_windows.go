@@ -30,7 +30,11 @@ func platformListener() (net.Listener, error) {
 }
 
 func prepareDesktop() bool {
-	if !mygo.App.RequestSingleInstanceLock() {
+	if err := startProfile(); err != nil {
+		windows.MessageBox(0, windows.StringToUTF16Ptr(err.Error()), windows.StringToUTF16Ptr("Codex PixFlow 无法启动"), windows.MB_ICONERROR)
+		return false
+	}
+	if activation == 0 {
 		return false
 	}
 	mygo.Bind(&Updates{})
@@ -44,7 +48,15 @@ func setupDesktop(w *mygo.Window, show func()) {
 			{Label: "刷新", Click: func(*mygo.MenuItem, *mygo.Window) { w.Page().Reload() }},
 		})
 	})
-	mygo.App.OnSecondInstance(func([]string, string) { show() })
+	go func() {
+		for {
+			result, err := windows.WaitForSingleObject(activation, windows.INFINITE)
+			if err != nil || result != windows.WAIT_OBJECT_0 {
+				return
+			}
+			mygo.RunOnMain(show)
+		}
+	}()
 }
 
 func configureDesktop(opts *mygo.WindowOptions) {

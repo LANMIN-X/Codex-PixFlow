@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 )
@@ -111,6 +112,12 @@ func setFolder(dir, folder string) (location, error) {
 	folder, err := checkedFolder(folder)
 	if err != nil {
 		return location{}, err
+	}
+	if runtime.GOOS == "windows" && strings.EqualFold(folder, dir) {
+		if err := os.Remove(filepath.Join(dir, "storage.json")); err != nil && !os.IsNotExist(err) {
+			return location{}, err
+		}
+		return location{dir, dir}, nil
 	}
 	data, err := json.Marshal(location{Folder: folder})
 	if err != nil {
