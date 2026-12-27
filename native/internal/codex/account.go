@@ -9,6 +9,10 @@ import (
 )
 
 type object = map[string]any
+
+var errRPC = errors.New("Codex 请求失败")
+var errAccountUnavailable = errors.New("账号信息暂不可用")
+
 type session struct {
 	input  *json.Encoder
 	output *json.Decoder
@@ -35,7 +39,17 @@ func (s *session) request(method string, params object, out any) error {
 			continue
 		}
 		if len(message.Error) > 0 && string(message.Error) != "null" {
-			return errors.New("Codex 请求失败")
+			var detail object
+			if json.Unmarshal(message.Error, &detail) == nil {
+				msg := diagnosticText(detail, 0)
+				if _, err := connectionFailure(msg); err != nil {
+					return err
+				}
+				if timeoutFailure.MatchString(msg) {
+					return errNetwork
+				}
+			}
+			return errRPC
 		}
 		if len(message.Result) == 0 || string(message.Result) == "null" {
 			return errors.New("Codex 未返回结果")
@@ -129,7 +143,8 @@ type limits struct{ Primary, Secondary *window }
 
 func (s *session) account() (object, error) {
 	var result struct {
-		Account struct {
+		RequiresOpenaiAuth bool
+		Account            *struct {
 			Type            string
 			Email, PlanType *string
 		}
@@ -137,8 +152,8 @@ func (s *session) account() (object, error) {
 	if err := s.request("account/read", object{}, &result); err != nil {
 		return nil, err
 	}
-	if result.Account.Type != "chatgpt" {
-		return nil, errors.New("账号信息暂不可用")
+	if result.Account == nil && result.RequiresOpenaiAuth || result.Account != nil && result.Account.Type == "apiKey" {
+		return nil, errLogin
 	}
 	windows := []object{}
 	var rates struct {
@@ -146,7 +161,14 @@ func (s *session) account() (object, error) {
 		RateLimitsByLimitId map[string]limits
 	}
 	// Some CLI releases provide the account but do not expose quota windows.
-	if s.request("account/rateLimits/read", object{}, &rates) == nil {
+	err := s.request("account/rateLimits/read", object{}, &rates)
+	if ConnectionCode(err) != "" {
+		return nil, err
+	}
+	if result.Account == nil || result.Account.Type != "chatgpt" {
+		return nil, errAccountUnavailable
+	}
+	if err == nil {
 		bucket := rates.RateLimits
 		if len(rates.RateLimitsByLimitId) > 0 {
 			bucket = rates.RateLimitsByLimitId["codex"]

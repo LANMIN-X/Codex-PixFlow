@@ -55,6 +55,78 @@ func choices(help string) (string, []string) {
 	}
 	return "", []string{}
 }
+
+var loggedIn = regexp.MustCompile(`(?im)^\s*logged in (?:using|with) chatgpt\b`)
+var errLogin = errors.New("请在终端运行\ncodex login\n选择 ChatGPT 登录后刷新。")
+var errNetwork = errors.New("无法连接 Codex 服务，请检查网络或代理后重试")
+var errRegion = errors.New("当前网络或地区无法访问 Codex 服务，请检查网络和账号权限")
+var authFailure = regexp.MustCompile(`(?i)\b401\b|unauthorized|authentication[ _.-]error|not (?:logged|signed) in|unauthenticated|not authenticated|requires (?:chatgpt )?authentication|codex login|未登录|invalid[ _.-]token|token[ _.-]expired|refresh_token_reused|sign in again`)
+var accessFailure = regexp.MustCompile(`(?i)\b403\b|unsupported_country|country, region|region (?:is )?not supported|access denied`)
+var timeoutFailure = regexp.MustCompile(`(?i)生成超过|timed[ _.-]out|time[ _.-]?out|等待超时|\b504\b`)
+var networkFailure = regexp.MustCompile(`(?i)stream[ _.-]disconnected|connection[ _.-](?:reset|failed|closed|refused|timed out)|network[ _.-](?:error|unreachable|is unreachable)|error sending request|failed to connect|dns error|name resolution|no such host|connect timeout|proxy error|reconnecting\.{0,3}\s*[2-9]\d*/\d+|连接中断|网络异常`)
+
+func ConnectionCode(err error) string {
+	switch {
+	case errors.Is(err, errLogin):
+		return "codex-login-required"
+	case errors.Is(err, errNetwork), errors.Is(err, errRegion):
+		return "codex-network"
+	}
+	return ""
+}
+
+func connectionFailure(msg string) (string, error) {
+	switch {
+	case authFailure.MatchString(msg):
+		return "auth", errLogin
+	case accessFailure.MatchString(msg):
+		return "network", errRegion
+	case networkFailure.MatchString(msg):
+		return "network", errNetwork
+	}
+	return "", nil
+}
+
+func (c CLI) checkLogin(ctx context.Context) error {
+	login, e := c.quick(ctx, "login", "status")
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if e != nil || !loggedIn.MatchString(login) {
+		return errLogin
+	}
+	return nil
+}
+
+// Check the CLI account before enqueueing, even when no model override is set.
+func (c CLI) preflight(ctx context.Context) error {
+	probe, stop := context.WithTimeout(ctx, 8*time.Second)
+	defer stop()
+	if err := c.checkLogin(probe); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if probe.Err() != nil {
+			return errors.New("Codex 登录检查超时，请检查 CLI 后重试")
+		}
+		return err
+	}
+	_, err := c.Query(probe, false)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if probe.Err() != nil {
+		return errNetwork
+	}
+	if errors.Is(err, errAccountUnavailable) {
+		return nil
+	}
+	if err != nil && ConnectionCode(err) == "" {
+		return errors.New("无法检查 Codex 连接，请检查 CLI 和网络后重试")
+	}
+	return err
+}
+
 func (c CLI) Status(ctx context.Context) object {
 	version, e := c.quick(ctx, "--version")
 	if e != nil {
@@ -68,10 +140,12 @@ func (c CLI) Status(ctx context.Context) object {
 		return object{"ok": false, "reason": "cli", "detail": "无法读取 CLI 参数"}
 	}
 	_, ids := choices(help)
-	login, e := c.quick(ctx, "login", "status")
-	return object{"ok": e == nil && strings.Contains(strings.ToLower(login), "chatgpt"), "version": version, "gif": c.Animation, "imageModels": ids}
+	return object{"ok": c.checkLogin(ctx) == nil, "version": version, "gif": c.Animation, "imageModels": ids}
 }
 func (c CLI) Validate(ctx context.Context, model, effort string) error {
+	if err := c.preflight(ctx); err != nil {
+		return err
+	}
 	if model == "" && effort == "" {
 		return nil
 	}
@@ -176,9 +250,7 @@ var diagnostics = []struct {
 	{"refusal", regexp.MustCompile(`(?i)\b(?:refusal|refused|declined|content[ _.\-]refused)\b|拒绝(?:请求|生成)|(?:未|不能|无法)协助.{0,12}生成|(?:can(?:not|[’\x27]t)|will not|unable to)\s+(?:help (?:with|to) |assist (?:with|in) )?(?:generate|create|provide|edit)\s+(?:(?:this|that|the|your|an)\s+)?(?:image|picture)`), "Codex 明确拒绝了这次生成"},
 	{"quota", regexp.MustCompile(`(?i)insufficient[ _.\-]quota|quota[ _.\-]exceeded|额度不足|额度用尽|usage[ _.\-]?limit|billing[ _.\-]limit|达到.{0,6}(?:用量|额度)限制`), "Codex 额度不足或已达用量限制"},
 	{"rate-limit", regexp.MustCompile(`(?i)\b429\b|rate[ _.\-]?limit|too many requests|限速|请求过于频繁`), "Codex 请求限速"},
-	{"timeout", regexp.MustCompile(`(?i)生成超过|timed[ _.\-]out|time[ _.\-]?out|等待超时|\b504\b`), "Codex 出图超时"},
-	{"network", regexp.MustCompile(`(?i)stream[ _.\-]disconnected|connection[ _.\-](?:reset|failed|closed|refused)|network[ _.\-]error|error sending request|连接中断|网络异常`), "Codex 连接中断"},
-	{"auth", regexp.MustCompile(`(?i)\b401\b|unauthoriz(?:ed|ation)|authentication[ _.\-]error|not logged in|codex login|未登录`), "请检查 Codex 登录状态"},
+	{"timeout", timeoutFailure, "Codex 出图超时"},
 	{"invalid-image", regexp.MustCompile(`(?i)图片不完整|图片格式|裁片无法读取|unsupported[ _.\-]image|invalid[ _.\-]image[ _.\-](?:format|data)`), "Codex 返回的裁片无法读取"},
 	{"no-image", regexp.MustCompile(`(?i)returned no (?:usable )?image data|no[ _.\-]image[ _.\-]output|\bempty[ _.\-]image[ _.\-](?:output|data)\b`), "Codex 生图没有返回图片"},
 }
@@ -227,10 +299,9 @@ func (c CLI) Run(ctx context.Context, q Request) (Result, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	login, e := c.quick(ctx, "login", "status")
-	if e != nil || !strings.Contains(strings.ToLower(login), "chatgpt") {
+	if err := c.checkLogin(ctx); err != nil {
 		result.Receipt["code"] = "auth"
-		return result, errors.New("请先运行 codex login 并选择 ChatGPT 登录")
+		return result, err
 	}
 	args := []string{"exec", "--ignore-user-config", "--skip-git-repo-check", "--ephemeral", "--json", "--sandbox", "read-only", "-c", `model_provider="openai"`, "-c", "features.shell_tool=false"}
 	if q.Model != "" {
@@ -326,8 +397,16 @@ func (c CLI) Run(ctx context.Context, q Request) (Result, error) {
 	scanner := bufio.NewScanner(out)
 	scanner.Buffer(nil, 96<<20)
 	var failed, refused bool
-	var failure error
+	var failure, early error
 	inspect := func(msg string) {
+		if code, err := connectionFailure(msg); err != nil && !diagnostics[0].pattern.MatchString(msg) && !refused {
+			result.Receipt["code"] = code
+			failure = err
+			if code == "auth" || result.Receipt["imageTool"] == "not-observed" {
+				early = err
+			}
+			return
+		}
 		if classify(msg) {
 			refused = true
 			if diagnostics[0].pattern.MatchString(msg) {
@@ -372,7 +451,7 @@ func (c CLI) Run(ctx context.Context, q Request) (Result, error) {
 			result.Usage = dict(event["usage"])
 			result.Model = text(event["model"])
 			result.Receipt["turnCompleted"] = true
-		case "turn.failed", "error":
+		case "turn.failed", "turn/failed", "error":
 			failed = true
 			inspect(diagnosticText(event, 0))
 		}
@@ -407,12 +486,19 @@ func (c CLI) Run(ctx context.Context, q Request) (Result, error) {
 				}
 			}
 		}
+		if early != nil {
+			cancel()
+			break
+		}
 	}
 	if scanner.Err() != nil {
 		cancel()
 	}
 	wait := cmd.Wait()
 	result.Receipt["exitCode"] = cmd.ProcessState.ExitCode()
+	if early != nil {
+		return result, early
+	}
 	if e != nil {
 		return result, e
 	}

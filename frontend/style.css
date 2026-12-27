@@ -238,7 +238,7 @@ footer .status-icon svg{width:13px;height:13px}
 #account{max-width:18vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:500;color:var(--body-text);font-variant-numeric:tabular-nums}
 .account-card{position:relative;background:var(--raised);border-radius:var(--radius-xl);padding:14px;overflow-wrap:anywhere}
 #refresh-account{position:absolute;right:8px;top:8px;width:30px;height:30px;color:var(--muted-foreground)}
-@media(prefers-reduced-motion:no-preference){:is(#refresh-account,#refresh-workflows):disabled svg{animation:spin 1s linear infinite}}
+:where(html:not(.reduce-motion)){:is(#refresh-account,#refresh-workflows):disabled svg{animation:spin 1s linear infinite}}
 #accountDetails{line-height:21px;padding-right:26px}
 #accountDetails code{display:block;width:calc(100% + 26px);margin:7px 0;padding:6px 8px;border-radius:6px;background:var(--control);font-size:12px;line-height:1.55;word-break:normal;overflow-wrap:normal;user-select:all}
 #accountDetails:has(.account-plan){padding-right:0}
@@ -290,7 +290,7 @@ body.compact nav .update-badge{position:absolute;top:4px;left:24px;width:10px;he
 }
 .download-fill.indeterminate::after{width:100%;background-color:#203831}
 .download-fill:not(.downloading)::after{background:#24493f}
-@media(prefers-reduced-motion:no-preference){
+:where(html:not(.reduce-motion)){
  .download-fill::after{transition:width .25s ease-out}
  .download-fill.downloading::after{animation:update-sheen 1.6s linear infinite}
 }
@@ -370,7 +370,7 @@ main[data-image-drop]::after{
 [data-phase="error"] .feedback{margin:5px 0;gap:4px;padding:6px 10px}
 .track{width:100%;height:5px;border-radius:4px;overflow:hidden;background:var(--input)}
 .track.indeterminate div{width:35%}
-@media(prefers-reduced-motion:no-preference){
+:where(html:not(.reduce-motion)){
  .track.indeterminate div{animation:scan 1.25s ease-in-out infinite alternate}
 }
 @keyframes scan{to{transform:translateX(186%)}}
@@ -409,13 +409,13 @@ main[data-image-drop]::after{
 .viewer .resolution-grid{gap:calc(1px * var(--viewer-inverse,1))}
 .viewer .resolution-tile::after{transform:scale(var(--viewer-inverse,1))}
 .preview-loading svg{width:42px;height:42px}
-@media(prefers-reduced-motion:no-preference){
+:where(html:not(.reduce-motion)){
  .preview-loading svg{animation:pulse 1.3s ease-in-out infinite alternate}
 }
 @keyframes pulse{from{opacity:.35;transform:scale(.8)}to{opacity:1;transform:scale(1.1)}}
 @keyframes spin{to{transform:rotate(1turn)}}
 @keyframes flow{to{stroke-dashoffset:-15}}
-@media(prefers-reduced-motion:reduce){
+:where(html.reduce-motion){
  [data-phase="busy"] .feedback::before,#run.busy::before,#check-update:disabled::before,.flowing{animation:none}
  .track div{transition:none}
 }
@@ -590,10 +590,10 @@ summary:hover{color:var(--foreground)}
  color:transparent;animation:reveal-skeleton .12s .16s backwards
 }
 @keyframes reveal-skeleton{from{opacity:0}to{opacity:1}}
-@media(prefers-reduced-motion:no-preference){
+:where(html:not(.reduce-motion)){
  .skeleton,img[data-loading]:not([loading="lazy"]){animation:reveal-skeleton .12s .16s backwards,skeleton-pulse 1.1s .28s 6 alternate}
- @keyframes skeleton-pulse{from{opacity:1}to{opacity:.52}}
 }
+@keyframes skeleton-pulse{from{opacity:1}to{opacity:.52}}
 .recipeSource img[data-loading]{height:128px}
 .loading-rows>div{display:grid;grid-template:14px 10px / 48px minmax(0,1fr);align-content:center;gap:10px 12px;min-height:72px}
 .loading-rows .skeleton:first-child{grid-row:1/3;height:48px;align-self:center;border-radius:9px}
@@ -912,7 +912,7 @@ dialog.viewer{inset:0;width:100%;height:100%;max-width:none;max-height:none;marg
 .viewer-compare input:focus-visible~.viewer-compare-handle{outline:3px solid #87ebcb}
 
 dialog.ask{width:min(90vw,360px);padding:20px;box-shadow:var(--shadow)}
-@media(prefers-reduced-motion:no-preference){
+:where(html:not(.reduce-motion)){
  dialog.ask{transition:opacity .16s ease-out,transform .2s cubic-bezier(.2,.8,.25,1)}
  dialog.ask::backdrop{transition:opacity .16s ease-out}
  @starting-style{
@@ -1071,11 +1071,11 @@ input[type=search]::-webkit-search-cancel-button{
 :is(.depth-level,.colorEditor) input[type=range]:active::-webkit-slider-thumb{box-shadow:0 0 0 4px #74e4c628}
 .flow-progress{display:block;overflow:hidden;width:100%;height:5px;flex:none;border-radius:6px;background:#ffffff21}
 .flow-progress::before{content:"";display:block;height:100%;border-radius:inherit;background:var(--update-accent);width:var(--fill,34%)}
-@media(prefers-reduced-motion:reduce){
+:where(html.reduce-motion){
  .flow-progress:not([aria-valuenow])::before{transform:translateX(95%);animation:flow-pulse 1s ease-in-out infinite alternate}
 }
 @keyframes flow-pulse{from{opacity:.38}to{opacity:1}}
-@media(prefers-reduced-motion:no-preference){
+:where(html:not(.reduce-motion)){
  .flow-progress[aria-valuenow]::before{transition:width .22s ease-out}
  .flow-progress:not([aria-valuenow])::before{animation:flow-wait 1.3s ease-in-out infinite alternate}
 }

@@ -18,6 +18,10 @@ func account(w http.ResponseWriter, r *http.Request) {
 				reply(w, 200, result)
 				return
 			}
+			if codex.ConnectionCode(err) != "" {
+				respond(w, nil, err)
+				return
+			}
 		}
 	}
 	if models {

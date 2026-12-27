@@ -40,6 +40,10 @@ func fixture() {
 	case "--version":
 		fmt.Println("codex-cli offline-fixture")
 	case "login":
+		if os.Getenv("PIXF_TEST_PREFLIGHT") == "login" {
+			fmt.Println("Not logged in to ChatGPT")
+			return
+		}
 		fmt.Println("Logged in using ChatGPT (offline fixture)")
 	case "app-server":
 		fixtureRPC()
@@ -94,6 +98,10 @@ func fixtureRPC() {
 		case "account/read":
 			result = object{"account": object{"type": "chatgpt", "email": "offline@example.invalid", "planType": "offline"}}
 		case "account/rateLimits/read":
+			if os.Getenv("PIXF_TEST_PREFLIGHT") == "network" {
+				enc.Encode(object{"id": m["id"], "error": object{"code": -32603, "message": "error sending request: connection timed out"}})
+				continue
+			}
 			result = object{"rateLimits": object{"primary": object{"usedPercent": 25, "windowDurationMins": 300}}}
 		case "model/list":
 			result = object{"data": []object{{"model": fixtureModel, "displayName": "Offline fixture", "isDefault": true, "supportedReasoningEfforts": []object{{"reasoningEffort": "low"}}}}}

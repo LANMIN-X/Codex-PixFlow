@@ -1415,7 +1415,7 @@ function centerMap(d){
  const p=new DOMPoint(d.ax,d.ay).matrixTransform(d.inverse)
  const dx=main.clientWidth/2-p.x*z-d.x,dy=main.clientHeight/2-p.y*z-d.y
  const start=performance.now()
- const duration=matchMedia('(prefers-reduced-motion: reduce)').matches?0:180
+ const duration=reduceMotion()?0:180
  function step(now){
   const t=duration?Math.max(0,Math.min(1,(now-start)/duration)):1
   const ease=t*(2-t)
@@ -3683,7 +3683,7 @@ function animateRail(compact){
  const to=compact?0:1
  const center=canvasCenter()
  setRail(compact)
- const duration=matchMedia('(prefers-reduced-motion: reduce)').matches?0:220*Math.abs(to-from)
+ const duration=reduceMotion()?0:220*Math.abs(to-from)
  body.style.removeProperty('--rail-progress')
  // Keep the same graph point at the center, including when a transition reverses.
  const shift=canvasCenter()-center
@@ -3727,7 +3727,13 @@ async function api(path,body){
    body={...body,provider:'api',apiRevision:profile.revision}
   }
   const r=await fetch('/'+path,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{}),data=await r.json()
-  if(!r.ok)throw serviceError(data,r.status)
+  if(!r.ok){
+   if(config.accessMode!=='api'&&(data.code==='codex-login-required'||data.code==='codex-network')){
+    connection(data.code==='codex-network'?'连接失败':'需要登录',false,data.error)
+    if(data.code==='codex-login-required'&&path!=='account'&&panel!=='models')show('models')
+   }
+   throw serviceError(data,r.status)
+  }
   return data
  }finally{if(path==='assist')assisting--}
 }
@@ -3850,10 +3856,10 @@ async function check(loadAccount=true){
   else if(r.reason==='cli')connection('CLI 不可用',false,'请检查 Codex CLI 是否能运行并刷新。'+r.detail)
   else if(!r.ok)connection('需要登录',false,'请在终端运行\ncodex login\n选择 ChatGPT 登录后刷新。')
   else{
-   if(!$('#status.online'))connection('ChatGPT 已登录',true,r.version)
+   if(loadAccount&&!$('#status.online'))connection('正在核对账号',true,r.version)
    if(loadAccount)await refreshAccount()
   }
-  return r.ok
+  return r.ok&&(!loadAccount||!!$('#status.online'))
  }catch(err){connection('服务未连接',false,'请重新启动 PixFlow 后刷新。'+err.message);return null}
 }
 async function refresh(watch){
@@ -4617,7 +4623,7 @@ async function run({target,resume=false,recovery=null,owner=active,prepared=null
       if(stopped.some(j=>j.resolutionStop.source===input))throw Error('此节点的原图已被生图服务拒绝，未重新提交。已保留的分块可从该任务导出。')
      }
     }
-    update('提交中')
+    update(useApi||task.uiPlan?'提交中':'检查 Codex 连接')
     if(!psdRun)task.key=await generationKey(task,requestSettings,hashes)
     if(db){
      await saveRun(runKey,{requestId,tabId:owner.id,graph,results,tasks:[task,...tasks],attempts:owner.attempts,settings:requestSettings,target,original})

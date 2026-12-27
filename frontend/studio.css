@@ -9,7 +9,7 @@
  background:#181818;border-radius:20px 20px 0 0;
  box-shadow:0 -10px 36px #0005
 }
-@media(prefers-reduced-motion:no-preference){
+:where(html:not(.reduce-motion)){
  .studio{transition:background-color .2s}
  .studioDrawer{transition:transform .26s cubic-bezier(.2,.78,.22,1)}
  .studio.closing .studioDrawer{transition:transform .18s ease-in}

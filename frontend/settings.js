@@ -40,6 +40,8 @@ const preferenceTips={
 }
 
 if(windowsDesktop){
+ preferenceGroups[0][1].push(['motion','界面动效',['开启','跟随系统','减少']])
+ preferenceTips.motion='控制面板、连线和进度动画，只影响 PixFlow。'
  preferenceTips.notify=preferenceTips.notify.replace('macOS','Windows')
  preferenceTips.snap=preferenceTips.snap.replace('Option','Alt')
  preferenceTips.updates='启动时检查 Windows 应用、风格预设与工作流模板更新。可在「关于」中手动检查。'
@@ -59,9 +61,18 @@ function readPreferences(saved={}){
 }
 
 let prefs=readPreferences()
+function reduceMotion(){
+ const mode=windowsDesktop?prefs.motion:'跟随系统'
+ return mode==='减少'||mode==='跟随系统'&&matchMedia('(prefers-reduced-motion: reduce)').matches
+}
+function applyMotion(){
+ document.documentElement.classList.toggle('reduce-motion',reduceMotion())
+}
 function loadPreferences(){
+ matchMedia('(prefers-reduced-motion: reduce)').addEventListener('change',applyMotion)
  try{prefs=readPreferences(JSON.parse(localStorage.pixFlowSettings||'{}'))}
  catch(err){toast('无法读取设置，已使用默认值。'+err.message)}
+ applyMotion()
  main.dataset.background=prefs.background
 }
 
@@ -78,6 +89,7 @@ function writePreferences(next){
  const updated=readPreferences(next)
  localStorage.pixFlowSettings=JSON.stringify(updated)
  prefs=updated
+ applyMotion()
  main.dataset.background=prefs.background
  hideNodeTip()
  paintFeedback()

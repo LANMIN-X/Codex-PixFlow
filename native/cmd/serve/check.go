@@ -160,6 +160,13 @@ func (s sandbox) check() (err error) {
 			assert(!bytes.Contains(read(filepath.Join(s.data, "images-api.json")), []byte(fixtureKey)), "DPAPI 文件包含明文")
 		}
 		request := object{"prompt": "静态几何图", "alpha": false, "refs": []string{}, "requestId": "8151d785-e15a-4f4c-b4d2-e5db17516950", "model": fixtureModel, "effort": "low"}
+		for _, tc := range []struct{ mode, code string }{{"login", "codex-login-required"}, {"network", "codex-network"}} {
+			must(os.Setenv("PIXF_TEST_PREFLIGHT", tc.mode))
+			failure := decode(h.request("POST", "/run", "application/json", encode(request), 400, h.origin))
+			must(os.Unsetenv("PIXF_TEST_PREFLIGHT"))
+			assert(failure["code"] == tc.code, "连接失败提示错误 %v", failure)
+			assert(bytes.Equal(bytes.TrimSpace(h.get("/jobs")), []byte("[]")), "未通过连接检查时不应入队")
+		}
 		id = decode(h.send("/run", request))["id"].(string)
 		assert(decode(h.send("/run", request))["id"] == id, "任务重复提交")
 		item := h.job(id, "done")

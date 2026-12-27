@@ -101,6 +101,13 @@ const settings=fs.readFileSync(frontend+'/settings.js','utf8')
 const {prefs,readPreferences,preferenceTips}=eval('"use strict";'+settings+'\n;({prefs,readPreferences,preferenceTips})')
 assert.deepEqual(Object.keys(preferenceTips).sort(),Object.keys(prefs).sort())
 assert.ok(Object.values(preferenceTips).every(text=>text.trim()))
+{
+ const win=require('node:vm').runInNewContext(settings+'\n;({reduceMotion,set(mode){prefs=readPreferences({motion:mode})}})',{windowsDesktop:true,matchMedia:()=>({matches:true})})
+ assert.equal(win.reduceMotion(),false)
+ win.set('跟随系统');assert.equal(win.reduceMotion(),true)
+ win.set('减少');assert.equal(win.reduceMotion(),true)
+ win.set('开启');assert.equal(win.reduceMotion(),false)
+}
 assert.equal(prefs.limit,2000)
 assert.equal(prefs.sound,true)
 assert.equal(readPreferences({sound:false}).sound,false)
@@ -1658,7 +1665,7 @@ const DOMPoint=class{
  matrixTransform({scale,left,top}){return {x:(this.x-left*this.w)*scale,y:(this.y-top*this.w)*scale}}
 }
 let drag,canvasPinch,x=60,y=-40,z=.5,mapFrame
-const frames=[],requestAnimationFrame=fn=>frames.push(fn),performance={now:()=>0},matchMedia=()=>({matches:false})
+const frames=[],requestAnimationFrame=fn=>frames.push(fn),performance={now:()=>0},reduceMotion=()=>false
 const queueViewport=()=>{},moveViewport=()=>{},clearFocus=()=>{},closeSelect=()=>{}
 `+js.slice(js.indexOf("$('#map').onpointerdown="),js.indexOf('const macCanvas='))+
  js.slice(js.indexOf('window.onpointermove='),js.indexOf('window.onpointerup='))+`

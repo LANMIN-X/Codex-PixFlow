@@ -181,6 +181,13 @@ func setupTray(w *mygo.Window, alerts *TaskAlerts) {
 	}
 	alerts.tray = tray
 	quitting := false
+	if runtime.GOOS == "windows" {
+		tray.OnClick(func() {
+			if !quitting {
+				show()
+			}
+		})
+	}
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) { quitting = true })
 	mygo.App.OnQuitCanceled(func() { quitting = false })
 	mygo.App.OnWillQuit(func(*mygo.QuitEvent) { tray.Destroy() })

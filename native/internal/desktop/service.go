@@ -81,6 +81,10 @@ func respond(w http.ResponseWriter, v any, e error) {
 		reply(w, 200, v)
 		return
 	}
+	if code := codex.ConnectionCode(e); code != "" {
+		reply(w, 400, M{"error": e.Error(), "code": code})
+		return
+	}
 	if errors.Is(e, library.ErrModel) {
 		reply(w, 400, M{"error": e.Error(), "code": "depth-model-required"})
 		return
