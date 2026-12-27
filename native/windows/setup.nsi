@@ -185,7 +185,9 @@ Function un.ReadOptions
   SendMessage $0 ${BM_GETCHECK} 0 0 $DeleteLibs
   ${If} $DeleteImages == 1
   ${AndIf} $DeleteLibs == 1
-    MessageBox MB_YESNO|MB_ICONWARNING|MB_DEFBUTTON2 "确认彻底卸载？程序目录中的生成图片、依赖、工作流草稿和设置都将永久删除。" /SD IDNO IDYES confirmed
+    ; MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2, default to No.
+    System::Call 'user32::MessageBoxW(p $HWNDPARENT, w "确认彻底卸载？程序目录中的生成图片、依赖、工作流草稿和设置都将永久删除。", w "卸载 Codex PixFlow", i 0x134)i.r0'
+    StrCmp $0 6 confirmed
     Abort
     confirmed:
   ${EndIf}
