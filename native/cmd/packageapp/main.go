@@ -22,7 +22,7 @@ import (
 
 const (
 	appName    = "Codex PixFlow"
-	winRev     = "14"
+	winRev     = "15"
 	previewRev = "2"
 	macChannel = "pixflow-3"
 	winChannel = "pixflow-windows-1"

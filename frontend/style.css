@@ -160,7 +160,8 @@ main::before{
   box-sizing:border-box;background-origin:content-box
  }
 }
-#world,main.moving .node.selected{will-change:transform}
+/* WebView2 reuses the original raster when the world is permanently promoted. */
+:root:not(.windows) #world,main.moving .node.selected{will-change:transform}
 #emptyCanvas{position:absolute;inset:0 12px 60px;display:grid;align-content:center;justify-items:center;gap:18px;pointer-events:none}
 #emptyCanvas>div{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;width:min(100%,350px)}
 #emptyCanvas button{pointer-events:auto;justify-content:flex-start;gap:12px;padding:14px 18px;background:var(--sidebar);border:1px solid var(--border);border-radius:12px;font-size:14px}
