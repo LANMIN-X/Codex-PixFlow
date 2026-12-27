@@ -81,10 +81,14 @@ static void line(HDC dc, int x, int y, int x2, int y2);
 static void paintRemoval(HDC dc) {
     fill(dc,box(0,0,510,400),RGB(64,65,68),14);
     fill(dc,box(1,1,508,398),SURFACE,13);
-    HICON icon = (HICON)SendMessageW(frame,WM_GETICON,ICON_SMALL,0);
-    if (!icon) icon = (HICON)SendMessageW(frame,WM_GETICON,ICON_BIG,0);
-    if (icon) DrawIconEx(dc,px(18),px(11),icon,px(19),px(19),0,NULL,DI_NORMAL);
-    text(dc,box(icon ? 45 : 20,8,250,24),L"Codex PixFlow",detail,RGB(211,212,214),LEFT_TEXT);
+    HDC src = CreateCompatibleDC(dc);
+    HGDIOBJ previous = SelectObject(src,brand);
+    SetStretchBltMode(dc,HALFTONE);
+    SetBrushOrgEx(dc,0,0,NULL);
+    StretchBlt(dc,px(19),px(13),px(19),px(14),src,0,0,126,93,SRCCOPY);
+    SelectObject(src,previous);
+    DeleteDC(src);
+    text(dc,box(45,8,250,24),L"Codex PixFlow",detail,RGB(211,212,214),LEFT_TEXT);
     text(dc,box(30,53,450,32),L"卸载 Codex PixFlow",heading,RGB(245,245,245),LEFT_TEXT);
     text(dc,box(30,88,450,23),L"仅清理程序目录。自选目录和手动导出的文件会保留。",body,SUBTLE,LEFT_TEXT);
     fill(dc,box(30,131,450,147),RGB(58,60,63),11);
@@ -184,6 +188,11 @@ static void drawButton(DRAWITEMSTRUCT *item) {
 
 // Keep native auto-checkbox semantics, hit testing and keyboard navigation.
 static void drawOption(HWND h,HDC dc) {
+    // WM_PRINTCLIENT can supply a shared DC without a child clip.
+    int saved = SaveDC(dc);
+    RECT bounds;
+    GetClientRect(h,&bounds);
+    IntersectClipRect(dc,0,0,bounds.right,bounds.bottom);
     BOOL image = GetDlgCtrlID(h) == DELETE_IMAGES;
     BOOL checked = SendMessageW(h,BM_GETCHECK,0,0) == BST_CHECKED;
     BOOL hot = GetPropW(h,L"hot") != NULL;
@@ -222,6 +231,7 @@ static void drawOption(HWND h,HDC dc) {
         RECT focus = box(409,22,27,27);
         DrawFocusRect(dc,&focus);
     }
+    RestoreDC(dc,saved);
 }
 
 static LRESULT CALLBACK buttonProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l,UINT_PTR id,DWORD_PTR ref) {
