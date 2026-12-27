@@ -47,7 +47,7 @@ VIAddVersionKey "LegalCopyright" "Codex PixFlow"
 Page custom Welcome
 Page instfiles "" Progress
 Page custom Finish OpenApp
-UninstPage custom un.Confirm
+UninstPage custom un.Confirm un.ReadOptions
 UninstPage instfiles "" un.Progress
 UninstPage custom un.Finish
 LoadLanguageFile "${NSISDIR}/Contrib/Language files/SimpChinese.nlf"
@@ -55,6 +55,8 @@ Var Panel
 Var Existing
 Var Stage
 Var Previous
+Var DeleteImages
+Var DeleteLibs
 
 !macro LockSetup PREFIX
 Function ${PREFIX}LockSetup
@@ -176,6 +178,19 @@ Function un.Confirm
   nsDialogs::Show
 FunctionEnd
 
+Function un.ReadOptions
+  GetDlgItem $0 $HWNDPARENT 3105
+  SendMessage $0 ${BM_GETCHECK} 0 0 $DeleteImages
+  GetDlgItem $0 $HWNDPARENT 3106
+  SendMessage $0 ${BM_GETCHECK} 0 0 $DeleteLibs
+  ${If} $DeleteImages == 1
+  ${AndIf} $DeleteLibs == 1
+    MessageBox MB_YESNO|MB_ICONWARNING|MB_DEFBUTTON2 "确认彻底卸载？程序目录中的生成图片、依赖、工作流草稿和设置都将永久删除。" /SD IDNO IDYES confirmed
+    Abort
+    confirmed:
+  ${EndIf}
+FunctionEnd
+
 Function un.Progress
   FindWindow $Panel "#32770" "" $HWNDPARENT
   !insertmacro Surface 5
@@ -287,6 +302,8 @@ Section "PixFlow"
 SectionEnd
 
 Function un.onInit
+  StrCpy $DeleteImages 0
+  StrCpy $DeleteLibs 0
   Call un.LockSetup
   SetAutoClose true
   ReadRegStr $Existing HKCU "${ID}" "InstallLocation"
@@ -304,7 +321,20 @@ Function un.onInit
 FunctionEnd
 
 Section "Uninstall"
+  Call un.CheckClosed
   SetOutPath "$TEMP"
+  InitPluginsDir
+  ClearErrors
+  File /oname=$PLUGINSDIR\PixFlowCleanup.exe "PixFlowCleanup.exe"
+  IfErrors cleanupFailed
+  ExecWait '"$PLUGINSDIR\PixFlowCleanup.exe" "$INSTDIR" "$DeleteImages" "$DeleteLibs"' $0
+  IfErrors cleanupFailed
+  StrCmp $0 0 cleaned
+  cleanupFailed:
+    MessageBox MB_ICONSTOP "未能完成数据清理。请退出程序，检查文件占用、权限和目录链接后重试。" /SD IDOK
+    SetErrorLevel 9
+    Abort
+  cleaned:
   !insertmacro RemoveFiles "$INSTDIR\app"
   IfFileExists "$INSTDIR\app\${APP}" 0 removed
   MessageBox MB_ICONSTOP "应用文件仍被占用，请退出后重试。" /SD IDOK

@@ -2,11 +2,12 @@
 // Keep the NSIS wizard, file extraction and cancellation rules in control.
 #include <windows.h>
 #include <commctrl.h>
+#include <uxtheme.h>
 #include <shlobj.h>
 #include <nsis/pluginapi.h>
 
 enum Page { INSTALL, UPDATE, PROGRESS, FINISH, REMOVE, REMOVING, REMOVED, LOCATION };
-enum Control { PRIMARY = 3101, SECONDARY, MINIMIZE_APP, CLOSE_APP };
+enum Control { PRIMARY = 3101, SECONDARY, MINIMIZE_APP, CLOSE_APP, DELETE_IMAGES, DELETE_LIBS };
 #define BG RGB(23,23,23)
 #define MINT RGB(116,228,198)
 #define MUTED RGB(172,172,172)
@@ -72,6 +73,15 @@ static BOOL busy(void) { return page == PROGRESS || page == REMOVING; }
 static void paint(HDC dc) {
     RECT r = box(0,0,460,294);
     fill(dc, r, BG, 0);
+    if (page == REMOVE) {
+        text(dc, box(44,28,372,29), L"卸载 Codex PixFlow", action, RGB(250,250,250), DT_SINGLELINE|DT_VCENTER);
+        text(dc, box(44,59,372,22), L"仅清理程序目录，自选保存位置和手动导出文件不受影响。", body, MUTED, DT_SINGLELINE|DT_VCENTER);
+        BOOL all = IsDlgButtonChecked(frame,DELETE_IMAGES) == BST_CHECKED &&
+                   IsDlgButtonChecked(frame,DELETE_LIBS) == BST_CHECKED;
+        text(dc, box(44,151,380,24), all ? L"两项全选将同时删除工作流草稿和设置，无法撤销。" : L"未勾选的内容、工作流草稿和设置将保留。",
+             body, all ? RGB(255,176,120) : MUTED, DT_SINGLELINE|DT_VCENTER);
+        return;
+    }
     if (page == LOCATION) {
         text(dc, box(35,49,390,26), L"安装位置", action, RGB(250,250,250), DT_SINGLELINE|DT_VCENTER);
         fill(dc, box(35,90,390,84), RGB(35,35,35), 8);
@@ -95,7 +105,6 @@ static void paint(HDC dc) {
         if (percent) fill(dc, box(85,186,290*percent/100,5), MINT, 2);
     } else {
         LPCWSTR msg = version;
-        if (page == REMOVE) msg = L"卸载后将保留工作流、图片和已下载的依赖";
         if (page == REMOVED) msg = L"已卸载";
         if (page == FINISH) msg = L"安装完成";
         label(dc, 114, msg);
@@ -172,6 +181,22 @@ static void button(int id, LPCWSTR caption, int x,int y,int width,int height) {
     InvalidateRect(h,NULL,FALSE);
 }
 
+static void option(int id, LPCWSTR caption, int y) {
+    HWND h = GetDlgItem(frame,id);
+    if (page != REMOVE) {
+        if (h) ShowWindow(h, SW_HIDE);
+        return;
+    }
+    if (!h) {
+        h = CreateWindowExW(0,L"BUTTON",caption,WS_CHILD|WS_TABSTOP|BS_AUTOCHECKBOX,
+                            px(44),px(y),px(372),px(28),frame,(HMENU)(INT_PTR)id,module,NULL);
+        SetWindowTheme(h,L"",L"");
+        SendMessageW(h,WM_SETFONT,(WPARAM)body,FALSE);
+        SendMessageW(h,BM_SETCHECK,BST_UNCHECKED,0);
+    }
+    ShowWindow(h,SW_SHOW);
+}
+
 static void layout(enum Page next) {
     page = next;
     LPCWSTR primary = NULL, secondary = NULL;
@@ -184,6 +209,8 @@ static void layout(enum Page next) {
     case LOCATION: primary=L"确定"; secondary=L"更改位置"; break;
     default: break;
     }
+    option(DELETE_IMAGES,L"删除生成的图片（含动图、重构原片和生成记录）",88);
+    option(DELETE_LIBS,L"删除依赖（含深度模型、风格库和模板缓存）",118);
     button(PRIMARY,primary,126,188,208,42);
     button(SECONDARY,secondary,166,238,128,32);
     button(MINIMIZE_APP,L"最小化",375,1,42,34);
@@ -238,10 +265,22 @@ static LRESULT CALLBACK wizard(HWND h,UINT msg,WPARAM w,LPARAM l,UINT_PTR id,DWO
     case WM_LBUTTONDOWN:
         ReleaseCapture();
         return SendMessageW(h,WM_NCLBUTTONDOWN,HTCAPTION,GetMessagePos());
+    case WM_CTLCOLORSTATIC:
+        if (GetDlgCtrlID((HWND)l) == DELETE_IMAGES || GetDlgCtrlID((HWND)l) == DELETE_LIBS) {
+            SetTextColor((HDC)w,RGB(235,235,235));
+            SetBkColor((HDC)w,BG);
+            SetDCBrushColor((HDC)w,BG);
+            return (LRESULT)GetStockObject(DC_BRUSH);
+        }
+        break;
     case WM_DRAWITEM:
         if (w >= PRIMARY && w <= CLOSE_APP) { drawButton((DRAWITEMSTRUCT*)l); return TRUE; }
         break;
     case WM_COMMAND:
+        if (LOWORD(w) == DELETE_IMAGES || LOWORD(w) == DELETE_LIBS) {
+            InvalidateRect(h,NULL,FALSE);
+            return 0;
+        }
         if (LOWORD(w) >= PRIMARY && LOWORD(w) <= CLOSE_APP) {
             if (HIWORD(w)==BN_CLICKED) command(LOWORD(w));
             return 0;
@@ -306,7 +345,7 @@ __declspec(dllexport) void Show(HWND parent,int size,LPWSTR vars,stack_t **stack
     // NSIS still drives its original pages and progress control off screen.
     for (HWND child = GetWindow(frame,GW_CHILD); child; child = GetWindow(child,GW_HWNDNEXT)) {
         int cid = GetDlgCtrlID(child);
-        if (cid >= PRIMARY && cid <= CLOSE_APP) continue;
+        if (cid >= PRIMARY && cid <= DELETE_LIBS) continue;
         SetWindowRgn(child,CreateRectRgn(0,0,0,0),FALSE);
         if (child != panel) ShowWindow(child,SW_HIDE);
     }

@@ -140,7 +140,7 @@ func buildUI(dir string, release bool) (string, string) {
 	if release {
 		args = append(args, "-DRELEASE")
 	}
-	args = append(args, "-shared", "-Os", "-s", "-DUNICODE", "-D_UNICODE", "-isystem", sdk, filepath.Join(native, "windows", "setup_ui.c"), "-luser32", "-lgdi32", "-lcomctl32", "-lshell32", "-lole32", "-o", "PixFlowUI.dll")
+	args = append(args, "-shared", "-Os", "-s", "-DUNICODE", "-D_UNICODE", "-isystem", sdk, filepath.Join(native, "windows", "setup_ui.c"), "-luxtheme", "-luser32", "-lgdi32", "-lcomctl32", "-lshell32", "-lole32", "-o", "PixFlowUI.dll")
 	command(dir, nil, nil, tool("ZIG", "ziglang/zig", "zig"), args...)
 	for name, width := range map[string]string{"mark": "126", "wordmark": "654"} {
 		command(dir, nil, nil, "rsvg-convert", "-w", width, "-o", name+".png", filepath.Join(native, "brand", name+".svg"))
@@ -161,6 +161,7 @@ func installer(archive, expected, output string, release bool) {
 	}
 	share := verifyResources(res, false, release)
 	compiler, nsis := buildUI(dir, release)
+	command(native, []string{"GOOS=windows", "GOARCH=amd64", "CGO_ENABLED=0"}, nil, "go", "build", "-trimpath", "-ldflags=-H=windowsgui -s -w", "-o", filepath.Join(dir, "PixFlowCleanup.exe"), "./cmd/uninstall")
 	var total int64
 	var manifest []map[string]string
 	for _, name := range files {
