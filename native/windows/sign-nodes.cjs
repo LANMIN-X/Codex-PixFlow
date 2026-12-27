@@ -25,7 +25,7 @@ const payload = Buffer.from((app
   ? ['Codex PixFlow application', 'windows-x64', version, pack.size, pack.sha256]
   : ['Codex PixFlow nodes', channel, api, version, source]).join('\n'))
 pack.signature = crypto.sign(null, payload, privateKey).toString('base64')
-fs.writeFileSync(target, JSON.stringify(pack) + '\n')
+fs.writeFileSync(target, JSON.stringify(app ? pack : {channel, api, version, source, signature: pack.signature}) + '\n')
 if (!app) fs.writeFileSync(pub, publicKey.export({format:'der',type:'spki'}).subarray(-32).toString('base64') + '\n')
 const saved = JSON.parse(fs.readFileSync(target))
 if (saved.version !== version || saved.source !== source || saved.sha256 !== pack.sha256 || saved.size !== pack.size || !crypto.verify(null, payload, publicKey, Buffer.from(saved.signature, 'base64')))
