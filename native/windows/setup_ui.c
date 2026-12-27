@@ -4,6 +4,7 @@
 #include <windows.h>
 #include <shlobj.h>
 #include <initguid.h>
+#include <wincodec.h>
 #include <d2d1.h>
 #include <dwrite.h>
 #include <dwmapi.h>
@@ -46,17 +47,21 @@ static ID2D1Factory *factory;
 static IDWriteFactory *fonts;
 static ID2D1DCRenderTarget *target;
 static ID2D1SolidColorBrush *ink;
-static ID2D1Bitmap *logo;
+static ID2D1Bitmap *logo,*symbol;
+static IWICImagingFactory *imaging;
+static IDWriteRenderingParams *renderParams;
+static BOOL comInitialized;
 static IDWriteTextFormat *body,*action,*heading,*detail,*rowTitle,*pathText;
 #define DROP(x) do { if (x) { IUnknown_Release((IUnknown*)(x)); (x)=NULL; } } while(0)
 static void releaseSurface(void) {
-    DROP(logo); DROP(ink); DROP(target);
+    DROP(symbol); DROP(logo); DROP(ink); DROP(target);
 }
 static UINT_PTR __cdecl lifetime(enum NSPIM event) {
     if (event == NSPIM_UNLOAD) {
         releaseSurface();
         DROP(body); DROP(action); DROP(heading); DROP(detail); DROP(rowTitle); DROP(pathText);
-        DROP(fonts); DROP(factory);
+        DROP(renderParams); DROP(imaging); DROP(fonts); DROP(factory);
+        if (comInitialized) CoUninitialize();
         DeleteObject(brand);
     }
     return 0;
@@ -80,7 +85,12 @@ static IDWriteTextFormat *font(float size,int weight) {
 static void initUI(void) {
     requireUI(SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED,&IID_ID2D1Factory,NULL,(void**)&factory)));
     requireUI(SUCCEEDED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED,&IID_IDWriteFactory,(IUnknown**)&fonts)));
-    body=font(13,400); detail=font(12.5f,400); rowTitle=font(14.5f,600);
+    comInitialized=SUCCEEDED(CoInitializeEx(NULL,COINIT_APARTMENTTHREADED));
+    requireUI(SUCCEEDED(CoCreateInstance(&CLSID_WICImagingFactory,NULL,CLSCTX_INPROC_SERVER,
+        &IID_IWICImagingFactory,(void**)&imaging)));
+    requireUI(SUCCEEDED(IDWriteFactory_CreateCustomRenderingParams(fonts,1.8f,0,0,
+        DWRITE_PIXEL_GEOMETRY_FLAT,DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,&renderParams)));
+    body=font(13.5f,400); detail=font(13,400); rowTitle=font(15,500);
     heading=font(22,600); action=font(15,600); pathText=font(13,400);
     IDWriteTextFormat_SetWordWrapping(pathText,DWRITE_WORD_WRAPPING_CHARACTER);
 }
@@ -105,6 +115,7 @@ static void begin(HWND h,HDC dc,COLORREF bg) {
         requireUI(SUCCEEDED(ID2D1Factory_CreateDCRenderTarget(factory,&props,&target)));
         D2D1_COLOR_F c=color(bg);
         requireUI(SUCCEEDED(ID2D1DCRenderTarget_CreateSolidColorBrush(target,&c,NULL,&ink)));
+        ID2D1DCRenderTarget_SetTextRenderingParams(target,renderParams);
         ID2D1DCRenderTarget_SetTextAntialiasMode(target,D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
     }
     requireUI(SUCCEEDED(ID2D1DCRenderTarget_BindDC(target,dc,&r)));
@@ -130,29 +141,35 @@ static void line(float x,float y,float u,float v,COLORREF c,float width) {
 }
 static void text(D2D1_RECT_F r,LPCWSTR str,IDWriteTextFormat *f,COLORREF c,BOOL center) {
     IDWriteTextFormat_SetTextAlignment(f,center?DWRITE_TEXT_ALIGNMENT_CENTER:DWRITE_TEXT_ALIGNMENT_LEADING);
-    ID2D1DCRenderTarget_DrawText(target,str,lstrlenW(str),f,&r,brush(c),D2D1_DRAW_TEXT_OPTIONS_CLIP,DWRITE_MEASURING_MODE_NATURAL);
+    ID2D1DCRenderTarget_DrawText(target,str,lstrlenW(str),f,&r,brush(c),D2D1_DRAW_TEXT_OPTIONS_CLIP|D2D1_DRAW_TEXT_OPTIONS_NO_SNAP,DWRITE_MEASURING_MODE_NATURAL);
 }
-static void drawBrand(HDC dc,BOOL mark) {
-    if (!logo) {
-        BITMAP b;
-        requireUI(GetObjectW(brand,sizeof(b),&b)!=0);
-        BITMAPINFO bi={0};
-        bi.bmiHeader=(BITMAPINFOHEADER){sizeof(BITMAPINFOHEADER),b.bmWidth,-b.bmHeight,1,32,BI_RGB};
-        void *buf=HeapAlloc(GetProcessHeap(),0,b.bmWidth*b.bmHeight*4);
-        requireUI(buf && GetDIBits(dc,brand,0,b.bmHeight,buf,&bi,DIB_RGB_COLORS)==b.bmHeight);
-        D2D1_BITMAP_PROPERTIES props={{DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_IGNORE},96,96};
-        D2D1_SIZE_U size={b.bmWidth,b.bmHeight};
-        HRESULT hr=ID2D1DCRenderTarget_CreateBitmap(target,size,buf,b.bmWidth*4,&props,&logo);
-        HeapFree(GetProcessHeap(),0,buf);
-        requireUI(SUCCEEDED(hr));
+// The baked artwork is 3x. Downsample once with an area filter before
+// handing it to Direct2D, whose bilinear sampler loses thin logo strokes.
+static void drawBrand(BOOL mark) {
+    ID2D1Bitmap **bitmap=mark?&symbol:&logo;
+    int w=mark?19:269,h=mark?14:31;
+    if (!*bitmap) {
+        IWICBitmap *source=NULL;
+        IWICBitmapClipper *clip=NULL;
+        IWICBitmapScaler *scale=NULL;
+        IWICBitmapSource *pixels=NULL;
+        WICRect crop={0,0,mark?126:807,93};
+        requireUI(SUCCEEDED(IWICImagingFactory_CreateBitmapFromHBITMAP(imaging,brand,NULL,WICBitmapIgnoreAlpha,&source)));
+        requireUI(SUCCEEDED(IWICImagingFactory_CreateBitmapClipper(imaging,&clip)));
+        requireUI(SUCCEEDED(IWICBitmapClipper_Initialize(clip,(IWICBitmapSource*)source,&crop)));
+        requireUI(SUCCEEDED(IWICImagingFactory_CreateBitmapScaler(imaging,&scale)));
+        requireUI(SUCCEEDED(IWICBitmapScaler_Initialize(scale,(IWICBitmapSource*)clip,px(w),px(h),WICBitmapInterpolationModeFant)));
+        requireUI(SUCCEEDED(WICConvertBitmapSource(&GUID_WICPixelFormat32bppPBGRA,(IWICBitmapSource*)scale,&pixels)));
+        requireUI(SUCCEEDED(ID2D1DCRenderTarget_CreateBitmapFromWicBitmap(target,pixels,NULL,bitmap)));
+        DROP(pixels); DROP(scale); DROP(clip); DROP(source);
     }
-    D2D1_RECT_F dst=mark?rect(19,13,19,14):rect(96,71,269,31);
-    D2D1_RECT_F src=rect(0,0,126,93);
-    ID2D1DCRenderTarget_DrawBitmap(target,logo,&dst,1,D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,mark?&src:NULL);
+    float unit=96.f/dpi;
+    D2D1_RECT_F dst=rect(px(mark?19:96)*unit,px(mark?13:71)*unit,px(w)*unit,px(h)*unit);
+    ID2D1DCRenderTarget_DrawBitmap(target,*bitmap,&dst,1,D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,NULL);
 }
 static BOOL busy(void) { return page == PROGRESS || page == REMOVING; }
-static void paintRemoval(HDC dc) {
-    drawBrand(dc,TRUE);
+static void paintRemoval(void) {
+    drawBrand(TRUE);
     text(rect(45,8,250,24),L"Codex PixFlow",detail,RGB(211,212,214),FALSE);
     text(rect(30,52,450,34),L"卸载 Codex PixFlow",heading,RGB(245,245,245),FALSE);
     text(rect(30,88,450,23),L"仅清理程序目录。自选目录和手动导出的文件会保留。",body,SUBTLE,FALSE);
@@ -165,13 +182,13 @@ static void paintRemoval(HDC dc) {
 }
 static void paint(HDC dc) {
     begin(frame,dc,page==REMOVE?SURFACE:BG);
-    if (page==REMOVE) paintRemoval(dc);
+    if (page==REMOVE) paintRemoval();
     else if (page==LOCATION) {
         text(rect(35,49,390,26),L"安装位置",action,RGB(250,250,250),FALSE);
         shape(rect(35,90,390,84),8,RGB(35,35,35),0);
         text(rect(48,99,364,66),directory,pathText,RGB(220,220,220),FALSE);
     } else {
-        drawBrand(dc,FALSE);
+        drawBrand(FALSE);
         if (busy()) {
             WCHAR msg[64];
             wsprintfW(msg,L"%s   %d%%",page==PROGRESS?L"正在安装":L"正在卸载",percent);

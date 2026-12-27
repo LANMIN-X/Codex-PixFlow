@@ -140,7 +140,7 @@ func buildUI(dir string, release bool) (string, string) {
 	if release {
 		args = append(args, "-DRELEASE")
 	}
-	args = append(args, "-shared", "-Os", "-s", "-DUNICODE", "-D_UNICODE", "-isystem", sdk, filepath.Join(native, "windows", "setup_ui.c"), "-ld2d1", "-ldwrite", "-ldwmapi", "-luxtheme", "-luser32", "-lgdi32", "-lcomctl32", "-lshell32", "-lole32", "-o", "PixFlowUI.dll")
+	args = append(args, "-shared", "-Os", "-s", "-DUNICODE", "-D_UNICODE", "-isystem", sdk, filepath.Join(native, "windows", "setup_ui.c"), "-lwindowscodecs", "-ld2d1", "-ldwrite", "-ldwmapi", "-luxtheme", "-luser32", "-lgdi32", "-lcomctl32", "-lshell32", "-lole32", "-o", "PixFlowUI.dll")
 	command(dir, nil, nil, tool("ZIG", "ziglang/zig", "zig"), args...)
 	for name, width := range map[string]string{"mark": "126", "wordmark": "654"} {
 		command(dir, nil, nil, "rsvg-convert", "-w", width, "-o", name+".png", filepath.Join(native, "brand", name+".svg"))
