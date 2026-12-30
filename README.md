@@ -17,8 +17,8 @@
 </p>
 
 <p>
-  <a href="https://github.com/LANMIN-X/Codex-PixFlow/releases/download/v0.6.7/Codex-PixFlow-0.6.7-darwin-arm64.dmg"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD_Mac_%E7%89%88-v0.6.7-137F70?style=for-the-badge&logo=apple&logoColor=white&labelColor=181B20" width="254" alt="下载 Mac 版 v0.6.7（Apple 芯片）" /></a>
-  <a href="https://github.com/LANMIN-X/Codex-PixFlow/releases/download/v0.6.7/Codex-PixFlow-0.6.7-windows-x64-Setup.exe"><img src="https://img.shields.io/badge/Windows_x64-v0.6.7-137F70?style=for-the-badge&labelColor=181B20" alt="下载 Windows x64 版 v0.6.7" /></a>
+  <a href="https://github.com/LANMIN-X/Codex-PixFlow/releases/download/v0.6.8/Codex-PixFlow-0.6.8-darwin-arm64.dmg"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD_Mac_%E7%89%88-v0.6.8-137F70?style=for-the-badge&logo=apple&logoColor=white&labelColor=181B20" width="254" alt="下载 Mac 版 v0.6.8（Apple 芯片）" /></a>
+  <a href="https://github.com/LANMIN-X/Codex-PixFlow/releases/download/v0.6.8/Codex-PixFlow-0.6.8-windows-x64-Setup.exe"><img src="https://img.shields.io/badge/Windows_x64-v0.6.8-137F70?style=for-the-badge&labelColor=181B20" alt="下载 Windows x64 版 v0.6.8" /></a>
 </p>
 
 [🔍 效果对比](#效果对比) · [🖼️ 示例工作流](#示例工作流) · [🧩 节点介绍](#节点介绍) · [🤖 接入智能体](#接入-ai-智能体) · [📖 使用手册](docs/GUIDE.md) · [💬 问题反馈](https://github.com/LANMIN-X/Codex-PixFlow/issues)
