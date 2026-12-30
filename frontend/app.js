@@ -4908,7 +4908,7 @@ function visibleJobs(items,queue,retries,query='',state=''){
 function jobMarkup(j,{managed=false,retry=false,linked=false}={}){
  const date=new Date(j.time).toLocaleString('zh-CN',{hour12:false})
  const progress=j.resolutionPreview
- const state={running:j.localClean?'修复中':progress?'生成中 · '+progress.received+'/'+(progress.grid[0]*progress.grid[1]):'生成中',waiting:'等待中',error:j.resolutionStop?(j.resolutionStop.code==='moderation'?'审核中止':'生成被拒绝'):'失败',cancel:'已取消'}[j.state]
+ const state={running:j.localClean?'修复中':progress?'生成中 · '+progress.received+'/'+(progress.grid[0]*progress.grid[1]):'生成中',waiting:'等待中',error:j.resolutionResume?.repaired?'等待继续':j.resolutionStop?(j.resolutionStop.code==='moderation'?'审核中止':'生成被拒绝'):'失败',cancel:'已取消'}[j.state]
  const active=inProgress(j)
  const image=j.image?'<button class="thumb" data-act="open" aria-label="放大预览 '+date+'"><img data-loading loading="lazy" alt="" src="'+esc(j.image)+'"></button>':''
  const symbol=image?'':'<span class="task-symbol">'+icon(j.gif?'film':'image')+'</span>'
@@ -4921,8 +4921,8 @@ function jobMarkup(j,{managed=false,retry=false,linked=false}={}){
   btn('saveHistory','重试保存记录','save')+(j.image?btn('folder','打开所在目录','folder'):'')+'</div>':''
  const resume=j.resolutionResume
  const stopped=j.resolutionStop
- const keep=stopped?'<span class="task-resume-label">已保留 '+Number(stopped.saved)+'/'+Number(stopped.total)+' 块</span>':resume?'<span class="task-resume-label">'+(resume.accepted?'已保留 '+resume.accepted+'/'+resume.total+' 块':'未收到裁片')+'</span>':''
- const control=stopped?(stopped.exportable?btn('exportResolution','导出已保留分块','save'):''):resume?btn('resumeResolution','重试并继续','play'):retry?btn('retry',j.resolution?.tiles?'重新生成全部 '+j.resolution.tiles+' 块':'从失败任务继续','play'):active&&!managed?btn('cancel','停止任务','stop'):''
+ const keep=stopped?'<span class="task-resume-label">已保留 '+Number(stopped.saved)+'/'+Number(stopped.total)+' 块</span>':resume?'<span class="task-resume-label">'+(resume.accepted?'已保留 '+resume.accepted+'/'+resume.total+' 块':resume.retryTile?'首块已拒收':'未收到裁片')+'</span>':''
+ const control=stopped?(stopped.exportable?btn('exportResolution','导出已保留分块','save'):''):resume?btn('resumeResolution',resume.retryTile?'重绘第 '+resume.retryTile+' 块':resume.repaired?'继续生成':'重试并继续','play'):retry?btn('retry',j.resolution?.tiles?'重新生成全部 '+j.resolution.tiles+' 块':'从失败任务继续','play'):active&&!managed?btn('cancel','停止任务','stop'):''
  const snippet=esc((j.prompt||format).trim().slice(0,100))
  return '<div class="job-item" data-id="'+esc(j.id)+'" data-state="'+esc(j.state)+'">'+title+image+
   '<details class="history-info"><summary title="任务详情">'+symbol+'<span class="job-heading"><strong>'+snippet+'</strong><span>'+format+badge+keep+'</span>'+
@@ -5265,6 +5265,9 @@ function paintResolutionNodeAction(tab,node,el){
  const job=old.digest&&scope.candidates.find(job=>job.resolutionResumeSource===old.digest)
  if(!job)return reset()
  button.dataset.jobId=job.id
+ const plan=job.resolutionResume
+ const label=plan.retryTile?'重绘第 '+plan.retryTile+' 块':plan.repaired?'继续生成':'重试并继续'
+ if(button.lastChild?.nodeType===3)button.lastChild.nodeValue=label
  button.hidden=false
  button.disabled=resolutionResuming.has(job.id)
 }
@@ -5324,6 +5327,7 @@ async function nodeResolutionResumeBinding(job,origin){
  return canvas&&eligible()?canvas:null
 }
 function resolutionResumeMessage(plan){
+ if(plan.retryTile)return '只重绘第 '+plan.retryTile+' 块，最多调用 Codex 一次。已通过的 '+plan.accepted+' 块保持不变。'+(plan.remaining>1?'重绘通过后暂停，确认后再生成其余分块。':'重绘通过后自动拼合。')
  if(!plan.remaining)return '全部裁片都已保留，本次只重新拼接，不调用 Codex。'
  if(!plan.accepted)return '上一轮还没收到可用裁片。将用原图重试第一块，再继续剩余流程；本次最多调用 Codex '+plan.maxCalls+' 次。上次中断的请求可能已计入用量。'
  if(plan.nativePaste)return '保留已通过的 '+plan.accepted+'／'+plan.total+' 块，只补剩余 '+plan.remaining+' 块。本次最多调用 Codex '+plan.maxCalls+' 次，不自动重试。'
@@ -5349,7 +5353,7 @@ async function resumeResolution(id,button,origin=null){
    if(origin&&!await nodeResolutionResumeBinding(latest,origin))
     return toast('原图或生成设置已变化。仍可在任务队列用原设置继续。')
    const message=(changed?'进度已更新，上一份确认未提交。':'')+resolutionResumeMessage(plan)
-   if(!await ask(message,'重试并继续'))return
+   if(!await ask(message,plan.retryTile?'仅重绘这一块':plan.repaired?'继续生成':'重试并继续'))return
    const canvas=origin?await nodeResolutionResumeBinding(latest,origin):await prepareResolutionCanvas(latest)
    if(origin&&!canvas)return toast('原图或生成设置已变化，未提交续跑。')
    try{

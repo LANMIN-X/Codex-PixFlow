@@ -1790,6 +1790,8 @@ assert.deepEqual(visibleJobs(allJobs,false,null,'#7'),[lost])
 assert.match(jobMarkup(lost,{linked:true}),/旅行&lt;海报>.*#7.*原图已保存.*saveHistory.*folder/)
 assert.doesNotMatch(jobMarkup(job,{managed:true}),/cancel/)
 assert.match(jobMarkup(retry,{retry:true}),/retry/)
+assert.match(jobMarkup({...retry,resolutionResume:{accepted:0,total:32,retryTile:1}}),/首块已拒收.*resumeResolution/)
+assert.match(jobMarkup({...retry,resolutionResume:{accepted:1,total:32,repaired:true}}),/等待继续.*resumeResolution/)
 const stopped={...job,state:'error',resolution:{tiles:16},resolutionStop:{code:'moderation',saved:9,total:16,exportable:true},id:'denied'}
 assert.deepEqual(visibleJobs([...allJobs,stopped],true,new Set(['5'])),[job,queued,lost,retry,stopped])
 assert.match(jobMarkup(stopped,{retry:true}),/审核中止.*已保留 9.16 块.*exportResolution/)
@@ -3733,6 +3735,8 @@ require('node:test').test('resolution node rechecks the current image after the 
 require('node:test').test('new tiles are ordinary; persisted native and empty resume keep their call limits',()=>{
  const initial=eval(js.slice(js.indexOf('function resolutionRunMessage('),js.indexOf('function inProgress('))+'\n;resolutionRunMessage')
  const resume=eval(js.slice(js.indexOf('function resolutionResumeMessage('),js.indexOf('async function resumeResolution('))+'\n;resolutionResumeMessage')
+ assert.match(resume({retryTile:1,accepted:0,remaining:32}),/只重绘第 1 块.*一次.*暂停/)
+ assert.match(resume({retryTile:4,accepted:3,remaining:1}),/只重绘第 4 块.*自动拼合/)
  const standard={resolution:{tiles:4}},native={resolution:{tiles:4,nativePaste:true}}
  assert.match(initial('',[native],1,4),/共 4 次.*本次最多 10 次/)
  assert.match(initial('',[standard],1,4),/共 4 次.*本次最多 10 次/)

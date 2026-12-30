@@ -43,6 +43,9 @@ func (t *task) stop(i int, code string, receipt M, err error) error {
 			stop[k] = v
 		}
 	}
+	if t.c.retryContent() && !denied(code) {
+		stop["retryContent"] = true
+	}
 	t.c.data["lastStop"] = stop
 	if denied(code) {
 		t.update(M{"resolution": clone(t.cfg), "resolutionSourceHash": obj(t.c.data["source"])["sha256"]})
@@ -133,6 +136,7 @@ func (e *Engine) Run(ctx context.Context, job M, request M, update func(M), gene
 		return nil, err
 	}
 	restored := len(list(c.data["accepted"]))
+	single := c.retryContent()
 	for i := range p.Boxes {
 		if err = ctx.Err(); err != nil {
 			return nil, err
@@ -150,6 +154,11 @@ func (e *Engine) Run(ctx context.Context, job M, request M, update func(M), gene
 			im, decodeErr := decode(data)
 			if decodeErr != nil {
 				return nil, decodeErr
+			}
+			if c.data["algorithm"] == smart {
+				if err = measureContent(frameImage(src, p.Frames[i])).check(im); err != nil {
+					return nil, fmt.Errorf("第 %d 块旧回片不适合续跑：%w。原片已保留，未提交新请求", i+1, err)
+				}
 			}
 			donor, err = t.makePiece(i, im, b)
 			if err != nil {
@@ -179,6 +188,9 @@ func (e *Engine) Run(ctx context.Context, job M, request M, update func(M), gene
 		e.drafts[id].retry = nil
 		e.mu.Unlock()
 		t.progress(fmt.Sprintf("分块已回图 · %d/%d", i+1, n))
+		if single && i == restored && i+1 < n {
+			return nil, t.stop(i+1, "tile-repaired", nil, fmt.Errorf("第 %d 块已重绘并保留，等待继续生成", i+1))
+		}
 	}
 	if err = ctx.Err(); err != nil {
 		return nil, err
@@ -239,14 +251,19 @@ func gcd(a, b int) int {
 	}
 	return a
 }
-func (t *task) prompt(i int) string {
+func (t *task) prompt(i int, local bool) string {
 	f := t.p.Frames[i]
 	d := gcd(f.Dx(), f.Dy())
 	detail := "只重绘图 1 原本合焦处的真实细节，保持原有焦平面与景深。焦外前景与背景仍保持原有模糊强度、散景形状和柔和过渡；不要锐化虚焦处、编造纹理、描硬边缘或扩大清晰范围，也不要只做插值放大。"
 	if t.c.data["algorithm"] == "tiled-edits-v1" {
 		detail = "用真实、清晰的细节重新渲染，不要只是放大或锐化。"
 	}
-	s := fmt.Sprintf("高清重绘图 1 的整幅裁片，输出同一取景和 %d:%d 画幅。%s图 1 是唯一编辑目标，保留主体、直线轮廓、透视、相对坐标、光线、颜色及现有内容；边缘的物件和线条继续贯通，不能重排或移动。图 2 是同一原图的低分全景，仅用于核对整体构图、色调和同一物件身份；不要把图 2 的其余部分画进图 1。只输出图 1 对应的裁片。不要缩放取景、加边框、留白、补画、贴编号或排成拼图。", f.Dx()/d, f.Dy()/d, detail)
+	s := fmt.Sprintf("高清重绘图 1 的整幅裁片，输出同一取景和 %d:%d 画幅。%s图 1 是唯一编辑目标，保留主体、直线轮廓、透视、相对坐标、光线、颜色及现有内容；边缘的物件和线条继续贯通，不能重排或移动。只输出图 1 对应的裁片。不要缩放取景、加边框、留白、补画、贴编号或排成拼图。", f.Dx()/d, f.Dy()/d, detail)
+	if local {
+		s += " 只依据这张局部裁片。空白、平滑和虚焦区域保持原样，不补全画外内容，不新增人物、物件、轮廓或纹理。"
+	} else {
+		s += "图 2 是同一原图的低分全景，仅用于核对整体构图、色调和同一物件身份；不要把图 2 的其余部分画进图 1。"
+	}
 	if t.c.data["algorithm"] == native {
 		s += " 原位重制，保持精确比例和方向，保留各条轮廓在画幅上的原始位置、交点和大小，包括裁片边缘。不要改变取景、拉伸、旋转或平移。"
 		if len(t.pieces) > 0 {
@@ -261,10 +278,18 @@ func (t *task) redraw(i int) (*piece, M, []byte, error) {
 	f := p.Frames[i]
 	side := p.label(i)
 	n := len(p.Boxes)
-	frame := thumb(frameImage(t.source, f), 1536)
+	sourceFrame := frameImage(t.source, f)
+	frame := thumb(sourceFrame, 1536)
 	primary, err := encode(frame)
 	if err != nil {
 		return nil, nil, nil, err
+	}
+	var content *tileContent
+	single := t.c.retryContent()
+	local := false
+	if t.c.data["algorithm"] == smart {
+		content = measureContent(sourceFrame)
+		local = single || content.lowDetail()
 	}
 	block := M{"side": side, "accepted": false}
 	t.blocks = append(t.blocks, block)
@@ -288,9 +313,14 @@ func (t *task) redraw(i int) (*piece, M, []byte, error) {
 		attempts = append(attempts, rec)
 		block["attempts"] = attempts
 		t.progress(msg)
-		prompt := t.prompt(i)
-		refs := [][]byte{primary, t.overview}
-		if t.cfg["neighborGuide"] == true {
+		prompt := t.prompt(i, local)
+		refs := [][]byte{primary}
+		if !local {
+			refs = append(refs, t.overview)
+		} else {
+			rec["localOnly"] = true
+		}
+		if !local && t.cfg["neighborGuide"] == true {
 			guide, bands, err := t.guide(i, dims(frame.Bounds()), conflicts)
 			if err != nil {
 				return nil, nil, nil, err
@@ -348,6 +378,12 @@ func (t *task) redraw(i int) (*piece, M, []byte, error) {
 				code = "invalid-geometry"
 				if t.c.data["algorithm"] == smart {
 					callErr = p.checkReturn(i, sz, sha(data), list(t.c.data["accepted"]))
+					if callErr == nil {
+						callErr = content.check(photo)
+						if callErr != nil {
+							code = "invalid-content"
+						}
+					}
 					if callErr != nil {
 						if err = t.a.rejected(i, attempt, data, f, sz, callErr.Error()); err != nil {
 							return nil, nil, nil, t.stop(i, "archive-write", nil, err)
@@ -365,7 +401,7 @@ func (t *task) redraw(i int) (*piece, M, []byte, error) {
 		}
 		if callErr != nil {
 			merge(rec, M{"state": "missing", "reason": callErr.Error(), "failureCode": code})
-			if best != nil && !denied(code) {
+			if best != nil && !denied(code) && code != "invalid-content" {
 				break
 			}
 			merge(block, M{"reason": callErr.Error(), "failureCode": code})
@@ -384,7 +420,7 @@ func (t *task) redraw(i int) (*piece, M, []byte, error) {
 			chosen = attempt
 			t.preview(i, attempt, photo)
 		}
-		if len(conflicts) == 0 || t.c.data["algorithm"] == native {
+		if single || len(conflicts) == 0 || t.c.data["algorithm"] == native {
 			break
 		}
 	}

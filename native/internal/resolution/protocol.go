@@ -81,7 +81,7 @@ func (c *checkpoint) summary(j M) (M, string) {
 	if j["state"] != "error" || j["image"] != nil || cfg == nil || policyStop(j, d) != nil || number(cfg["tiles"]) != n || size(cfg["grid"]) != size(d["grid"]) || size(cfg["sourceSize"]) != size(obj(d["source"])["size"]) || (cfg["nativePaste"] == true) != (d["algorithm"] == native) || d["algorithm"] == smart && (cfg["focusProtection"] != false) != (d["focusProtection"] == true) {
 		return nil, ""
 	}
-	if have == 0 {
+	if have == 0 && !c.retryContent() {
 		switch str(obj(d["lastStop"])["code"]) {
 		case "network", "timeout", "no-image", "missing-file", "invalid-image", "tool-result-unavailable", "tool-failed", "request-failed", "archive-write":
 		case "":
@@ -100,6 +100,13 @@ func (c *checkpoint) summary(j M) (M, string) {
 	if d["algorithm"] == native {
 		result["nativePaste"] = true
 		result["maxCalls"] = left
+	}
+	if c.retryContent() && left > 0 {
+		result["retryTile"] = have + 1
+		result["maxCalls"] = 1
+	}
+	if obj(d["lastStop"])["code"] == "tile-repaired" {
+		result["repaired"] = true
 	}
 	return result, sha([]byte(c.signature + ":" + str(j["resolutionResumeEpoch"])))
 }
